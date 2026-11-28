@@ -5780,8 +5780,22 @@ class Viewer {
         vec.sub2(boundCenter, cameraPosition);
         const dist = -vec.dot(cameraForward);
 
-        const far = dist + boundRadius;
-        const near = Math.max(0.001, dist < boundRadius ? far / 1024 : dist - boundRadius);
+        const unitScale = Number(this.observer.get('measure.unitScale') ?? 1);
+        const metersPerSceneUnit = Number.isFinite(unitScale) && unitScale > 0 ? unitScale : 1;
+        const minimumNear = 0.001 / metersPerSceneUnit;
+        const far = Math.max(minimumNear * 2, dist + boundRadius);
+
+        // A site-sized tileset can put far/1024 metres in front of the camera, cutting
+        // through nearby objects indoors. Close to or inside the scene's box, allow
+        // centimetre-scale viewing; farther away, retain more depth precision.
+        const distanceToBounds = Math.hypot(
+            Math.max(0, Math.abs(cameraPosition.x - boundCenter.x) - bound.halfExtents.x),
+            Math.max(0, Math.abs(cameraPosition.y - boundCenter.y) - bound.halfExtents.y),
+            Math.max(0, Math.abs(cameraPosition.z - boundCenter.z) - bound.halfExtents.z)
+        );
+        const closeNear = Math.max(0.01 / metersPerSceneUnit, distanceToBounds * 0.25);
+        const near = Math.min(far * 0.5, Math.max(minimumNear,
+            dist < boundRadius ? Math.min(far / 1024, closeNear) : dist - boundRadius));
 
         this.camera.camera.nearClip = near;
         this.camera.camera.farClip = far;
