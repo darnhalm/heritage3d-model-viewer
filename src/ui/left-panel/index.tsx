@@ -2,7 +2,7 @@ import { Panel, Container, Button, ColorPicker, Label, NumericInput, SelectInput
 import React from 'react';
 
 import { postToViewerParent } from '../../embed-messaging';
-import { persistRequestedBackend, GraphicsBackend } from '../../graphics-backend';
+import { persistRequestedBackend, withoutBackendOverride, GraphicsBackend } from '../../graphics-backend';
 import { extract, isMobileLayout } from '../../helpers';
 import { t } from '../../i18n/translations';
 import { DEFAULT_POI_DURATION_SECONDS, DEFAULT_POI_HOLD_TIME_SECONDS } from '../../poi-defaults';
@@ -871,7 +871,9 @@ class SettingsPanel extends React.Component <{ observerData: ObserverData, setPr
             if (backend === live) return;
             persistRequestedBackend(backend);
             props.setProperty('runtime.requestedBackend', backend);
-            window.location.reload();
+            const url = withoutBackendOverride(new URL(window.location.href));
+            if (url.href === window.location.href) window.location.reload();
+            else window.location.assign(url.href);
         };
 
         return (
@@ -1410,12 +1412,8 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
         .filter(cat => !(observerData?.scene?.isTileset && cat.title === 'UV'))
         // У «запечённого» (unlit) контента каналы материала бессмысленны.
         .filter(cat => !(observerData?.scene?.isTileset && observerData?.scene?.tilesetLit === false && cat.title === 'MATERIAL CHANNELS'))
-        // Light Material — это обычный PBR forward-проход, и на запечённом (unlit) контенте он
-        // не работает. У тайлсетов такой контент приходит уже с запечённым шейдером; у обычной
-        // модели с материалом `KHR_materials_unlit` выходит хуже — `setClayMaterialMode` клонирует
-        // исходный материал вместе с `useLighting: false`, снимает все карты и обнуляет emissive,
-        // так что на экране остаётся чёрный силуэт: светить нечему, нести цвет нечем.
-        // Оставляем Final Render, но не предлагаем заведомо сломанный режим.
+        // Light Material is the neutral illuminated inspection view. Offer it in Lit;
+        // Unlit keeps only the baked-colour Final Render view.
         .map((cat) => {
             const bakedUnlit = observerData?.scene?.unlit === true ||
                 (observerData?.scene?.isTileset && observerData?.scene?.tilesetLit === false);
@@ -1511,21 +1509,6 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
                     )}
                     {showMaterialsTab && tab === 'materials' && (
                         <Container id='materials-panel' class='tab-panel'>
-                            {observerData.scene.isTileset && (
-                                <div className='tileset-lighting-control'>
-                                    <Select
-                                        label={t('Model lighting', lang)}
-                                        type='string'
-                                        options={[
-                                            { v: 'auto', t: t('Automatic', lang) },
-                                            { v: 'unlit', t: t('Without lighting', lang) },
-                                            { v: 'source', t: t('As in source file', lang) }
-                                        ]}
-                                        value={observerData.camera.tilesetLighting ?? 'auto'}
-                                        setProperty={(value: string) => setProperty('camera.tilesetLighting', value)}
-                                    />
-                                </div>
-                            )}
                             <div className='materials-layer-list'>
                                 {materialVariantNames.length > 0 && (
                                     <div className='materials-layer-category materials-variant-category'>
@@ -1672,40 +1655,54 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
                                         )}
                                         {cat.items.map(item => (
                                             <React.Fragment key={item.value}>
-                                                <button
-                                                    type='button'
-                                                    className={`materials-layer-item${item.value === 'default' ? ' materials-layer-item-final-render' : ''}${item.value === 'albedo' ? ' materials-layer-item-base-color' : ''}${item.value === 'metalness' ? ' materials-layer-item-metalness' : ''}${item.value === 'gloss' ? ' materials-layer-item-roughness' : ''}${item.value === 'world_normal' ? ' materials-layer-item-normal' : ''}${item.value === 'specularity' ? ' materials-layer-item-specular' : ''}${item.value === 'emission' ? ' materials-layer-item-emissive' : ''}${item.value === 'lighting' ? ' materials-layer-item-lighting' : ''}${item.value === 'ao' ? ' materials-layer-item-ao' : ''}${item.value === 'opacity' ? ' materials-layer-item-opacity' : ''}${(item.value === 'uv0' || item.value === 'uv_checker') ? ' materials-layer-item-uv' : ''}${observerData?.debug?.renderMode === item.value ? ' selected' : ''}`}
-                                                    onClick={() => setProperty('debug.renderMode', item.value)}
-                                                >
-                                                    <span className='materials-layer-item-label'>
-                                                        {item.value === 'default' && observerData?.scene?.isTileset ?
-                                                            `${item.label} — ${observerData?.scene?.tilesetLit === true ? 'Lit (PBR)' :
-                                                                (observerData?.scene?.tilesetLit === false ? 'Unlit' : 'Detecting…')}` :
-                                                            (item.value === 'default' && !observerData.scene.hasGsplat ? `${item.label} — ${observerData.scene.unlit ? 'Unlit' : 'Lit (PBR)'}` : item.label)}
-                                                        {observerData?.debug?.withTextureOnly && item.filename ? <span className='materials-layer-item-filename' title={item.filename}> {item.filename}</span> : null}
-                                                    </span>
-                                                    {item.format ? (
-                                                        <span className='materials-layer-item-texinfo'>
-                                                            {item.format.hdr && <span className='materials-layer-item-format' title={t('HDR source texture', lang)}>HDR</span>}
-                                                            <span
-                                                                className='materials-layer-item-size'
-                                                                title={t('Texture resolution in pixels', lang)}
-                                                            >
-                                                                {item.format.width === item.format.height ?
-                                                                    `${item.format.width}²` :
-                                                                    `${item.format.width}×${item.format.height}`}
-                                                            </span>
-                                                            <span
-                                                                className={`materials-layer-item-format${item.format.compressed ? ' compressed' : ''}`}
-                                                                title={`${item.format.gpu} — ${item.format.compressed ?
-                                                                    t('GPU-compressed texture: the card reads it as is, no CPU unpacking', lang) :
-                                                                    t('Uncompressed pixels: unpacked by the CPU and uploaded raw', lang)}`}
-                                                            >
-                                                                {item.format.container}
-                                                            </span>
+                                                <div className={item.value === 'default' ? 'materials-final-render-row' : undefined}>
+                                                    <button
+                                                        type='button'
+                                                        className={`materials-layer-item${item.value === 'default' ? ` materials-layer-item-final-render${unlitScene ? ' is-unlit' : ''}` : ''}${item.value === 'albedo' ? ' materials-layer-item-base-color' : ''}${item.value === 'metalness' ? ' materials-layer-item-metalness' : ''}${item.value === 'gloss' ? ' materials-layer-item-roughness' : ''}${item.value === 'world_normal' ? ' materials-layer-item-normal' : ''}${item.value === 'specularity' ? ' materials-layer-item-specular' : ''}${item.value === 'emission' ? ' materials-layer-item-emissive' : ''}${item.value === 'lighting' ? ' materials-layer-item-lighting' : ''}${item.value === 'ao' ? ' materials-layer-item-ao' : ''}${item.value === 'opacity' ? ' materials-layer-item-opacity' : ''}${(item.value === 'uv0' || item.value === 'uv_checker') ? ' materials-layer-item-uv' : ''}${observerData?.debug?.renderMode === item.value ? ' selected' : ''}`}
+                                                        onClick={() => setProperty('debug.renderMode', item.value)}
+                                                    >
+                                                        <span className='materials-layer-item-label'>
+                                                            {item.label}
+                                                            {observerData?.debug?.withTextureOnly && item.filename ? <span className='materials-layer-item-filename' title={item.filename}> {item.filename}</span> : null}
                                                         </span>
-                                                    ) : null}
-                                                </button>
+                                                        {item.format ? (
+                                                            <span className='materials-layer-item-texinfo'>
+                                                                {item.format.hdr && <span className='materials-layer-item-format' title={t('HDR source texture', lang)}>HDR</span>}
+                                                                <span
+                                                                    className='materials-layer-item-size'
+                                                                    title={t('Texture resolution in pixels', lang)}
+                                                                >
+                                                                    {item.format.width === item.format.height ?
+                                                                        `${item.format.width}²` :
+                                                                        `${item.format.width}×${item.format.height}`}
+                                                                </span>
+                                                                <span
+                                                                    className={`materials-layer-item-format${item.format.compressed ? ' compressed' : ''}`}
+                                                                    title={`${item.format.gpu} — ${item.format.compressed ?
+                                                                        t('GPU-compressed texture: the card reads it as is, no CPU unpacking', lang) :
+                                                                        t('Uncompressed pixels: unpacked by the CPU and uploaded raw', lang)}`}
+                                                                >
+                                                                    {item.format.container}
+                                                                </span>
+                                                            </span>
+                                                        ) : null}
+                                                    </button>
+                                                    {item.value === 'default' && !observerData.scene.hasGsplat && (
+                                                        <select
+                                                            className='final-render-lighting'
+                                                            aria-label={t('Model lighting', lang)}
+                                                            value={unlitScene ? 'unlit' : 'lit'}
+                                                            disabled={observerData.scene.isTileset && observerData.scene.tilesetLit === null}
+                                                            onChange={(event) => {
+                                                                setProperty('debug.renderMode', 'default');
+                                                                setProperty('camera.tilesetLighting', event.currentTarget.value);
+                                                            }}
+                                                        >
+                                                            <option value='lit'>Lit</option>
+                                                            <option value='unlit'>Unlit</option>
+                                                        </select>
+                                                    )}
+                                                </div>
                                                 {cat.title === 'MATERIAL CHANNELS' && observerData?.debug?.renderMode === item.value && materialFactorByRenderMode[item.value] && (
                                                     <>
                                                         {(observerData?.debug?.withTextureOnly ?? false) && !hasSelectedObject && (

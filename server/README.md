@@ -22,6 +22,22 @@ The client retries the same range at most twice after a transport error or HTTP
 the backoff. Access errors and changed archives are not retried by this mechanism;
 server-side signature renewal remains a separate single retry.
 
+## Presentation tours
+
+`GET /api/geoscan?action=tour&source=<public-link>&dataset=<model-id>` reads the project's
+completed GeoJSON presentation layers using the same public-access check as archive reads.
+Only layers declared by that project are requested; client-supplied layer URLs are never used.
+At most four layers of 4 MiB each and 1,000 points in total are returned. Explicitly non-WGS84
+layers are excluded until their CRS is supported. Missing tours return an empty list.
+
+The response contains inert text, individual marker colours (with layer-colour fallback),
+visibility, holding time, WGS84 marker coordinates and ECEF camera position/direction/up.
+Attachments and signed image URLs are not forwarded. The client applies the same source-to-world
+matrix used by the tileset, preserves camera roll, and adds the result to its existing POI/tour
+controls. Geoscan uses five-second camera transitions; `ac_duration` becomes the point's holding
+time. A missing/failed optional tour does not prevent model rendering. Reads are cancelled or
+discarded when the scene changes. The tour is fetched again when reopening the project.
+
 ## Local preview
 
 Requires Node 22+ with trusted system certificates for Geoscan and Yandex Object Storage.
@@ -42,7 +58,7 @@ Run server tests with `node --test server/geoscan.test.mjs`.
 The deployed adapter is `h3d-geoscan-proxy`, function ID `d4eb71kvccndgbgedg7f`.
 Its public endpoint is `https://functions.yandexcloud.net/d4eb71kvccndgbgedg7f`.
 
-Deploy `geoscan.mjs`, `index.js` and the `certs/` directory together, at the root of a ZIP, to a Node 22+
+Deploy `geoscan.mjs`, `geoscan-tour.mjs`, `index.js` and the `certs/` directory together, at the root of a ZIP, to a Node 22+
 Yandex Cloud Function with entry point `index.handler`, 256 MiB memory and a 90 second
 timeout. No dependencies or cloud credentials are needed by the handler. Enable public
 invocation, since the upstream project's public link itself grants access.

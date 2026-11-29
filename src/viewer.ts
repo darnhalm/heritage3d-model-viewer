@@ -109,11 +109,14 @@ import { serializeCompressedPly } from 'spz-js';
 
 import { App } from './app';
 import { CameraControls, type CameraMode, type WalkSurfaceHit } from './camera-controls';
+import { createClayMaterial } from './clay-material';
 import { ClipBoxMaterials } from './clip-box';
 import { DebugLines, DebugSolid } from './debug-lines';
 import { CreateDropBlocker, CreateDropHandler } from './drop-handler';
 import { isTrustedViewerMessage, postToViewerParent, replyToViewerMessage } from './embed-messaging';
-import { isGeoscanUrl, prepareGeoscanFile } from './geoscan';
+import { parseEmbedSceneView, type EmbedSceneView } from './embed-scene-view';
+import { isGeoscanUrl, loadGeoscanTour, prepareGeoscanFile } from './geoscan';
+import { convertGeoscanTour } from './geoscan-tour';
 import { cubeLutToStrip, floatsToHalf, parseCubeLut } from './hdr/cube-lut';
 import { HdrDisplay } from './hdr/display';
 import { EmbeddedHdrDocument, EmbeddedHdrSurface, readEmbeddedHdr } from './hdr/embedded';
@@ -138,6 +141,7 @@ import { normalizeThemeColor } from './theme';
 import { TileResolutionTint } from './tile-resolution-tint';
 import { ThreeTzResourceProvider } from './tiles/three-tz';
 import { dimColor, EDGE_WIDTH_UNIT, gridIndex, TileManager, type TileDebugInfo, type TileDebugMode, type TileDebugStyle } from './tiles/tile-manager';
+import { TileMaterialLighting } from './tiles/tile-material-lighting';
 import { File, HierarchyNode, MorphTargetData, ObserverData, SceneCamera } from './types';
 import type { TileReplayTimeline, TimelineState as TileReplayTimelineState } from './ui/tile-replay-timeline';
 import type { TimelineUnit } from './ui/timeline-units';
@@ -294,12 +298,14 @@ type PoiCameraView = {
     position: [number, number, number];
     focus: [number, number, number];
     fov?: number;
+    roll?: number;
 };
 
 type PoiObserverView = {
     position: Vec3;
     focus: Vec3;
     fov: number;
+    roll: number;
 };
 
 type PoiObserverTransition = {
@@ -311,6 +317,9 @@ type PoiObserverTransition = {
     endPosition: Vec3;
     endFocus: Vec3;
     endFov: number;
+    startRoll: number;
+    endRoll: number;
+    onComplete?: () => void;
 };
 
 type GSplatDebugStats = {
@@ -831,6 +840,8 @@ class Viewer {
 
     initialCameraFocus: Vec3 | null;
 
+    initialEmbedSceneView: EmbedSceneView | null = null;
+
     light: Entity;
 
     sceneRoot: Entity;
@@ -1339,6 +1350,8 @@ class Viewer {
 
     private variantSelectionGeneration = 0;
 
+    private modelMaterialLighting = new TileMaterialLighting();
+
     /** Исходная привязка материала каждого примитива до применения KHR_materials_variants. */
     private variantBaseMaterials = new Map<MeshInstance, Material>();
 
@@ -1487,6 +1500,9 @@ class Viewer {
         endPosition: Vec3;
         endFocus: Vec3;
         endFov: number;
+        startRoll: number;
+        endRoll: number;
+        onComplete?: () => void;
     } | null = null;
 
     /** Внешний просмотр POI не захватывает рабочую камеру пользователя. */
@@ -1500,7 +1516,9 @@ class Viewer {
         position: [number, number, number];
         focus: [number, number, number];
         fov: number;
+        roll: number;
         remaining: number;
+        onComplete?: () => void;
     } | null = null;
 
     private doubleClickZoomTransition: {
@@ -1525,7 +1543,9 @@ class Viewer {
         position: [number, number, number];
         focus: [number, number, number];
         fov: number;
+        roll: number;
         remaining: number;
+        onComplete?: () => void;
     } | null = null;
 
     private destroyed = false;
@@ -2232,9 +2252,10 @@ class Viewer {
                     const f = this.cameraControls.getFocus();
                     return [f.x, f.y, f.z] as [number, number, number];
                 })(),
-                fov: this.camera.camera.fov
+                fov: this.camera.camera.fov,
+                roll: this.cameraControls.getRoll()
             }),
-            applyCameraView: (view, duration) => this.applyPoiCameraView(view, duration),
+            applyCameraView: (view, duration, onComplete) => this.applyPoiCameraView(view, duration, onComplete),
             renderNextFrame: this.renderNextFrame.bind(this)
         });
         this.scaleBar = new ScaleBar(this.canvas.parentElement ?? document.body);
@@ -2947,6 +2968,7 @@ class Viewer {
                 await HdrSurface.loadData(this.app.graphicsDevice, embedded.manifest, materials, this.meshInstances, abort.signal, embedded.read) :
                 await HdrSurface.load(this.app.graphicsDevice, url, materials, this.meshInstances, abort.signal, resolveUri);
             this.hdrSurface = surface;
+            this.applyModelLighting();
             this.hdrOutput = new HdrOutput(this.app.graphicsDevice);
             this.observer.set('runtime.hdrSource', true);
             this.observer.set('runtime.hdrTextureBytes', surface.bytes);
@@ -2983,6 +3005,7 @@ class Viewer {
         this.hdrAbort?.abort();
         this.hdrAbort = null;
         const wasActive = !!this.hdrSurface;
+        this.hdrSurface?.materials.forEach(material => this.modelMaterialLighting.forget(material));
         this.hdrSurface?.destroy();
         this.hdrSurface = null;
         this.hdrDisplay.update(this.app.graphicsDevice, false);
@@ -3312,7 +3335,7 @@ class Viewer {
             },
             'camera.walkLookSpeed': (speed: number) => {
                 const value = Number(speed);
-                this.cameraControls.walkLookSpeed = Number.isFinite(value) ? Math.max(0.1, Math.min(3, value)) : 1;
+                this.cameraControls.walkLookSpeed = Number.isFinite(value) ? Math.max(0.01, Math.min(3, value)) : 1;
             },
             'camera.tilesetLighting': () => {
                 if (this.tileManager) {
@@ -3321,8 +3344,10 @@ class Viewer {
                         this.observer.set('debug.renderMode', 'default');
                     }
                     this.observer.set('scene.tilesetLit', null);
-                    this.tileManager.setForceUnlit(unlit);
+                    this.tileManager.setLightingMode(this.getModelLightingMode());
                     this.handleTileChange();
+                } else {
+                    this.applyModelLighting();
                 }
             },
             'camera.walkHeight': () => {
@@ -3845,6 +3870,16 @@ class Viewer {
                 this.initialCameraPosition = pos;
                 this.initialCameraFocus = f;
             }
+            // Apply after defaults/sidecars and before framing computes zoom from FOV.
+            const view = this.initialEmbedSceneView;
+            if (view) {
+                this.initialEmbedSceneView = null;
+                this.applyEmbedAppearance(view);
+                if (view.camera) {
+                    this.initialCameraPosition = new Vec3(view.camera.position);
+                    this.initialCameraFocus = new Vec3(view.camera.focus);
+                }
+            }
         }
 
         // calculate scene bounding box
@@ -4214,6 +4249,7 @@ class Viewer {
         this.meshInstances = [];
         this.entityAssets = [];
         this.variantBaseMaterials.clear();
+        this.modelMaterialLighting.clear();
         // A selected GraphNode belongs to the model being destroyed. Clear both the
         // runtime reference and observer state so a subsequently loaded model with the
         // same node path can still emit a fresh selection change.
@@ -5081,10 +5117,9 @@ class Viewer {
         // Считаем по исходным материалам контейнера, а не по mesh instances: отладочные
         // режимы (UV checker, texel density) подменяют материалы своими, тоже unlit.
         this.observer.set('scene.unlit', materialCount > 0 && litMaterialCount === 0);
-        // На запечённом материале Light Material даёт чёрный силуэт — `setClayMaterialMode`
-        // клонирует исходный материал вместе с `useLighting: false` и снимает у него карты.
-        // Пункт для этого режима в панели скрыт, поэтому выбранным он остаться не может:
-        // вернуться к Final Render было бы нечем, а зритель увидел бы чёрный экран без причины.
+        this.applyModelLighting();
+        // Light Material belongs to the Lit inspection tools. Return to Final Render
+        // when a model switches to Unlit so the active mode remains available in the UI.
         if (this.observer.get('scene.unlit') && this.observer.get('debug.renderMode') === 'clay') {
             this.observer.set('debug.renderMode', 'default');
         }
@@ -5766,6 +5801,31 @@ class Viewer {
         }
     }
 
+    private applyEmbedAppearance(view: EmbedSceneView) {
+        if (view.fov !== undefined) this.observer.set('camera.fov', view.fov);
+        if (view.background) {
+            const [r, g, b] = view.background;
+            this.observer.set('skybox.background', 'Solid Color');
+            this.observer.set('skybox.backgroundColor', { r, g, b });
+        }
+    }
+
+    /**
+     * Capture only the view settings offered by the embed generator.
+     * @returns Current view with invalid fields omitted, or null if no valid settings remain.
+     */
+    getEmbedSceneView(): EmbedSceneView | null {
+        const position = this.cameraControls.getPosition();
+        const focus = this.cameraControls.getFocus();
+        const color = this.observer.get('skybox.backgroundColor');
+        return parseEmbedSceneView(JSON.stringify({
+            version: 1,
+            camera: { position: position.toArray(), focus: focus.toArray() },
+            fov: this.camera.camera.fov,
+            background: color ? [color.r, color.g, color.b] : undefined
+        }));
+    }
+
     // adjust camera clipping planes to fit the scene
     fitCameraClipPlanes() {
         const mat = this.camera.getWorldTransform();
@@ -5872,7 +5932,8 @@ class Viewer {
         return {
             position: new Vec3(view.position[0], view.position[1], view.position[2]),
             focus: new Vec3(view.focus[0], view.focus[1], view.focus[2]),
-            fov: math.clamp(rawFov, 1, 179)
+            fov: math.clamp(rawFov, 1, 179),
+            roll: Number.isFinite(view.roll) ? math.clamp(view.roll, -180, 180) : 0
         };
     }
 
@@ -5908,7 +5969,8 @@ class Viewer {
             this.poiObserverView = selected ?? {
                 position: this.cameraControls.getPosition(),
                 focus: this.cameraControls.getFocus(),
-                fov: this.camera.camera.fov
+                fov: this.camera.camera.fov,
+                roll: this.cameraControls.getRoll()
             };
         } else {
             this.poiObserverView = null;
@@ -5932,24 +5994,26 @@ class Viewer {
         };
     }
 
-    private applyPoiCameraView(view: PoiCameraView, duration = 1.0) {
+    private applyPoiCameraView(view: PoiCameraView, duration = 1.0, onComplete?: () => void) {
         if (this.poiObserverMode) {
-            this.flyPoiObserverCameraTo(view, duration);
+            this.flyPoiObserverCameraTo(view, duration, onComplete);
         } else {
-            this.flyToCameraView(view, duration);
+            this.flyToCameraView(view, duration, onComplete);
         }
     }
 
-    private flyPoiObserverCameraTo(view: PoiCameraView, duration = 1.0) {
+    private flyPoiObserverCameraTo(view: PoiCameraView, duration = 1.0, onComplete?: () => void) {
         const target = this.normalizePoiCameraView(view, this.poiObserverView?.fov ?? this.camera.camera.fov);
         if (!target) {
+            onComplete?.();
             this.renderNextFrame();
             return;
         }
         const current = this.poiObserverView ?? {
             position: this.cameraControls.getPosition(),
             focus: this.cameraControls.getFocus(),
-            fov: this.camera.camera.fov
+            fov: this.camera.camera.fov,
+            roll: this.cameraControls.getRoll()
         };
         this.pausedPoiObserverFly = null;
         this.poiObserverTransition = {
@@ -5960,17 +6024,21 @@ class Viewer {
             startFov: current.fov,
             endPosition: target.position,
             endFocus: target.focus,
-            endFov: target.fov
+            endFov: target.fov,
+            startRoll: current.roll,
+            endRoll: target.roll,
+            onComplete
         };
         this.poiObserverView = {
             position: current.position.clone(),
             focus: current.focus.clone(),
-            fov: current.fov
+            fov: current.fov,
+            roll: current.roll
         };
         this.renderNextFrame();
     }
 
-    flyToCameraView(view: PoiCameraView, duration = 1.0) {
+    flyToCameraView(view: PoiCameraView, duration = 1.0, onComplete?: () => void) {
         // Ракурсы точек интереса приходят из `.model-viewer-settings.json`, а его пишет
         // пользователь и может править руками. Точка с недописанным `camera` (скажем,
         // `{}` или обрезанным массивом) раньше валила вьюер прямо здесь, на `position[0]`.
@@ -5978,6 +6046,7 @@ class Viewer {
         // остаётся на месте — ровно как у точки, у которой вида и не было.
         const target = this.normalizePoiCameraView(view, this.camera.camera.fov);
         if (!target) {
+            onComplete?.();
             this.renderNextFrame();
             return;
         }
@@ -5991,7 +6060,10 @@ class Viewer {
             startFov: this.camera.camera.fov,
             endPosition: target.position,
             endFocus: target.focus,
-            endFov: target.fov
+            endFov: target.fov,
+            startRoll: this.cameraControls.getRoll(),
+            endRoll: target.roll,
+            onComplete
         };
         this.cameraControls.enabled = false;
         this.renderNextFrame();
@@ -6025,6 +6097,8 @@ class Viewer {
                 position: [tr.endPosition.x, tr.endPosition.y, tr.endPosition.z],
                 focus: [tr.endFocus.x, tr.endFocus.y, tr.endFocus.z],
                 fov: tr.endFov,
+                roll: tr.endRoll,
+                onComplete: tr.onComplete,
                 remaining
             };
             this.poiObserverTransition = null;
@@ -6042,6 +6116,8 @@ class Viewer {
             position: [tr.endPosition.x, tr.endPosition.y, tr.endPosition.z],
             focus: [tr.endFocus.x, tr.endFocus.y, tr.endFocus.z],
             fov: tr.endFov,
+            roll: tr.endRoll,
+            onComplete: tr.onComplete,
             remaining
         };
         this.stopCameraFlyTransition();
@@ -6054,13 +6130,13 @@ class Viewer {
             const paused = this.pausedPoiObserverFly;
             this.pausedPoiObserverFly = null;
             if (!paused || paused.remaining <= 0.001) return;
-            this.flyPoiObserverCameraTo({ position: paused.position, focus: paused.focus, fov: paused.fov }, paused.remaining);
+            this.flyPoiObserverCameraTo({ position: paused.position, focus: paused.focus, fov: paused.fov, roll: paused.roll }, paused.remaining, paused.onComplete);
             return;
         }
         const paused = this.pausedCameraFly;
         this.pausedCameraFly = null;
         if (!paused || paused.remaining <= 0.001) return;
-        this.flyToCameraView({ position: paused.position, focus: paused.focus, fov: paused.fov }, paused.remaining);
+        this.flyToCameraView({ position: paused.position, focus: paused.focus, fov: paused.fov, roll: paused.roll }, paused.remaining, paused.onComplete);
     }
 
     /** Полностью отменить перелёт камеры (Stop тура): без снапа к цели. */
@@ -6085,13 +6161,14 @@ class Viewer {
         const position = transition.startPosition.clone().lerp(transition.startPosition, transition.endPosition, eased);
         const focus = transition.startFocus.clone().lerp(transition.startFocus, transition.endFocus, eased);
         this.camera.camera.fov = math.lerp(transition.startFov, transition.endFov, eased);
-        this.cameraControls.reset(focus, position);
+        this.cameraControls.reset(focus, position, math.lerpAngle(transition.startRoll, transition.endRoll, eased));
         this.renderNextFrame();
 
         if (alpha >= 1) {
             this.observer.set('camera.fov', transition.endFov);
             this.fitCameraClipPlanes();
             this.stopCameraFlyTransition();
+            transition.onComplete?.();
         }
     }
 
@@ -6106,9 +6183,13 @@ class Viewer {
         view.position.lerp(transition.startPosition, transition.endPosition, eased);
         view.focus.lerp(transition.startFocus, transition.endFocus, eased);
         view.fov = math.lerp(transition.startFov, transition.endFov, eased);
+        view.roll = math.lerpAngle(transition.startRoll, transition.endRoll, eased);
         this.renderNextFrame();
 
-        if (alpha >= 1) this.poiObserverTransition = null;
+        if (alpha >= 1) {
+            this.poiObserverTransition = null;
+            transition.onComplete?.();
+        }
     }
 
     private updateDoubleClickZoomTransition(dt: number) {
@@ -7687,6 +7768,7 @@ class Viewer {
                     // Настройки (камера/свет/небо) догружаем действительно в фоне. Отсутствующий
                     // sidecar или медленный сервер настроек не должны блокировать первый кадр.
                     const firstModelUrl = modelFiles[0]?.url;
+                    const embedView = this.initialEmbedSceneView;
                     this.postSceneLoad();
 
                     this.tryFetchAndApplySettings(firstModelUrl, files)
@@ -7698,6 +7780,9 @@ class Viewer {
                         }
                         this.renderNextFrame();
                         if (this.observer.get('scene.urls')[0] === firstModelUrl) {
+                            // A sidecar can finish after the first frame consumed the initial view.
+                            // URL appearance still has priority; do not replay the camera movement.
+                            if (embedView) this.applyEmbedAppearance(embedView);
                             this.loadEmbeddedHdrForActiveVariant();
                         }
                     })
@@ -7841,7 +7926,8 @@ class Viewer {
             onWarning: message => warnings.push(message),
             resourceProvider: archiveProvider,
             frameRootContent: geoscan,
-            forceUnlit: this.useUnlitTileMaterials()
+            forceUnlit: this.useUnlitTileMaterials(),
+            forceLit: this.getModelLightingMode() === 'lit'
         });
         this.tileManager = manager;
 
@@ -7899,6 +7985,25 @@ class Viewer {
             this.calcSceneBounds(this.dynamicSceneBounds);
             this.focus(true, undefined, geoscan ? new Vec3(-1, -1, -1).normalize() : Vec3.FORWARD);
             this.fitCameraClipPlanes();
+
+            if (geoscan) {
+                // A tour is optional: it must neither delay the first tiles nor invalidate a model.
+                loadGeoscanTour(url, this.observer.get('ui.language'), loadAbortController.signal)
+                .then((points) => {
+                    if (this.tileManager !== manager || loadAbortController.signal.aborted) return;
+                    const imported = convertGeoscanTour(points, manager.getSourceToWorldTransform());
+                    const existing = JSON.parse(String(this.observer.get('poi.list') ?? '[]'));
+                    const ids = new Set(existing.map((point: { id: string }) => point.id));
+                    const combined = [...existing, ...imported.filter(point => !ids.has(point.id))];
+                    this.observer.set('poi.list', JSON.stringify(combined.map((point, i) => ({ ...point, number: i + 1 }))));
+                    this.renderNextFrame();
+                })
+                .catch((error) => {
+                    if (this.tileManager !== manager || loadAbortController.signal.aborted) return;
+                    console.warn('[Geoscan] Tour could not be loaded:', error);
+                    this.observer.set('ui.warnings', [...this.observer.get('ui.warnings'), t('Could not load the Geoscan tour.', this.observer.get('ui.language'))]);
+                });
+            }
 
             if (warnings.length > 0) {
                 warnings.forEach(w => console.warn(`3D Tiles: ${w}`));
@@ -8365,9 +8470,32 @@ class Viewer {
         this.updateViewCubeVisibility();
     }
 
-    private useUnlitTileMaterials() {
+    private getModelLightingMode(): 'source' | 'lit' | 'unlit' {
         const mode = this.observer.get('camera.tilesetLighting') ?? 'auto';
-        return mode === 'unlit' || (mode === 'auto' && this.tilesetIsGeoscan);
+        if (mode === 'lit' || mode === 'unlit') return mode;
+        return mode === 'auto' && this.tilesetIsGeoscan ? 'unlit' : 'source';
+    }
+
+    private useUnlitTileMaterials() {
+        return this.getModelLightingMode() === 'unlit';
+    }
+
+    private applyModelLighting() {
+        if (this.tileManager) return;
+        const mode = this.getModelLightingMode();
+        this.modelMaterialLighting.setMode(mode);
+        const sourceMaterials = this.entityAssets.flatMap(({ asset }) => ((asset.resource as ContainerResource & { materials: Asset[] })?.materials ?? []).map(material => material.resource as Material));
+        // Include HDR replacements, which retain the same base-colour semantics as their source.
+        const activeMaterials = [...new Set(this.meshInstances.map(instance => instance.material))];
+        new Set([...sourceMaterials, ...activeMaterials]).forEach(material => this.modelMaterialLighting.apply(material));
+        const displayed = this.observer.get('debug.renderMode') === 'default' ? activeMaterials : sourceMaterials;
+        this.observer.set('scene.unlit', displayed.length > 0 && displayed.every(material => material instanceof StandardMaterial && !material.useLighting));
+        if (this.observer.get('scene.unlit') && this.observer.get('debug.renderMode') === 'clay') {
+            this.observer.set('debug.renderMode', 'default');
+        }
+        this.applyUnlitShadowCatcherDefault();
+        this.updateMaterialChannelInfo();
+        this.renderNextFrame();
     }
 
     /**
@@ -8936,6 +9064,7 @@ class Viewer {
         }
         const activeMaterials = [...new Set(this.meshInstances.map(instance => instance.material as StandardMaterial))];
         this.observer.set('scene.unlit', activeMaterials.length > 0 && activeMaterials.every(material => material.useLighting === false));
+        this.applyModelLighting();
         this.applyUnlitShadowCatcherDefault();
         this.updateMaterialChannelInfo();
         this.updateSelectedMaterialFactors();
@@ -9407,6 +9536,7 @@ class Viewer {
      * @param enabled - Whether the neutral material substitutions should be active.
      */
     private setClayMaterialMode(enabled: boolean) {
+        this.tileManager?.setClayMode(enabled);
         if (!enabled) {
             this.clayOriginalMaterials.forEach((original, meshInstance) => {
                 meshInstance.material = original;
@@ -9426,27 +9556,7 @@ class Viewer {
 
             let clay = copies.get(original);
             if (!clay) {
-                clay = original.clone();
-                clay.name = `${original.name || 'Material'} (clay)`;
-
-                // A plain, high-roughness surface makes lighting and post effects easy to
-                // evaluate without any of the model's albedo, normal or packed PBR maps.
-                const neutral = clay as StandardMaterial & Record<string, unknown>;
-                [
-                    'diffuseMap', 'normalMap', 'metalnessMap', 'glossMap', 'emissiveMap',
-                    'opacityMap', 'occludeMap', 'heightMap', 'clearCoatMap',
-                    'clearCoatGlossMap', 'clearCoatNormalMap', 'sheenMap', 'sheenGlossMap'
-                ].forEach((property) => {
-                    neutral[property] = null;
-                });
-                clay.diffuse.set(0.82, 0.82, 0.82);
-                clay.specular.set(0.18, 0.18, 0.18);
-                clay.emissive.set(0, 0, 0);
-                clay.useMetalness = true;
-                clay.metalness = 0;
-                clay.gloss = 0.35;
-                clay.opacity = 1;
-                clay.update();
+                clay = createClayMaterial(original);
                 copies.set(original, clay);
                 this.clayMaterials.add(clay);
             }
@@ -9609,10 +9719,9 @@ class Viewer {
         this.updatePoiObserverTransition(deltaTime);
         this.updateDoubleClickZoomTransition(deltaTime);
 
-        // update the orbit camera
-        if (!this.cameraFlyTransition && !this.doubleClickZoomTransition) {
-            this.cameraControls.update(deltaTime);
-        }
+        // Disabled controls still consume pointer/key deltas during a programmed flight.
+        // Letting them accumulate until the final frame causes a jump on handover.
+        this.cameraControls.update(deltaTime);
         if (this.observer.get('debug.tileRecording')) {
             this.tileManager?.recordFrame();
         }

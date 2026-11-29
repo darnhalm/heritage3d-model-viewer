@@ -13,7 +13,8 @@ import {
 
 import { DummyWebGPU } from './dummy-webgpu';
 import { isTrustedViewerMessage, postToViewerParent } from './embed-messaging';
-import { resolveRequestedBackend, resolveEffectiveBackend, persistRequestedBackend } from './graphics-backend';
+import { parseEmbedSceneView } from './embed-scene-view';
+import { resolveRequestedBackend, resolveEffectiveBackend, persistRequestedBackend, withoutBackendOverride } from './graphics-backend';
 import { initMaterials } from './material';
 import { warmPanelIcons } from './panel-icons';
 import { applyThemeColor, DEFAULT_THEME_COLOR } from './theme';
@@ -744,7 +745,8 @@ const main = () => {
         'perf',
         'poster',
         'eager',
-        'parentOrigin'
+        'parentOrigin',
+        'sceneView'
     ]);
 
     initMaterials();
@@ -867,7 +869,7 @@ const main = () => {
         viewer.setPerfEnabled(perfEnabled);
 
         // one-time backend report (alongside the version banner above; never per frame)
-        console.log(`Graphics backend: ${viewer.graphicsBackend === 'webgpu' ? 'WebGPU' : 'WebGL 2'} | GSplat renderer: ${observer.get('runtime.gsplatRenderer')}`);
+        console.log(`Graphics backend: ${viewer.graphicsBackend === 'webgpu' ? 'WebGPU' : 'WebGL 2'}`);
 
         // save orbit camera position before unload so it can be restored on next load
         window.addEventListener('beforeunload', () => {
@@ -1232,6 +1234,10 @@ const main = () => {
                     }
                     break;
                 }
+                case 'sceneView': {
+                    if (embedEnabled) viewer.initialEmbedSceneView = parseEmbedSceneView(value);
+                    break;
+                }
                 case 'cameraFocus': {
                     const pos = value.split(',').map(Number);
                     if (pos.length === 3) {
@@ -1318,7 +1324,9 @@ const main = () => {
             try {
                 window.sessionStorage?.setItem('mv:backend-recovered', '1');
             } catch { /* ignore */ }
-            window.location.reload();
+            const recovered = withoutBackendOverride(url);
+            if (recovered.href === window.location.href) window.location.reload();
+            else window.location.assign(recovered.href);
         }
     });
 };

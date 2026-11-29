@@ -90,3 +90,15 @@ export const persistRequestedBackend = (backend: GraphicsBackend) => {
         // ignore storage failures
     }
 };
+
+/**
+ * Remove diagnostic overrides before applying a device-local choice or Auto recovery.
+ * @param url - Current page URL, including the model and embedding settings.
+ * @returns A new URL whose backend is resolved from the device-local preference.
+ */
+export const withoutBackendOverride = (url: URL): URL => {
+    const result = new URL(url.href);
+    result.searchParams.delete('webgl');
+    result.searchParams.delete('webgpu');
+    return result;
+};

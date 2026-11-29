@@ -1,7 +1,8 @@
 import { StandardMaterial, type Material } from 'playcanvas';
 
 type OriginalLighting = Pick<StandardMaterial,
-    'useLighting' | 'useSkybox' | 'diffuse' | 'diffuseMap' | 'diffuseVertexColor' | 'emissive' | 'emissiveIntensity' | 'emissiveMap' |
+    'useLighting' | 'useSkybox' | 'diffuse' | 'diffuseMap' | 'diffuseVertexColor' | 'diffuseVertexColorChannel' |
+    'diffuseMapUv' | 'diffuseMapChannel' | 'diffuseMapTiling' | 'diffuseMapOffset' | 'diffuseMapRotation' | 'emissive' | 'emissiveIntensity' | 'emissiveMap' |
     'emissiveMapUv' | 'emissiveMapChannel' | 'emissiveMapTiling' | 'emissiveMapOffset' |
     'emissiveMapRotation' | 'emissiveVertexColor' | 'emissiveVertexColorChannel'>;
 
@@ -9,17 +10,31 @@ type OriginalLighting = Pick<StandardMaterial,
 export class TileMaterialLighting {
     private readonly originals = new Map<StandardMaterial, OriginalLighting>();
 
-    constructor(private unlit = false) {}
+    private mode: 'source' | 'lit' | 'unlit';
+
+    constructor(unlit = false, lit = false) {
+        this.mode = unlit ? 'unlit' : (lit ? 'lit' : 'source');
+    }
 
     setUnlit(enabled: boolean) {
-        this.unlit = enabled;
-        if (enabled) return;
+        this.setMode(enabled ? 'unlit' : 'source');
+    }
+
+    setMode(mode: 'source' | 'lit' | 'unlit') {
+        if (mode === this.mode) return;
+        this.mode = mode;
         this.originals.forEach((original, material) => {
             material.useLighting = original.useLighting;
             material.useSkybox = original.useSkybox;
             material.diffuse.copy(original.diffuse);
             material.diffuseMap = original.diffuseMap;
             material.diffuseVertexColor = original.diffuseVertexColor;
+            material.diffuseVertexColorChannel = original.diffuseVertexColorChannel;
+            material.diffuseMapUv = original.diffuseMapUv;
+            material.diffuseMapChannel = original.diffuseMapChannel;
+            material.diffuseMapTiling.copy(original.diffuseMapTiling);
+            material.diffuseMapOffset.copy(original.diffuseMapOffset);
+            material.diffuseMapRotation = original.diffuseMapRotation;
             material.emissive.copy(original.emissive);
             material.emissiveIntensity = original.emissiveIntensity;
             material.emissiveMap = original.emissiveMap;
@@ -36,13 +51,20 @@ export class TileMaterialLighting {
     }
 
     apply(material: Material) {
-        if (!this.unlit || !(material instanceof StandardMaterial) || !material.useLighting || this.originals.has(material)) return;
+        if (this.mode === 'source' || !(material instanceof StandardMaterial) || this.originals.has(material) ||
+            (this.mode === 'unlit' ? !material.useLighting : material.useLighting)) return;
         this.originals.set(material, {
             useLighting: material.useLighting,
             useSkybox: material.useSkybox,
             diffuse: material.diffuse.clone(),
             diffuseMap: material.diffuseMap,
             diffuseVertexColor: material.diffuseVertexColor,
+            diffuseVertexColorChannel: material.diffuseVertexColorChannel,
+            diffuseMapUv: material.diffuseMapUv,
+            diffuseMapChannel: material.diffuseMapChannel,
+            diffuseMapTiling: material.diffuseMapTiling.clone(),
+            diffuseMapOffset: material.diffuseMapOffset.clone(),
+            diffuseMapRotation: material.diffuseMapRotation,
             emissive: material.emissive.clone(),
             emissiveIntensity: material.emissiveIntensity,
             emissiveMap: material.emissiveMap,
@@ -54,6 +76,28 @@ export class TileMaterialLighting {
             emissiveVertexColor: material.emissiveVertexColor,
             emissiveVertexColorChannel: material.emissiveVertexColorChannel
         });
+        if (this.mode === 'lit') {
+            // KHR_materials_unlit keeps its base colour in emissive, including its UV mapping.
+            material.useLighting = true;
+            material.useSkybox = true;
+            material.diffuse.copy(material.emissive);
+            material.diffuse.r *= material.emissiveIntensity;
+            material.diffuse.g *= material.emissiveIntensity;
+            material.diffuse.b *= material.emissiveIntensity;
+            material.diffuseMap = material.emissiveMap;
+            material.diffuseMapUv = material.emissiveMapUv;
+            material.diffuseMapChannel = material.emissiveMapChannel;
+            material.diffuseMapTiling.copy(material.emissiveMapTiling);
+            material.diffuseMapOffset.copy(material.emissiveMapOffset);
+            material.diffuseMapRotation = material.emissiveMapRotation;
+            material.diffuseVertexColor = material.emissiveVertexColor;
+            material.diffuseVertexColorChannel = material.emissiveVertexColorChannel;
+            material.emissive.set(0, 0, 0);
+            material.emissiveMap = null;
+            material.emissiveVertexColor = false;
+            material.update();
+            return;
+        }
         material.useLighting = false;
         material.useSkybox = false;
         material.emissive.copy(material.diffuse);

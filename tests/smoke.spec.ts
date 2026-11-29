@@ -336,6 +336,59 @@ test('walking look speed is separate from movement speed and only affects walkin
     await expect(control).toBeHidden();
 });
 
+test('walking mouse look respects fine sensitivity, FOV and frame-independent pointer distance', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('h3d.tour.v1.seen', '1'));
+    await page.goto('/?webgl&lang=ru&load=static%2Ftest-assets%2FBoxTextured.glb');
+    await waitForViewer(page);
+    await page.waitForFunction(() => (window as any).viewer.observer.get('ui.spinner') === false);
+    await page.evaluate(() => (window as any).viewer.observer.set('camera.mode', 'walk'));
+    await page.locator('#info-button').click();
+    const input = page.locator('.walk-look-speed-control input').first();
+    await input.fill('0.01');
+    await input.press('Enter');
+    await expect.poll(() => page.evaluate(() => (window as any).viewer.cameraControls.walkLookSpeed)).toBe(0.01);
+    await page.locator('#info-button').click();
+    const result = await page.evaluate(() => {
+        const v = (window as any).viewer;
+        const c = v.cameraControls;
+        const originalRead = c._desktopInput.read;
+        const originalProbe = c._walkSurfaceProbe;
+        const V = c.getPosition().constructor;
+        let pixels = 0;
+        c._desktopInput.read = () => ({ key: new Array(256).fill(0), button: [0, 0, 0], mouse: [pixels, 0], wheel: [0] });
+        c._walkSurfaceProbe = null;
+        const turn = (fps: number, speed: number, fov: number, mode = 'walk') => {
+            c.reset(new V(0, 2, 0), new V(0, 2, 5));
+            v.observer.set('camera.mode', mode);
+            v.observer.set('camera.walkLookSpeed', speed);
+            v.observer.set('camera.fov', fov);
+            // The same 120-pixel, half-second drag, followed by enough time for damping to settle.
+            pixels = 120 / (fps / 2);
+            for (let i = 0; i < fps / 2; i++) c.update(1 / fps);
+            pixels = 0;
+            for (let i = 0; i < fps * 2; i++) c.update(1 / fps);
+            return Math.abs(c._pose.angles.y);
+        };
+        try {
+            return {
+                slow30: turn(30, 0.1, 40), slow60: turn(60, 0.1, 40), slow120: turn(120, 0.1, 40),
+                fine: turn(60, 0.01, 40), normal: turn(60, 1, 40), narrow: turn(60, 0.1, 20),
+                flyWide: turn(60, 0.1, 80, 'fly'), flyNarrow: turn(60, 0.1, 20, 'fly')
+            };
+        } finally {
+            c._desktopInput.read = originalRead;
+            c._walkSurfaceProbe = originalProbe;
+        }
+    });
+    expect(result.slow60).toBeCloseTo(3.6, 4);
+    expect(result.slow30).toBeCloseTo(result.slow60, 4);
+    expect(result.slow120).toBeCloseTo(result.slow60, 4);
+    expect(result.normal / result.slow60).toBeCloseTo(10, 4);
+    expect(result.fine / result.slow60).toBeCloseTo(0.1, 4);
+    expect(result.narrow / result.slow60).toBeCloseTo(Math.tan(Math.PI / 18) / Math.tan(Math.PI / 9), 4);
+    expect(result.flyNarrow).toBeCloseTo(result.flyWide, 4);
+});
+
 test('camera mode button cycles orbit, fly and grounded walk', async ({ page }) => {
     test.setTimeout(budget(120000));
     await page.goto('/?webgl&load=static%2Ftest-assets%2FBoxTextured.glb');
@@ -758,6 +811,10 @@ test('double click performs a direct two-times dolly with two lightweight feedba
         const viewer = (window as any).viewer;
         const target = viewer.cameraControls.getFocus().clone().add(viewer.camera.right.clone().mulScalar(0.35));
         viewer.picker.pick = async () => target.clone();
+        // Own the animation clock so a busy machine cannot finish the 250 ms flight
+        // between the UI assertion and the manual midpoint check.
+        viewer.stepDoubleClickForTest = viewer.updateDoubleClickZoomTransition.bind(viewer);
+        viewer.updateDoubleClickZoomTransition = () => {};
     });
 
     await page.locator('#application-canvas').dblclick({ position: { x: 500, y: 350 } });
@@ -768,7 +825,7 @@ test('double click performs a direct two-times dolly with two lightweight feedba
         const startPosition = transition.startPosition.clone();
         const endPosition = transition.startPosition.clone()
             .add(transition.zoomDirection.clone().mulScalar(transition.travelDistance));
-        viewer.updateDoubleClickZoomTransition(0.125);
+        viewer.stepDoubleClickForTest(0.125);
         const position = viewer.cameraControls.getPosition();
         const focus = viewer.cameraControls.getFocus();
         const traveled = position.clone().sub(startPosition);
@@ -795,7 +852,9 @@ test('double click performs a direct two-times dolly with two lightweight feedba
     const end = await page.evaluate(() => {
         const viewer = (window as any).viewer;
         const endDistance = viewer.doubleClickZoomTransition.endOrbitDistance;
-        viewer.updateDoubleClickZoomTransition(0.2);
+        viewer.stepDoubleClickForTest(0.2);
+        viewer.updateDoubleClickZoomTransition = viewer.stepDoubleClickForTest;
+        delete viewer.stepDoubleClickForTest;
         return {
             distance: viewer.cameraControls.getPosition().distance(viewer.cameraControls.getFocus()),
             endDistance,

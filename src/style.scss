@@ -499,6 +499,33 @@ body:not(.ui-ready) #panel-left {
     padding: 2px 0;
 }
 
+.materials-final-render-row {
+    position: relative;
+
+    &:has(.final-render-lighting) > .materials-layer-item {
+        padding-right: 85px;
+    }
+
+    .final-render-lighting {
+        position: absolute;
+        right: 8px;
+        top: 50%;
+        transform: translateY(-50%);
+        width: 68px;
+        padding: 3px 4px;
+        border: 1px solid transparent;
+        border-radius: 4px;
+        background: rgba(0, 0, 0, 0.2);
+        color: #fff;
+        font: inherit;
+        font-size: 12px;
+        cursor: pointer;
+
+        &:focus-visible { outline: 1px solid var(--theme-primary); }
+        option { background: #292929; }
+    }
+}
+
 .materials-layer-item {
     display: flex;
     align-items: center;
@@ -554,6 +581,11 @@ body:not(.ui-ready) #panel-left {
     &.materials-layer-item-final-render::before {
         -webkit-mask-image: url(./static/icons/final-render-icon.svg);
         mask-image: url(./static/icons/final-render-icon.svg);
+    }
+
+    &.materials-layer-item-final-render.is-unlit::before {
+        -webkit-mask-image: url(./static/icons/final-render-unlit-icon.svg);
+        mask-image: url(./static/icons/final-render-unlit-icon.svg);
     }
 
     &.materials-layer-item-base-color::before {
@@ -1008,6 +1040,9 @@ body.poi-timeline-open.timeline-open .spectral-variant-switcher {
 }
 
 .poi-hover-label {
+    max-width: calc(100vw - 40px);
+    max-height: calc(100vh - 160px);
+    overflow-y: auto;
     position: absolute;
     z-index: 3;
     width: 180px;
@@ -1018,7 +1053,7 @@ body.poi-timeline-open.timeline-open .spectral-variant-switcher {
     font-family: inherit;
     font-size: 11px;
     line-height: 1.25;
-    pointer-events: none;
+    pointer-events: auto;
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
 }
 
@@ -1033,7 +1068,7 @@ body.poi-timeline-open.timeline-open .spectral-variant-switcher {
     font-size: 12px;
     line-height: 1.3;
     color: rgba(255, 255, 255, 0.92);
-    white-space: normal;
+    white-space: pre-line;
     overflow-wrap: anywhere;
 }
 

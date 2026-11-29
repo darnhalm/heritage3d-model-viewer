@@ -121,7 +121,7 @@ export interface ObserverData {
         /** Look rotation multiplier used only while walking. */
         walkLookSpeed?: number,
         /** Auto treats Geoscan as baked photogrammetry and keeps other tilesets as authored. */
-        tilesetLighting?: 'auto' | 'unlit' | 'source',
+        tilesetLighting?: 'auto' | 'unlit' | 'lit' | 'source',
         /** Walking eye-height preset, converted using the measurement scene scale. */
         walkHeight?: 'short' | 'average' | 'tall',
         /** Orbit around the model surface under the initial drag point. */

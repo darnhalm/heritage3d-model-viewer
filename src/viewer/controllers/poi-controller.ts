@@ -16,6 +16,7 @@ type PoiEntry = {
     title?: string;
     description?: string;
     color?: string;
+    visible?: boolean;
     duration?: number;
     holdTime?: number;
     // Точка-триггер: без анимации/туров; systemName — системное имя (напр. нота "C#4").
@@ -29,6 +30,7 @@ type PoiEntry = {
         position: [number, number, number];
         focus: [number, number, number];
         fov?: number;
+        roll?: number;
     };
     position: [number, number, number];
     normal: [number, number, number];
@@ -41,7 +43,7 @@ type PoiControllerArgs = {
     getMeshInstances: () => Array<MeshInstance>;
     getPickRay: (x: number, y: number) => { origin: Vec3; direction: Vec3 };
     getCameraView: () => { position: [number, number, number]; focus: [number, number, number]; fov?: number } | null;
-    applyCameraView: (view: { position: [number, number, number]; focus: [number, number, number]; fov?: number }, duration?: number) => void;
+    applyCameraView: (view: { position: [number, number, number]; focus: [number, number, number]; fov?: number }, duration?: number, onComplete?: () => void) => void;
     renderNextFrame: () => void;
 };
 
@@ -58,7 +60,7 @@ class PoiController {
 
     private getCameraView: () => { position: [number, number, number]; focus: [number, number, number]; fov?: number } | null;
 
-    private applyCameraView: (view: { position: [number, number, number]; focus: [number, number, number]; fov?: number }, duration?: number) => void;
+    private applyCameraView: (view: { position: [number, number, number]; focus: [number, number, number]; fov?: number }, duration?: number, onComplete?: () => void) => void;
 
     private renderNextFrame: () => void;
 
@@ -85,6 +87,10 @@ class PoiController {
     private hoveredPoiId: string | null = null;
 
     private pinnedPoiId: string | null = null;
+
+    private pinnedCardReady = false;
+
+    private focusRequest = 0;
 
     private pulseUntil = 0;
 
@@ -534,16 +540,25 @@ class PoiController {
             return;
         }
 
+        const request = ++this.focusRequest;
         this.pinnedPoiId = poi.id;
+        this.pinnedCardReady = !poi.camera;
+        if (this.hoverLabelEl) this.hoverLabelEl.style.display = 'none';
         this.setActivePoi(poi.id);
         if (poi.camera) {
-            this.applyCameraView(poi.camera, poi.duration);
+            this.applyCameraView(poi.camera, poi.duration, () => {
+                if (request !== this.focusRequest || this.pinnedPoiId !== poi.id) return;
+                this.pinnedCardReady = true;
+                this.renderNextFrame();
+            });
         } else {
             this.renderNextFrame();
         }
     }
 
     clearFocusedPoi() {
+        this.focusRequest++;
+        this.pinnedCardReady = false;
         this.pinnedPoiId = null;
         this.setActivePoi(null);
         this.renderNextFrame();
@@ -614,6 +629,8 @@ class PoiController {
     }
 
     clearPois() {
+        this.focusRequest++;
+        this.pinnedCardReady = false;
         this.hoveredPoiId = null;
         this.pinnedPoiId = null;
         this.setActivePoi(null);
@@ -704,7 +721,7 @@ class PoiController {
             marker.classList.toggle('poi-marker-pulse', pulseActive && (!this.pulsePoiId || this.pulsePoiId === poi.id));
 
             const screen = worldToScreen(new Vec3(poi.position[0], poi.position[1], poi.position[2]));
-            const visible = screen.z > 0;
+            const visible = screen.z > 0 && (editEnabled || poi.visible !== false);
             this.poiScreenPositions.set(poi.id, { x: screen.x, y: screen.y, visible });
             marker.style.display = visible ? 'flex' : 'none';
             if (visible) {
@@ -721,7 +738,10 @@ class PoiController {
 
         if (!this.hoverLabelEl) return;
 
-        const activePoi = pois.find(poi => poi.id === (this.pinnedPoiId ?? this.hoveredPoiId));
+        // Selection updates immediately, but its description belongs to the arrived view.
+        // Hover-only hints retain their immediate behaviour when no point is pinned.
+        const cardId = this.pinnedPoiId ? (this.pinnedCardReady ? this.pinnedPoiId : null) : this.hoveredPoiId;
+        const activePoi = pois.find(poi => poi.id === cardId);
         const activeScreen = activePoi ? this.poiScreenPositions.get(activePoi.id) : null;
         if (!activePoi || !activeScreen?.visible) {
             this.hoverLabelEl.style.display = 'none';
@@ -737,7 +757,15 @@ class PoiController {
             this.hoverLabelDescriptionEl.style.display = description ? 'block' : 'none';
         }
         this.hoverLabelEl.style.display = 'block';
-        this.hoverLabelEl.style.transform = `translate(${activeScreen.x + 22}px, ${activeScreen.y}px) translateY(-50%)`;
+        // Imported descriptions can be longer than hand-authored captions. Keep the whole
+        // scrollable card within the viewport, above the central navigation buttons.
+        const width = this.hoverLabelEl.offsetWidth;
+        const height = this.hoverLabelEl.offsetHeight;
+        const desiredX = activeScreen.x + 22 + width <= this.canvas.clientWidth - 8 ?
+            activeScreen.x + 22 : activeScreen.x - width - 22;
+        const x = Math.max(8, Math.min(this.canvas.clientWidth - width - 8, desiredX));
+        const y = Math.max(8, Math.min(this.canvas.clientHeight - height - 90, activeScreen.y - height / 2));
+        this.hoverLabelEl.style.transform = `translate(${x}px, ${y}px)`;
     }
 }
 

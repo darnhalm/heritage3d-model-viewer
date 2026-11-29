@@ -315,13 +315,13 @@ test('загружает тайлсет 1.1 с несколькими конте
     await page.evaluate(() => document.getElementById('panel-left')?.classList.add('expanded'));
     await page.locator('.left-panel-tab-materials').click();
     await setFlag(page, 'scene.tilesetLit', true);
-    await expect(page.locator('.materials-layer-item-final-render')).toContainText('Final Render — Lit (PBR)');
+    await expect(page.locator('.final-render-lighting')).toHaveValue('lit');
     await setFlag(page, 'scene.tilesetLit', false);
     await expect.poll(() => page.evaluate(() => (window as any).viewer.observer.get('scene.tilesetLit'))).toBe(false);
     await page.evaluate(() => new Promise<void>(resolve => {
         requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
     }));
-    await expect(page.locator('.materials-layer-item-final-render')).toContainText('Final Render — Unlit');
+    await expect(page.locator('.final-render-lighting')).toHaveValue('unlit');
 
     // Изоляция оставляет включённой entity выбранного тайла и полностью восстанавливает
     // текущий LOD-срез после выключения.

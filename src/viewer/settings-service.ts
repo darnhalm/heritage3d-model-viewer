@@ -574,9 +574,9 @@ class SettingsService {
                 case 'camera.flySpeed':
                     return clampFinite(value, 0.1, 5);
                 case 'camera.walkLookSpeed':
-                    return clampFinite(value, 0.1, 3);
+                    return clampFinite(value, 0.01, 3);
                 case 'camera.tilesetLighting':
-                    return value === 'source' || value === 'unlit' ? value : 'auto';
+                    return value === 'source' || value === 'unlit' || value === 'lit' ? value : 'auto';
                 case 'camera.walkHeight':
                     return value === 'short' || value === 'tall' ? value : 'average';
                 case 'camera.hdrExposure':

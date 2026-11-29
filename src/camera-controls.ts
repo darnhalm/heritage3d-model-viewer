@@ -41,6 +41,8 @@ const surfacePanMove = new Vec3();
 const surfaceZoomRotation = new Quat();
 const surfaceZoomForward = new Vec3();
 const surfaceZoomOffset = new Vec3();
+const cameraViewRotation = new Quat();
+const cameraRollRotation = new Quat();
 
 /**
  * Чувствительность зума к точке под курсором, относительно штатного шага колеса.
@@ -216,6 +218,10 @@ class CameraControls {
     private _controller: InputController;
 
     private _pose: Pose = new Pose();
+
+    // Keep optical roll out of Pose.angles: orbit/fly controllers clamp its Euler X
+    // as pitch, while a rolled quaternion can decompose to an equivalent X near 180°.
+    private _roll = 0;
 
     private _mode: CameraMode;
 
@@ -457,16 +463,32 @@ class CameraControls {
         this._walkGrounded = true;
         this._walkPlaced = true;
         this._walkVerticalVelocity = 0;
-        this._camera.entity.setPosition(position);
-        this._camera.entity.setEulerAngles(angles);
+        this._roll = 0;
+        this.applyCameraPose();
     }
 
-    reset(focus: Vec3, position: Vec3) {
+    reset(focus: Vec3, position: Vec3, roll = 0) {
+        // A saved view replaces surface gestures too; otherwise a suspended coast resumes
+        // around the old pivot as soon as the programmed flight releases the camera.
+        this.finishSurfaceOrbit();
+        this.endSurfacePan();
         this.mode = 'orbit';
         this._pose.look(position, focus);
+        this._roll = Number.isFinite(roll) ? roll : 0;
         this._controller.attach(this._pose, false);
+        this.applyCameraPose();
+    }
+
+    private applyCameraPose() {
         this._camera.entity.setPosition(this._pose.position);
-        this._camera.entity.setEulerAngles(this._pose.angles);
+        cameraViewRotation.setFromEulerAngles(this._pose.angles)
+        .mul(cameraRollRotation.setFromAxisAngle(Vec3.BACK, this._roll));
+        this._camera.entity.setRotation(cameraViewRotation);
+    }
+
+    /** @returns Camera roll in degrees around its viewing axis. */
+    getRoll(): number {
+        return this._roll;
     }
 
     /**
@@ -863,7 +885,13 @@ class CameraControls {
         const orbit = +(this._mode === 'orbit');
         const fly = +(this._mode === 'fly');
         const walk = +(this._mode === 'walk');
-        const lookSpeed = this.orbitSpeed * (walk ? this.walkLookSpeed : 1);
+        // Match the apparent screen motion near the centre as FOV changes, with the default
+        // 40-degree view as reference. Pointer input is already a distance in pixels;
+        // multiplying it by dt makes walking look faster when tile rendering slows down.
+        const walkFovScale = Math.tan(math.clamp(this._camera.fov, 1, 179) * math.DEG_TO_RAD * 0.5) /
+            Math.tan(40 * math.DEG_TO_RAD * 0.5);
+        const lookSpeed = this.orbitSpeed * (walk ? this.walkLookSpeed * walkFovScale : 1);
+        const pointerLookScale = lookSpeed * (walk ? 1 / 60 : dt);
         const double = +(this._state.touches > 1);
         const desktopPan = this._state.mouse[2] || +(button[2] === -1);
         const touchPan = this._mouseButtonsInverted ? +(this._state.touches === 1) : double;
@@ -915,11 +943,11 @@ class CameraControls {
         } else {
             v.set(0, 0, 0);
             const mouseRotate = new Vec3(mouse[0], mouse[1], 0);
-            v.add(mouseRotate.mulScalar((1 - desktopPan) * lookSpeed * dt));
+            v.add(mouseRotate.mulScalar((1 - desktopPan) * pointerLookScale));
             // Свайп двумя пальцами вращает так же, как перетаскивание: содержимое едет за
             // пальцами, поэтому знак обратный прокрутке.
             const swipeRotate = new Vec3(-this._trackpadScroll.x, -this._trackpadScroll.y, 0);
-            v.add(swipeRotate.mulScalar(lookSpeed * dt));
+            v.add(swipeRotate.mulScalar(pointerLookScale));
             this._trackpadScroll.set(0, 0);
             deltas.rotate.append([v.x, v.y, v.z]);
         }
@@ -977,8 +1005,7 @@ class CameraControls {
             this._pose.copy(this._controller.update(frame, dt));
             if (walk) this.constrainWalk(walkPreviousPosition, dt);
         }
-        this._camera.entity.setPosition(this._pose.position);
-        this._camera.entity.setEulerAngles(this._pose.angles);
+        this.applyCameraPose();
 
         // Ортогональная камера: зум (колесо) меняет distance как в перспективе, а размер
         // кадра выводим из distance → orthoHeight. Иначе orthoHeight фиксирован и зум «не работает».

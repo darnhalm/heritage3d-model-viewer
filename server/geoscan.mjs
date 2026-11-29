@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import https from 'node:https';
 import { Readable } from 'node:stream';
 
+import { parseTourLayer } from './geoscan-tour.mjs';
+
 const API = 'https://cloud.geoscan.ru';
 const UUID = '[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}';
 const uuidPattern = new RegExp(`^${UUID}$`, 'i');
@@ -138,7 +140,15 @@ export function createGeoscanHandler({
             size: Number(dataset.visualData.sizeInBytes) || 0
         }));
         if (!datasets.length) throw new GeoscanError('no_models', 422);
-        return { value: { base, name: project.projectInfo?.name || 'Geoscan', version: project.projectInfo?.version ?? '', datasets }, expires: now() + 60000 };
+        const tours = (project.structure?.datasets ?? []).filter(layer =>
+            uuidPattern.test(layer.datasetUid) && uuidPattern.test(layer.visualData?.dataUid) &&
+            layer.sourceData?.type === 'GEOJSON' && layer.visualData?.status === 'COMPLETED' &&
+            [true, 'true'].includes(layer.properties?.isPresentation) &&
+            // GeoJSON defaults to WGS 84; an explicitly different CRS needs a separate conversion.
+            !(project.projectInfo?.coordinateSystemInfo ?? []).some(crs =>
+                crs.uid === layer.coordinateSystemUid && Number(crs.epsgCode) !== 4326)
+        ).slice(0, 4).map(layer => ({ id: layer.datasetUid, dataId: layer.visualData.dataUid, color: layer.properties?.color }));
+        return { value: { base, name: project.projectInfo?.name || 'Geoscan', version: project.projectInfo?.version ?? '', datasets, tours }, expires: now() + 60000 };
     });
 
     const signatureFor = (source, project, dataset) => cached(signatures, `${source.access}:${dataset.id}:${dataset.dataId}`, async () => {
@@ -166,7 +176,7 @@ export function createGeoscanHandler({
             const query = new URL(req.url).searchParams;
             const source = parseSource(query.get('source'));
             const action = query.get('action') ?? 'resolve';
-            if (!['resolve', 'archive'].includes(action)) throw new GeoscanError('invalid_request', 400);
+            if (!['resolve', 'archive', 'tour'].includes(action)) throw new GeoscanError('invalid_request', 400);
             const range = action === 'archive' && req.method === 'GET' ? validateRange(req.headers.get('range')) : null;
             const project = await projectFor(source);
             if (source.project && !project.base.endsWith(`/${source.project}`)) throw new GeoscanError('invalid_link', 400);
@@ -176,6 +186,19 @@ export function createGeoscanHandler({
             const datasetId = query.get('dataset');
             const dataset = project.datasets.find(item => item.id === datasetId);
             if (!dataset) throw new GeoscanError('model_not_found', 404);
+            if (action === 'tour') {
+                const layers = await Promise.all(project.tours.map(async (layer) => {
+                    const response = await request(`${API}${project.base}/datasets/${layer.id}/layers/${layer.dataId}/geometries?access=${source.access}`, {
+                        redirect: 'manual', signal: AbortSignal.timeout(20000), headers: { accept: 'application/stream+json' }
+                    });
+                    if (!response.ok || response.status >= 300) {
+                        await response.body?.cancel();
+                        throw new GeoscanError([401, 403, 404].includes(response.status) ? 'access_denied' : 'upstream_unavailable');
+                    }
+                    return parseTourLayer(new TextDecoder().decode(await readBounded(response, MAX_JSON)), layer);
+                }));
+                return json({ points: layers.flat().slice(0, 1000) });
+            }
             if (req.method === 'HEAD') return new Response(null, {
                 headers: { ...cors, 'accept-ranges': 'bytes', 'content-length': String(dataset.size) }
             });

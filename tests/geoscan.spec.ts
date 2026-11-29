@@ -31,7 +31,7 @@ test.beforeAll(async () => {
     archive = await writer.close();
 });
 
-const mockGeoscan = async (page: Page, multiple = false, error?: string, transientFailures = 0) => {
+const mockGeoscan = async (page: Page, multiple = false, error?: string, transientFailures = 0, tourPoints: unknown[] = []) => {
     const ranges: string[] = [];
     const failedRanges: string[] = [];
     const requestedDatasets: string[] = [];
@@ -46,6 +46,10 @@ const mockGeoscan = async (page: Page, multiple = false, error?: string, transie
             await route.fulfill({ json: { name: 'Kizhi', source, datasets: [
                 { id: dataset, name: 'Kizhi' }, ...(multiple ? [{ id: second, name: 'Church interior' }] : [])
             ] } });
+            return;
+        }
+        if (url.searchParams.get('action') === 'tour') {
+            await route.fulfill({ json: { points: tourPoints } });
             return;
         }
         requestedDatasets.push(url.searchParams.get('dataset'));
@@ -150,8 +154,14 @@ test('Geoscan uses baked colours by default and can restore the authored lightin
     await page.waitForFunction(() => (window as any).viewer?.tileManager?.getVisibleMeshInstances().length > 0);
     await page.locator('#panel-toggle').click();
     await page.locator('.left-panel-tab-materials').click();
-    await expect(page.locator('.tileset-lighting-control')).toContainText('Освещение модели');
-    await expect(page.locator('.materials-layer-item-final-render')).toContainText('Unlit');
+    await expect(page.locator('.tileset-lighting-control')).toHaveCount(0);
+    const lighting = page.getByRole('combobox', { name: 'Освещение модели', exact: true });
+    await expect(lighting).toHaveValue('unlit');
+    await lighting.selectOption('lit');
+    await expect.poll(() => page.evaluate(() => (window as any).viewer.tileManager.getVisibleMeshInstances()[0].material.useLighting)).toBe(true);
+    await lighting.selectOption('unlit');
+    await expect.poll(() => page.evaluate(() => (window as any).viewer.tileManager.getVisibleMeshInstances()[0].material.useLighting)).toBe(false);
+    await expect(page.locator('.materials-layer-item-final-render')).toHaveClass(/is-unlit/);
     const result = await page.evaluate(() => {
         const v = (window as any).viewer;
         const material = v.tileManager.getVisibleMeshInstances()[0].material;
@@ -194,6 +204,63 @@ test('Geoscan uses baked colours by default and can restore the authored lightin
     expect(result.flag).toBe(false);
 });
 
+test('embed generator captures camera, FOV and background and replays them after Geoscan load', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('h3d.tour.v1.seen', '1'));
+    await mockGeoscan(page);
+    await page.goto(`/?webgl&lang=en&load=${encodeURIComponent(source)}`);
+    await page.waitForFunction(() => (window as any).viewer?.tileManager?.getVisibleMeshInstances().length > 0);
+    const expected = await page.evaluate(() => {
+        const v = (window as any).viewer;
+        const V = v.camera.getPosition().constructor;
+        v.cameraControls.reset(new V(1, 2, 3), new V(5, 6, 9));
+        v.observer.set('camera.fov', 43);
+        v.observer.set('skybox.background', 'Solid Color');
+        v.observer.set('skybox.backgroundColor', { r: 0.2, g: 0.4, b: 0.6 });
+        return v.getEmbedSceneView();
+    });
+    await page.locator('#view-button').click();
+    await page.getByRole('button', { name: 'Advanced' }).click();
+    await expect(page.getByText('Save current view', { exact: true })).toBeVisible();
+    await expect(page.getByText('Save field of view (FOV)', { exact: true })).toBeVisible();
+    await expect(page.getByText('Save background color', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Show embed code' }).click();
+    const code = await page.locator('#embed-code-wrapper textarea').inputValue();
+    const src = /src="([^"]+)"/.exec(code)![1];
+    const url = new URL(src);
+    const expectedView = { ...expected, camera: {
+        position: expected.camera.position.map((n: number) => expect.closeTo(n, 7)),
+        focus: expected.camera.focus.map((n: number) => expect.closeTo(n, 7))
+    } };
+    expect(JSON.parse(url.searchParams.get('sceneView')!)).toEqual(expectedView);
+    expect(new URL(url.searchParams.get('load')!).searchParams.get('dataset')).toBe(dataset);
+    const toggles = page.locator('.share-advanced .panel-option').filter({ hasText: /^Save / });
+    const fields = ['camera', 'fov', 'background'];
+    await expect(toggles).toHaveCount(3);
+    for (const [i, toggle] of (await toggles.all()).entries()) {
+        await toggle.locator('.panel-value-boolean').click();
+        const currentSrc = /src="([^"]+)"/.exec(await page.locator('#embed-code-wrapper textarea').inputValue())![1];
+        const current = JSON.parse(new URL(currentSrc).searchParams.get('sceneView') ?? '{}');
+        for (const [j, field] of fields.entries()) {
+            if (j <= i) expect(current[field]).toBeUndefined();
+            else expect(current[field]).toBeDefined();
+        }
+    }
+    expect(await page.locator('#embed-code-wrapper textarea').inputValue()).not.toContain('sceneView=');
+    url.searchParams.set('webgl', '');
+    url.searchParams.set('eager', '1');
+    await page.evaluate(() => localStorage.clear());
+    await page.context().clearCookies();
+    await page.goto(url.href);
+    await page.waitForFunction(() => (window as any).viewer?.tileManager?.getVisibleMeshInstances().length > 0);
+    const result = await page.evaluate(() => {
+        const v = (window as any).viewer;
+        return { view: v.getEmbedSceneView(), unlit: v.observer.get('scene.tilesetLit'), background: v.observer.get('skybox.background') };
+    });
+    expect(result.view).toEqual(expectedView);
+    expect(result.background).toBe('Solid Color');
+    expect(result.unlit).toBe(false);
+});
+
 test('closed access produces a localized error and stops the loading indicator', async ({ page }) => {
     test.setTimeout(budget(90000));
     await mockGeoscan(page, false, 'access_denied');
@@ -220,12 +287,14 @@ test('switching scenes dismisses a pending dataset choice without loading the ol
 
 test('opens a public project inside our player iframe on another origin', async ({ page }) => {
     test.setTimeout(budget(90000));
-    await mockGeoscan(page);
+    await mockGeoscan(page, false, undefined, 0, [{ id: 'iframe:one', coordinates: [0, 0, 0], color: '#e0a642', title: 'Embedded tour' }]);
     const url = new URL(String(test.info().project.use.baseURL ?? 'http://127.0.0.1:4173/'));
     url.searchParams.set('load', source);
     url.searchParams.set('embed', '1');
     url.searchParams.set('autoplay', '1');
     url.searchParams.set('webgl', '');
+    url.searchParams.set('poi', '1');
+    url.searchParams.set('tour', '1');
     // Use a real loopback parent on another port. A route.fulfill-only parent has no
     // remote address and Chrome treats its iframe as public → local network access.
     const parent = createServer((_req, res) => {
@@ -242,6 +311,7 @@ test('opens a public project inside our player iframe on another origin', async 
             urls: (window as any).viewer.observer.get('scene.urls'),
             error: (window as any).viewer.observer.get('ui.error')
         }));
+        await frame.waitForFunction(() => JSON.parse((window as any).viewer.observer.get('poi.list')).length === 1);
         expect(state.enabled).toBe(true);
         expect(state.error).toBeFalsy();
         expect(state.urls[0]).toContain(source);
@@ -250,4 +320,90 @@ test('opens a public project inside our player iframe on another origin', async 
         parent.closeAllConnections();
         await new Promise<void>(resolve => parent.close(() => resolve()));
     }
+});
+
+test('Geoscan tours populate coloured POIs and animate the saved camera including roll', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('h3d.tour.v1.seen', '1'));
+    await mockGeoscan(page, false, undefined, 0, [{
+        id: 'layer:first', title: 'Interior', description: '<img src=x onerror=alert(1)>', color: '#e0a642', visible: true,
+        coordinates: [0, 0, 0], holdTime: 5,
+        camera: { position: [6378147, 5, 0], direction: [-1, 0, 0], up: [0, Math.sqrt(0.5), Math.sqrt(0.5)] }
+    }]);
+    await page.goto(`/?webgl&lang=ru&load=${encodeURIComponent(source)}`);
+    await page.waitForFunction(() => JSON.parse((window as any).viewer?.observer.get('poi.list') ?? '[]').length === 1);
+    const result = await page.evaluate(() => {
+        const v = (window as any).viewer;
+        const [p] = JSON.parse(v.observer.get('poi.list'));
+        v.focusPoi(p.id);
+        v.updateCameraFlyTransition(6);
+        const V = v.camera.getPosition().constructor;
+        const expectedUp = v.tileManager.getSourceToWorldTransform().transformVector(new V(0, Math.sqrt(0.5), Math.sqrt(0.5))).normalize();
+        const direction = new V(p.camera.focus).sub(new V(p.camera.position)).normalize();
+        return { p, upError: v.camera.up.distance(expectedUp), directionError: v.camera.forward.distance(direction),
+            position: v.cameraControls.getPosition().toArray(), roll: v.cameraControls.getRoll(), settings: v.settingsService.getSettingsData().poi.list };
+    });
+    expect(result.upError).toBeLessThan(1e-5);
+    expect(result.directionError).toBeLessThan(1e-5);
+    expect(result.p.title).toBe('Interior');
+    expect(result.p.color).toBe('#e0a642');
+    expect(result.p.description).toBe('<img src=x onerror=alert(1)>');
+    expect(result.p.holdTime).toBe(5);
+    expect(result.position).toEqual(result.p.camera.position.map((n: number) => expect.closeTo(n, 5)));
+    expect(result.roll).toBeCloseTo(result.p.camera.roll, 6);
+    expect(result.settings[0].camera.roll).toBeCloseTo(result.p.camera.roll, 6);
+    await page.waitForFunction(() => !!document.querySelector('.poi-marker'));
+    await expect(page.locator('.poi-marker')).toHaveCSS('background-color', 'rgb(224, 166, 66)');
+    await expect(page.locator('.poi-overlay img')).toHaveCount(0);
+});
+
+test('a missing optional Geoscan tour leaves the model usable', async ({ page }) => {
+    await mockGeoscan(page);
+    await page.route('**/api/geoscan?*action=tour*', route => route.fulfill({ status: 502, json: { error: 'upstream_unavailable' } }));
+    await page.goto(`/?webgl&lang=ru&load=${encodeURIComponent(source)}`);
+    await waitForTile(page);
+    await expect.poll(() => page.evaluate(() => (window as any).viewer.observer.get('ui.warnings'))).toContain('Не удалось загрузить тур Geoscan.');
+    expect(await page.evaluate(() => (window as any).viewer.observer.get('ui.error'))).toBeFalsy();
+});
+
+test('a delayed Geoscan tour cannot add old points after switching scenes', async ({ page }) => {
+    await mockGeoscan(page);
+    let release: () => void;
+    let requested = false;
+    const responseReady = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/api/geoscan?*action=tour*', async route => {
+        requested = true;
+        await responseReady;
+        await route.fulfill({ json: { points: [{ id: 'old:point', coordinates: [0, 0, 0] }] } }).catch(() => {});
+    });
+    await page.goto(`/?webgl&load=${encodeURIComponent(source)}`);
+    await expect.poll(() => requested).toBe(true);
+    await page.evaluate(() => (window as any).viewer.loadFiles([{
+        url: new URL('/static/test-assets/BoxTextured.glb', location.href).href, filename: 'BoxTextured.glb'
+    }], true));
+    release!();
+    await page.waitForFunction(() => (window as any).viewer.meshInstances.length > 0 && !(window as any).viewer.observer.get('ui.spinner'));
+    expect(await page.evaluate(() => JSON.parse((window as any).viewer.observer.get('poi.list')))).toEqual([]);
+    expect(await page.evaluate(() => (window as any).viewer.observer.get('ui.error'))).toBeFalsy();
+});
+
+test('Geoscan Lit exposes a working neutral Light Material and restores its textures', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('h3d.tour.v1.seen', '1'));
+    await mockGeoscan(page);
+    await page.goto(`/?webgl&lang=en&load=${encodeURIComponent(source)}`);
+    await page.waitForFunction(() => (window as any).viewer?.tileManager?.getVisibleMeshInstances().length > 0);
+    await page.locator('#panel-toggle').click();
+    await page.locator('.left-panel-tab-materials').click();
+    await page.locator('.final-render-lighting').selectOption('lit');
+    await page.evaluate(() => { const v = (window as any).viewer; v._clayOriginal = v.tileManager.getVisibleMeshInstances()[0].material; });
+    await page.getByRole('button', { name: 'Light Material', exact: true }).click();
+    const neutral = await page.evaluate(() => {
+        const v = (window as any).viewer, m = v.tileManager.getVisibleMeshInstances()[0].material;
+        return { changed: m !== v._clayOriginal, lit: m.useLighting, texture: m.diffuseMap, color: [m.diffuse.r, m.diffuse.g, m.diffuse.b] };
+    });
+    expect(neutral).toEqual({ changed: true, lit: true, texture: null, color: [0.82, 0.82, 0.82] });
+    await page.getByRole('button', { name: 'Final Render', exact: true }).click();
+    expect(await page.evaluate(() => { const v = (window as any).viewer;
+        return v.tileManager.getVisibleMeshInstances()[0].material === v._clayOriginal && !!v._clayOriginal.diffuseMap; })).toBe(true);
+    await page.locator('.final-render-lighting').selectOption('unlit');
+    await expect(page.getByRole('button', { name: 'Light Material', exact: true })).toHaveCount(0);
 });

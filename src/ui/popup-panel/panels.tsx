@@ -1,6 +1,7 @@
 import { Button, Container, Label, TextAreaInput, TextInput, TreeView, TreeViewItem } from '@playcanvas/pcui/react';
 import React from 'react';
 
+import type { EmbedSceneView } from '../../embed-scene-view';
 import { addEventListenerOnClickOnly, extract, isMobileLayout } from '../../helpers';
 import { t } from '../../i18n/translations';
 import { SetProperty, ObserverData, HierarchyNode } from '../../types';
@@ -141,10 +142,10 @@ const NavigationGuide = ({ camera, lang, setProperty }: {
                 <div className='walk-look-speed-control' title={t('Look rotation sensitivity in walk mode', lang)}>
                     <Slider
                         label={t('Look speed', lang)}
-                        precision={1}
-                        min={0.1}
+                        precision={2}
+                        min={0.01}
                         max={3}
-                        step={0.1}
+                        step={0.01}
                         value={camera.walkLookSpeed ?? 1}
                         setProperty={(value: number) => setProperty('camera.walkLookSpeed', value)}
                     />
@@ -484,6 +485,10 @@ const SelectedObjectRow = (props: { path: string, name?: string | null, lang: st
 
 type InfoTab = 'controls' | 'information';
 type EmbedGeneratorState = {
+    savedView: EmbedSceneView | null,
+    saveCamera: boolean,
+    saveFov: boolean,
+    saveBackground: boolean,
     embedType: 'responsive' | 'fixed',
     preset: 'full' | 'compact' | 'minimal' | 'none',
     width: number,
@@ -1051,6 +1056,14 @@ class ViewPanel extends React.Component <{
         url.searchParams.set('fullscreen', this.state.allowFullscreen ? '1' : '0');
         url.searchParams.set('fit', this.state.fit ? '1' : '0');
         url.searchParams.set('reset', this.state.reset ? '1' : '0');
+        const saved = this.state.savedView;
+        const view: EmbedSceneView = { version: 1 };
+        if (this.state.saveCamera && saved?.camera) view.camera = saved.camera;
+        if (this.state.saveFov && saved?.fov !== undefined) view.fov = saved.fov;
+        if (this.state.saveBackground && saved?.background) view.background = saved.background;
+        if (view.camera || view.fov !== undefined || view.background) {
+            url.searchParams.set('sceneView', JSON.stringify(view));
+        }
         const parentOrigin = this.state.parentOrigin.trim();
         if (parentOrigin) {
             try {
@@ -1110,6 +1123,10 @@ class ViewPanel extends React.Component <{
         const preset = (embed?.preset ?? 'compact') as EmbedGeneratorState['preset'];
         const defaults = this.presetDefaults[preset];
         this.state = {
+            savedView: window.viewer?.getEmbedSceneView() ?? null,
+            saveCamera: true,
+            saveFov: true,
+            saveBackground: true,
             embedType: 'responsive',
             preset,
             width: 960,
@@ -1157,10 +1174,11 @@ class ViewPanel extends React.Component <{
                JSON.stringify(nextState) !== JSON.stringify(this.state);
     }
 
-    componentDidUpdate(prevProps: Readonly<{ uiData: ObserverData['ui'] }>) {
-        if (prevProps.uiData?.active !== 'view' && this.props.uiData?.active === 'view') {
+    componentDidUpdate(prevProps: Readonly<{ uiData: ObserverData['ui']; sceneData: ObserverData['scene'] }>) {
+        const sourceChanged = JSON.stringify(prevProps.sceneData.urls) !== JSON.stringify(this.props.sceneData.urls);
+        if (this.props.uiData?.active === 'view' && (prevProps.uiData?.active !== 'view' || sourceChanged)) {
             const scaleBar = !!this.props.measureData.scaleBar;
-            if (scaleBar !== this.state.scaleBar) this.setState({ scaleBar, copied: false });
+            this.setState({ scaleBar, savedView: window.viewer?.getEmbedSceneView() ?? null, copied: false });
         }
     }
 
@@ -1252,6 +1270,21 @@ class ViewPanel extends React.Component <{
                     </button>
                     {this.state.advancedOpen ? (
                         <div className='share-advanced'>
+                            <Toggle
+                                label={t('Save current view', lang)}
+                                value={this.state.saveCamera}
+                                setProperty={(value: boolean) => this.setState({ saveCamera: value, copied: false })}
+                            />
+                            <Toggle
+                                label={t('Save field of view (FOV)', lang)}
+                                value={this.state.saveFov}
+                                setProperty={(value: boolean) => this.setState({ saveFov: value, copied: false })}
+                            />
+                            <Toggle
+                                label={t('Save background color', lang)}
+                                value={this.state.saveBackground}
+                                setProperty={(value: boolean) => this.setState({ saveBackground: value, copied: false })}
+                            />
                             <Toggle
                                 label={t('Autoplay', lang)}
                                 value={this.state.autoplay}

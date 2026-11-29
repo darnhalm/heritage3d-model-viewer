@@ -23,6 +23,7 @@ import {
     type AppBase, type CameraComponent, type MeshInstance, type RenderComponent
 } from 'playcanvas';
 
+import { StreamedClayMaterials } from '../clay-material';
 import type { DebugLines, DebugSolid } from '../debug-lines';
 import { lodColorAbgr } from '../lod-palette';
 import { expandSubtree, loadSubtreeAt, readImplicitTiling } from './implicit-tiling';
@@ -212,6 +213,7 @@ export type TileManagerOptions = {
     frameRootContent?: boolean;
     /** Display baked photogrammetry colours even when the source GLB omits KHR_materials_unlit. */
     forceUnlit?: boolean;
+    forceLit?: boolean;
 };
 
 const UP_AXIS_ROTATION = -90;
@@ -418,6 +420,10 @@ export class TileManager {
     private readonly frameRootContent: boolean;
 
     private readonly materialLighting: TileMaterialLighting;
+
+    private readonly clayMaterials = new StreamedClayMaterials();
+
+    private clayEnabled = false;
 
     /** Корень тайлсета в сцене: несёт поворот осей и рецентровку. */
     readonly root: Entity;
@@ -702,7 +708,7 @@ export class TileManager {
         this.onWarning = options.onWarning ?? (() => {});
         this.resourceProvider = options.resourceProvider ?? networkTileResourceProvider;
         this.frameRootContent = options.frameRootContent ?? false;
-        this.materialLighting = new TileMaterialLighting(options.forceUnlit ?? false);
+        this.materialLighting = new TileMaterialLighting(options.forceUnlit ?? false, options.forceLit ?? false);
         this.options = {
             errorTarget: options.errorTarget ?? 16,
             maxConcurrent: options.maxConcurrent ?? 6,
@@ -813,6 +819,14 @@ export class TileManager {
         );
         matrix.mul2(matrix, new Mat4().setTranslate(-center.x, -center.y, -center.z));
         setLocalFromMat4(this.root, matrix);
+    }
+
+    /**
+     * Transform global source coordinates (including ECEF annotations) into the viewer.
+     * @returns A snapshot of the same transform used for tile bounding volumes.
+     */
+    getSourceToWorldTransform(): Mat4 {
+        return this.root.getWorldTransform().clone();
     }
 
     /** Пересчитать матрицу «тайлсет → мир» из текущих трансформаций сцены. */
@@ -1182,6 +1196,7 @@ export class TileManager {
 
         this.getTileMeshInstances(tile).forEach((meshInstance) => {
             this.materialLighting.apply(meshInstance.material);
+            if (this.clayEnabled) this.clayMaterials.apply(meshInstance);
             this.meshToTile.set(meshInstance, tile);
         });
 
@@ -1520,6 +1535,7 @@ export class TileManager {
             tile.loadToken = null;
         }
         this.getTileMeshInstances(tile).forEach((meshInstance) => {
+            this.clayMaterials.release(meshInstance);
             this.materialLighting.forget(meshInstance.material);
             this.meshToTile.delete(meshInstance);
         });
@@ -1652,8 +1668,32 @@ export class TileManager {
      * @param enabled - Whether to display base colour without additional lighting.
      */
     setForceUnlit(enabled: boolean) {
-        this.materialLighting.setUnlit(enabled);
-        if (enabled) this.getLoadedMeshInstances().forEach(mesh => this.materialLighting.apply(mesh.material));
+        this.setLightingMode(enabled ? 'unlit' : 'source');
+    }
+
+    /**
+     * Override existing and future materials without losing their authored appearance.
+     * @param mode - Explicit lighting, baked colour, or original material policy.
+     */
+    setLightingMode(mode: 'source' | 'lit' | 'unlit') {
+        this.clayMaterials.clear();
+        this.materialLighting.setMode(mode);
+        this.getLoadedMeshInstances().forEach((mesh) => {
+            this.materialLighting.apply(mesh.material);
+            if (this.clayEnabled) this.clayMaterials.apply(mesh);
+        });
+        this.onChange();
+    }
+
+    /**
+     * Show neutral lit surfaces for resident tiles and content loaded later.
+     * @param enabled - Whether the Light Material inspection mode is selected.
+     */
+    setClayMode(enabled: boolean) {
+        if (enabled === this.clayEnabled) return;
+        this.clayEnabled = enabled;
+        if (enabled) this.getLoadedMeshInstances().forEach(mesh => this.clayMaterials.apply(mesh));
+        else this.clayMaterials.clear();
         this.onChange();
     }
 
@@ -2197,6 +2237,7 @@ export class TileManager {
         }
         this.rootTile = null;
         this.loaded.clear();
+        this.clayMaterials.clear();
         this.materialLighting.clear();
         this.loadCounter = 0;
         this.loadViews.length = 0;

@@ -176,3 +176,18 @@ export async function prepareGeoscanFile(file: ViewerFile, lang: string, signal:
         }
     };
 }
+
+/**
+ * Read the presentation attached to the public project without delaying tile rendering.
+ * @param source - Stable URL including the selected model dataset.
+ * @param lang - Interface language for failures.
+ * @param signal - Cancels this read when the scene is replaced.
+ * @returns Sanitized annotation data in the source geographic coordinate systems.
+ */
+export async function loadGeoscanTour(source: string, lang: string, signal: AbortSignal): Promise<unknown> {
+    const response = await fetch(endpoint(source, 'tour', new URL(source).searchParams.get('dataset')), {
+        signal, credentials: 'omit', cache: 'no-store'
+    });
+    if (!response.ok) throw await responseError(response, lang);
+    return (await response.json()).points;
+}

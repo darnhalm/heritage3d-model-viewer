@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { createGeoscanHandler, parseSource, handler } from './geoscan.mjs';
+import { parseTourLayer } from './geoscan-tour.mjs';
 
 const access = '6ac432f9-21a7-4331-985b-0bf8af76df90';
 const team = '91e66125-78af-466c-8fc8-37eb7ba57aa6';
@@ -40,9 +41,14 @@ const fixture = (options = {}) => {
                 const date = new Date(time).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
                 return Response.json({ url: `https://agisoft-prod-workspace-bucket.storage.yandexcloud.net/model.3tz?X-Amz-Date=${date}&X-Amz-Expires=3000&signature=${signatures}` });
             }
+            if (url.pathname.endsWith('/geometries')) {
+                assert.equal(init.headers.accept, 'application/stream+json');
+                if (options.tourDenied) return new Response(null, { status: 403 });
+                return new Response(options.tourBody ?? '', { headers: { 'content-type': 'application/stream+json' } });
+            }
             return Response.json({ projectInfo: { name: 'Kizhi' }, structure: { datasets: options.empty ? [] : [
                 { datasetUid: dataset, name: 'Kizhi.3tz', visualData: { dataUid: data, type: 'CESIUM_TILES_3TZ', status: 'COMPLETED', sizeInBytes: bytes.length } },
-                { datasetUid: team, name: 'Tour', visualData: { dataUid: project, type: 'GEOJSON', status: 'COMPLETED' } }
+                { datasetUid: team, name: 'Tour', properties: { isPresentation: options.tour ? 'true' : 'false', color: '#e0a642' }, sourceData: { type: 'GEOJSON' }, visualData: { dataUid: project, type: null, status: 'COMPLETED' } }
             ] } });
         }
         assert.equal(url.hostname, 'agisoft-prod-workspace-bucket.storage.yandexcloud.net');
@@ -201,4 +207,52 @@ test('CORS varies per response even when archive bytes are shared between allowe
     const serverResponse = await f.handle(req);
     assert.equal(serverResponse.status, 200);
     assert.equal(serverResponse.headers.get('access-control-allow-origin'), origin);
+});
+
+const tourRow = (uid, properties = {}, coordinates = [35, 62, 50]) => JSON.stringify({ uid, content: JSON.stringify({
+    type: 'Feature', geometry: { type: 'Point', coordinates }, properties: {
+        ac_name: 'Point', ac_description: 'first\\nsecond', ac_duration: 5,
+        ac_point_of_view: { destination: [2446984, 1727738, 5612216], orientation: { direction: [1, 0, 0], up: [0, 1, 0] } }, ...properties
+    }
+}), documents: [{ url: 'must-not-be-forwarded' }] });
+
+test('reads presentation layers with public access and preserves order, text, individual colours and cameras', async () => {
+    const f = fixture({ tour: true, tourBody: [tourRow('one', { ac_color: '#ff0101' }), tourRow('two', { ac_visibility: false })].join('\n') });
+    const response = await f.handle(requestFor('tour'));
+    assert.equal(response.status, 200);
+    const { points } = await response.json();
+    assert.equal(points.length, 2);
+    assert.deepEqual(points.map(p => p.id), [`${team}:one`, `${team}:two`]);
+    assert.deepEqual(points.map(p => p.color), ['#ff0101', '#e0a642']);
+    assert.equal(points[0].description, 'first\nsecond');
+    assert.equal(points[0].holdTime, 5);
+    assert.equal(points[1].visible, false);
+    assert.deepEqual(points[0].camera.up, [0, 1, 0]);
+    assert.equal(points[0].documents, undefined);
+    assert.equal(f.signatures(), 0);
+    assert.equal(f.calls.at(-1).url.pathname, `/api/teams/${team}/projects/${project}/datasets/${team}/layers/${project}/geometries`);
+});
+
+test('empty tours need no layer requests and denied tour reads cannot bypass public access', async () => {
+    const empty = fixture();
+    assert.deepEqual(await (await empty.handle(requestFor('tour'))).json(), { points: [] });
+    assert.equal(empty.calls.length, 2);
+    assert.equal((await fixture({ denied: true, tour: true }).handle(requestFor('tour'))).status, 403);
+    const denied = await fixture({ tour: true, tourDenied: true }).handle(requestFor('tour'));
+    assert.equal(denied.status, 502);
+    const f = fixture({ tour: true });
+    const req = requestFor('tour');
+    const url = new URL(req.url); url.searchParams.set('dataset', team);
+    assert.equal((await f.handle(new Request(url, { headers: { origin } }))).status, 404);
+    assert.equal(f.calls.length, 2);
+});
+
+test('malformed tour entries are skipped and output is bounded', () => {
+    const layer = { id: team, color: '#e0a642' };
+    const text = ['{', tourRow('bad', {}, [500, 62, 50]), tourRow('ok', { ac_color: 'url(javascript:x)', ac_point_of_view: {} })].join('\n');
+    const points = parseTourLayer(text, layer);
+    assert.equal(points.length, 1);
+    assert.equal(points[0].color, '#e0a642');
+    assert.equal(points[0].camera, undefined);
+    assert.equal(parseTourLayer(Array.from({ length: 1005 }, (_, i) => tourRow(String(i))).join('\n'), layer).length, 1000);
 });

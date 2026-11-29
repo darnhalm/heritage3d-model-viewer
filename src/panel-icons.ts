@@ -9,7 +9,7 @@
 // с моделью и стилями.
 const PANEL_ICONS = [
     'tab-settings-icon.svg', 'tab-texture-icon.svg', 'tab-poi-icon.svg',
-    'id-icon.svg', 'final-render-icon.svg', 'diffuse-icon.svg',
+    'id-icon.svg', 'final-render-icon.svg', 'final-render-unlit-icon.svg', 'diffuse-icon.svg',
     'metalness-icon.svg', 'roughness-icon.svg', 'opacity-icon.svg',
     'uv-icon.svg', 'ao-icon.svg', 'lighting-icon.svg',
     'emissive-icon.svg', 'specular-icon.svg', 'normal-icon.svg',
