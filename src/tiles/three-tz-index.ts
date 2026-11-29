@@ -347,10 +347,10 @@ export class ThreeTzIndexReader {
         return reader;
     }
 
-    async read(path: string, signal?: AbortSignal): Promise<Uint8Array | null> {
+    async read(path: string, signal?: AbortSignal, maxBytes = Infinity): Promise<Uint8Array | null> {
         throwIfAborted(signal);
         const cached = this.dataCache.get(path);
-        if (cached) return cached;
+        if (cached) return cached.byteLength <= maxBytes ? cached : null;
 
         let promise = this.entryCache.get(path);
         if (!promise) {
@@ -359,7 +359,7 @@ export class ThreeTzIndexReader {
         }
         const entry = await promise;
         throwIfAborted(signal);
-        if (!entry) return null;
+        if (!entry || entry.uncompressedSize > maxBytes) return null;
         const data = await this.readEntryData(entry, signal);
         if (path === ROOT_TILESET) this.dataCache.set(path, data);
         return data;

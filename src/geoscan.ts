@@ -6,9 +6,11 @@ declare const __GEOSCAN_PROXY_URL__: string;
 const UUID = '[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}';
 const publicPath = new RegExp(`^/(?:shared/projects/${UUID}|embedded/projects/${UUID}/${UUID})/?$`, 'i');
 
-interface Dataset {
+export interface Dataset {
     id: string;
     name: string;
+    version?: string;
+    type?: 'CESIUM_TILES_3TZ' | 'CESIUM_TILES' | 'COPC_LAZ';
 }
 
 export const isGeoscanUrl = (value: string): boolean => {
@@ -24,6 +26,7 @@ export const isGeoscanUrl = (value: string): boolean => {
 const endpoint = (source: string, action: string, dataset?: string): URL => {
     const url = new URL(__GEOSCAN_PROXY_URL__ || '/api/geoscan', window.location.href);
     url.searchParams.set('action', action);
+    if (action === 'resolve') url.searchParams.set('versions', '1');
     url.searchParams.set('source', source);
     if (dataset) url.searchParams.set('dataset', dataset);
     return url;
@@ -112,9 +115,11 @@ const chooseDataset = (datasets: Dataset[], lang: string, signal: AbortSignal): 
  * @param file - Public Geoscan project.
  * @param lang - Interface language.
  * @param signal - Cancels resolution and subsequent archive reads.
+ * @param onCatalog - Receives project alternatives after the initial model is chosen.
  * @returns Seekable 3TZ source with stable public URL.
  */
-export async function prepareGeoscanFile(file: ViewerFile, lang: string, signal: AbortSignal): Promise<ViewerFile> {
+export async function prepareGeoscanFile(file: ViewerFile, lang: string, signal: AbortSignal,
+    onCatalog?: (datasets: Dataset[], selected: Dataset, source: string) => void): Promise<ViewerFile> {
     let response: Response;
     try {
         response = await fetch(endpoint(file.url, 'resolve'), { signal, credentials: 'omit', cache: 'no-store' });
@@ -127,7 +132,9 @@ export async function prepareGeoscanFile(file: ViewerFile, lang: string, signal:
     try {
         const data = await response.json();
         datasets = data.datasets;
-        if (!Array.isArray(datasets) || !datasets.length || datasets.some(item => !new RegExp(`^${UUID}$`, 'i').test(item.id) || typeof item.name !== 'string'
+        if (!Array.isArray(datasets) || !datasets.length || datasets.some(item => !item || !new RegExp(`^${UUID}$`, 'i').test(item.id) || typeof item.name !== 'string' ||
+            item.type !== undefined && !['CESIUM_TILES_3TZ', 'CESIUM_TILES', 'COPC_LAZ'].includes(item.type) ||
+            item.version !== undefined && !new RegExp(`^${UUID}$`, 'i').test(item.version)
         )) throw new Error();
     } catch {
         throw new Error(t('Could not connect to Geoscan. Please try again later.', lang));
@@ -141,10 +148,17 @@ export async function prepareGeoscanFile(file: ViewerFile, lang: string, signal:
     source.search = '';
     source.hash = '';
     source.searchParams.set('dataset', dataset.id);
-    const archive = endpoint(source.href, 'archive', dataset.id);
+    onCatalog?.(datasets, dataset, source.href);
+    const archive = endpoint(source.href, dataset.type === 'CESIUM_TILES' ? 'resource' : 'archive', dataset.id);
+    if (dataset.version) archive.searchParams.set('version', dataset.version);
+    const suffix = dataset.type === 'COPC_LAZ' ? '.copc.laz' : dataset.type === 'CESIUM_TILES' ? '.json' : '.3tz';
     return {
         url: source.href,
-        filename: `${dataset.name.replace(/[\\/]/g, '_').replace(/\.3tz$/i, '')}.3tz`,
+        filename: `${dataset.name.replace(/[\\/]/g, '_').replace(/\.(3tz|glb|json|copc\.laz)$/i, '')}${suffix}`,
+        geoscanType: dataset.type ?? 'CESIUM_TILES_3TZ',
+        resourceUrl: archive.href,
+        resourceVersion: dataset.version,
+        loadSignal: signal,
         archiveFetch: async (_input, init) => {
             const requestSignal = init?.signal ? AbortSignal.any([signal, init.signal]) : signal;
             // Keep a temporary transport/upstream failure from permanently failing a tile.

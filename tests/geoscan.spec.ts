@@ -31,7 +31,9 @@ test.beforeAll(async () => {
     archive = await writer.close();
 });
 
-const mockGeoscan = async (page: Page, multiple = false, error?: string, transientFailures = 0, tourPoints: unknown[] = []) => {
+const mockGeoscan = async (page: Page, multiple = false, error?: string, transientFailures = 0, tourPoints: unknown[] = [], options: {
+    alternate?: Uint8Array; beforeArchive?: (id: string) => Promise<void>; failDataset?: string
+} = {}) => {
     const ranges: string[] = [];
     const failedRanges: string[] = [];
     const requestedDatasets: string[] = [];
@@ -52,7 +54,14 @@ const mockGeoscan = async (page: Page, multiple = false, error?: string, transie
             await route.fulfill({ json: { points: tourPoints } });
             return;
         }
-        requestedDatasets.push(url.searchParams.get('dataset'));
+        const requested = url.searchParams.get('dataset')!;
+        requestedDatasets.push(requested);
+        if (options.beforeArchive) await options.beforeArchive(requested);
+        if (options.failDataset === requested) {
+            await route.fulfill({ status: 403, json: { error: 'access_denied' } });
+            return;
+        }
+        const responseArchive = requested === second && options.alternate ? options.alternate : archive;
         const range = req.headers().range;
         expect(range).toBeTruthy();
         if (transientFailures-- > 0) {
@@ -63,16 +72,16 @@ const mockGeoscan = async (page: Page, multiple = false, error?: string, transie
         ranges.push(range);
         const suffix = /^bytes=-(\d+)$/.exec(range);
         const explicit = /^bytes=(\d+)-(\d+)$/.exec(range);
-        const start = suffix ? Math.max(0, archive.length - Number(suffix[1])) : Number(explicit![1]);
-        const end = suffix ? archive.length - 1 : Math.min(Number(explicit![2]), archive.length - 1);
+        const start = suffix ? Math.max(0, responseArchive.length - Number(suffix[1])) : Number(explicit![1]);
+        const end = suffix ? responseArchive.length - 1 : Math.min(Number(explicit![2]), responseArchive.length - 1);
         expect(end - start + 1).toBeLessThanOrEqual(1024 * 1024);
-        const body = Buffer.from(archive.subarray(start, end + 1));
+        const body = Buffer.from(responseArchive.subarray(start, end + 1));
         active++;
         peak = Math.max(peak, active);
         await new Promise(resolve => setTimeout(resolve, 35));
         await route.fulfill({ status: 206, body, headers: {
             'content-type': 'application/octet-stream', 'accept-ranges': 'bytes',
-            'content-range': `bytes ${start}-${end}/${archive.length}`, 'content-length': String(body.length), etag: 'fixture-1'
+            'content-range': `bytes ${start}-${end}/${responseArchive.length}`, 'content-length': String(body.length), etag: 'fixture-1'
         } });
         active--;
     });
@@ -94,6 +103,7 @@ test('opens a public Geoscan project through bounded archive ranges and retains 
     const urls = await page.evaluate(() => (window as any).viewer.observer.get('scene.urls'));
     expect(new URL(urls[0]).searchParams.get('dataset')).toBe(dataset);
     expect(urls[0]).not.toContain('X-Amz');
+    await expect(page.locator('.viewport-representation-switcher')).toHaveCount(0);
     expect(ranges[0]).toBe('bytes=-65557');
     expect(upstream).toEqual([]);
     expect(peak()).toBeGreaterThan(1);
@@ -406,4 +416,186 @@ test('Geoscan Lit exposes a working neutral Light Material and restores its text
         return v.tileManager.getVisibleMeshInstances()[0].material === v._clayOriginal && !!v._clayOriginal.diffuseMap; })).toBe(true);
     await page.locator('.final-render-lighting').selectOption('unlit');
     await expect(page.getByRole('button', { name: 'Light Material', exact: true })).toHaveCount(0);
+});
+
+
+test('project models switch atomically in a common frame and embed the selected dataset', async ({ page }) => {
+    const writer = new ZipWriter(new Uint8ArrayWriter(), { useWebWorkers: false, dataDescriptor: false });
+    await writer.add('tileset.json', new TextReader(JSON.stringify({
+        asset: { version: '1.1' }, geometricError: 0,
+        root: { boundingVolume: { box: [1100, 2000, 900, 2048, 0, 0, 0, 2048, 0, 0, 0, 2048] },
+            geometricError: 0, content: { uri: 'tile.glb' } }
+    })));
+    await writer.add('tile.glb', new Uint8ArrayReader(await readFile(path.resolve('static/test-assets/BoxTextured.glb'))));
+    const alternate = await writer.close();
+    let release: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    await mockGeoscan(page, true, undefined, 0, [], {
+        alternate, beforeArchive: async id => { if (id === second) await pending; }
+    });
+    await page.goto(`/?webgl&lang=en&load=${encodeURIComponent(`${source}?dataset=${dataset}`)}`);
+    await waitForTile(page);
+    await expect(page.locator('.viewport-representation-switcher')).toBeVisible();
+    const before = await page.evaluate(() => {
+        const v = (window as any).viewer;
+        (window as any).originalManager = v.tileManager;
+        const V = v.camera.getPosition().constructor;
+        v.cameraControls.reset(new V(0, 0, 0), new V(5, 6, 9), 19);
+        v.observer.set('camera.mode', 'fly');
+        v.observer.set('camera.fov', 43);
+        v.observer.set('skybox.background', 'Solid Color');
+        v.observer.set('skybox.backgroundColor', { r: 0.2, g: 0.4, b: 0.6 });
+        v.observer.set('poi.list', JSON.stringify([{ id: 'custom-point', x: 1, y: 2, z: 3, title: 'Saved point', color: '#ff0101' }]));
+        return { view: v.getEmbedSceneView(), frame: v.tileManager.getSourceFrame(), pois: v.observer.get('poi.list') };
+    });
+    await page.locator('.viewport-representation-select .pcui-select-input-value').click();
+    await page.locator('.viewport-representation-select').locator(`[id="${second}"]`).click();
+    await page.waitForFunction(id => (window as any).viewer.observer.get('scene.representations.loading') === id, second);
+    expect(await page.evaluate(() => {
+        const v = (window as any).viewer;
+        return v.tileManager === (window as any).originalManager && v.tileManager.root.enabled && v.tileManager.getVisibleMeshInstances().length > 0;
+    })).toBe(true);
+    release!();
+    await page.waitForFunction(id => (window as any).viewer.observer.get('scene.representations.selected') === id, second);
+    const after = await page.evaluate(() => {
+        const v = (window as any).viewer;
+        return { view: v.getEmbedSceneView(), frame: v.tileManager.getSourceFrame(), pois: v.observer.get('poi.list'),
+            roll: v.cameraControls.getRoll(), mode: v.cameraControls.mode, error: v.observer.get('scene.representations.error') };
+    });
+    expect(after.frame).toEqual(before.frame);
+    expect(after.view).toEqual(before.view);
+    expect(after.pois).toBe(before.pois);
+    expect(after.roll).toBe(19);
+    expect(after.mode).toBe('fly');
+    expect(after.error).toBe('');
+    await page.locator('#view-button').click();
+    await page.getByRole('button', { name: 'Show embed code' }).click();
+    const code = await page.locator('#embed-code-wrapper textarea').inputValue();
+    const embed = new URL(/src="([^"]+)"/.exec(code)![1]);
+    expect(new URL(embed.searchParams.get('load')!).searchParams.get('dataset')).toBe(second);
+    expect(JSON.parse(embed.searchParams.get('sceneView')!).sourceFrame).toEqual(before.frame);
+    embed.searchParams.set('webgl', '');
+    embed.searchParams.set('eager', '1');
+    await page.goto(embed.href);
+    await waitForTile(page);
+    expect(await page.evaluate(() => (window as any).viewer.getEmbedSceneView())).toEqual({
+        ...before.view, camera: {
+            position: before.view.camera.position.map((n: number) => expect.closeTo(n, 7)),
+            focus: before.view.camera.focus.map((n: number) => expect.closeTo(n, 7))
+        }
+    });
+    await expect(page.locator('.viewport-representation-switcher')).toBeVisible();
+    await page.evaluate(id => (window as any).viewer.switchRepresentation(id), dataset);
+    await page.waitForFunction(id => (window as any).viewer.observer.get('scene.representations.selected') === id, dataset);
+    expect(await page.evaluate(() => (window as any).viewer.tileManager.getSourceFrame())).toEqual(before.frame);
+});
+
+test('a failed or cancelled project switch leaves the active model and camera intact', async ({ page }) => {
+    await mockGeoscan(page, true, undefined, 0, [], { failDataset: second });
+    await page.goto(`/?webgl&lang=en&load=${encodeURIComponent(`${source}?dataset=${dataset}`)}`);
+    await waitForTile(page);
+    const before = await page.evaluate(() => (window as any).viewer.getEmbedSceneView());
+    await page.evaluate(id => (window as any).viewer.switchRepresentation(id), second);
+    await expect(page.locator('.viewport-representation-status.is-error')).toBeVisible();
+    await expect(page.locator('.viewport-representation-loader')).toHaveCount(0);
+    expect(await page.evaluate(() => {
+        const v = (window as any).viewer;
+        return { selected: v.observer.get('scene.representations.selected'), visible: v.tileManager.getVisibleMeshInstances().length,
+            view: v.getEmbedSceneView(), error: v.observer.get('ui.error') };
+    })).toEqual({ selected: dataset, visible: expect.any(Number), view: before, error: null });
+    await page.evaluate(async ({ first, next }) => {
+        const v = (window as any).viewer;
+        const pending = v.switchRepresentation(next);
+        await v.switchRepresentation(first);
+        await pending;
+    }, { first: dataset, next: second });
+    expect(await page.evaluate(() => (window as any).viewer.observer.get('scene.representations.loading'))).toBe('');
+    expect(await page.evaluate(() => (window as any).viewer.getEmbedSceneView())).toEqual(before);
+});
+
+test('lists mixed Geoscan layers and opens an unpacked large model through bounded resource reads', async ({ page }) => {
+    test.setTimeout(budget(120000));
+    const glb = await readFile(path.resolve('static/test-assets/BoxTextured.glb'));
+    // A large, valid padded JSON chunk forces assembly across multiple proxy ranges.
+    const jsonLength = glb.readUInt32LE(12);
+    const paddedLength = Math.ceil((jsonLength + 1024 * 1024) / 8) * 8;
+    const model = Buffer.alloc(glb.length + paddedLength - jsonLength, 0x20);
+    glb.copy(model, 0, 0, 20 + jsonLength);
+    glb.copy(model, 20 + paddedLength, 20 + jsonLength);
+    model.writeUInt32LE(model.length, 8);
+    model.writeUInt32LE(paddedLength, 12);
+    const header = Buffer.alloc(48, 0x20);
+    header.write('b3dm'); header.writeUInt32LE(1, 4); header.writeUInt32LE(48 + model.length, 8);
+    header.writeUInt32LE(20, 12); header.writeUInt32LE(0, 16); header.writeUInt32LE(0, 20); header.writeUInt32LE(0, 24);
+    header.write('{"BATCH_LENGTH":0}', 28);
+    const body = Buffer.concat([header, model]);
+    const ids = [dataset, second, '4b841868-37f9-46a7-a2dc-ab032ab551c2', '5924562f-8aff-4cc0-bb89-4097fd452a1d'];
+    const layers = [
+        { id: ids[0], name: 'historical model_local.glb', type: 'CESIUM_TILES' },
+        { id: ids[1], name: 'Photogrammetry_local1.3tz' },
+        { id: ids[2], name: 'Point Cloud_local', type: 'COPC_LAZ' },
+        { id: ids[3], name: 'Historical model_local' }
+    ];
+    const ranges: string[] = [], errors: string[] = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.addInitScript(() => localStorage.setItem('h3d.tour.v1.seen', '1'));
+    await page.route('**/api/geoscan?*', async (route) => {
+        const url = new URL(route.request().url());
+        const action = url.searchParams.get('action');
+        if (action === 'resolve') return route.fulfill({ json: { source, name: 'Mixed project', datasets: layers } });
+        if (action === 'tour') return route.fulfill({ json: { points: [] } });
+        expect(action).toBe('resource');
+        expect(url.searchParams.get('dataset')).toBe(dataset);
+        if (url.searchParams.get('path') === 'tileset.json') return route.fulfill({ json: {
+            asset: { version: '1.0' }, geometricError: 0, root: {
+                boundingVolume: { sphere: [0, 0, 0, 3] }, geometricError: 0, content: { uri: 'model.b3dm' }
+            }
+        } });
+        expect(url.searchParams.get('path')).toBe('model.b3dm');
+        const range = route.request().headers().range;
+        ranges.push(range);
+        const match = /^bytes=(\d+)-(\d+)$/.exec(range)!;
+        const start = Number(match[1]), end = Math.min(Number(match[2]), body.length - 1);
+        expect(Number(match[2]) - start + 1).toBeLessThanOrEqual(1024 * 1024);
+        return route.fulfill({ status: 206, body: body.subarray(start, end + 1), headers: {
+            'content-range': `bytes ${start}-${end}/${body.length}`
+        } });
+    });
+    await page.goto(`/?webgl&lang=ru&load=${encodeURIComponent(source)}`);
+    await expect(page.locator('.geoscan-model-picker option')).toHaveCount(4);
+    await page.locator('.geoscan-model-picker select').selectOption(dataset);
+    await page.locator('.geoscan-model-picker').getByRole('button', { name: 'Открыть модель', exact: true }).click();
+    await waitForTile(page);
+    await expect(page.locator('.viewport-representation-switcher')).toBeVisible();
+    const state = await page.evaluate(() => {
+        const v = (window as any).viewer;
+        return { catalog: JSON.parse(v.observer.get('scene.representations.list')), selected: v.observer.get('scene.representations.selected'),
+            url: v.observer.get('scene.urls')[0], visible: v.tileManager.getVisibleMeshInstances().length };
+    });
+    expect(state.catalog.map((layer: { id: string }) => layer.id)).toEqual(ids);
+    expect(state.selected).toBe(dataset);
+    expect(state.url).toContain('/shared/projects/');
+    expect(state.url).not.toContain('/api/geoscan');
+    expect(state.visible).toBeGreaterThan(0);
+    expect(ranges).toEqual(['bytes=0-1048575', `bytes=1048576-${body.length - 1}`]);
+    expect(errors).toEqual([]);
+});
+
+
+test('project model widget appears with the central toolbar after the first scene is available', async ({ page }) => {
+    let release: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await mockGeoscan(page, true, undefined, 0, [], { beforeArchive: () => gate });
+    const selected = `${source}?dataset=${dataset}`;
+    await page.goto(`/?webgl&load=${encodeURIComponent(selected)}`);
+    await page.waitForFunction(() => JSON.parse((window as any).viewer?.observer.get('scene.representations.list') ?? '[]').length === 2);
+    await expect(page.locator('.viewport-representation-switcher')).toBeHidden();
+    await expect(page.locator('#popup-buttons-parent')).toBeHidden();
+    release!();
+    await waitForTile(page);
+    await expect(page.locator('#popup-buttons-parent')).toBeVisible();
+    await expect(page.locator('.viewport-representation-switcher')).toBeVisible();
+    await page.evaluate(() => (window as any).viewer.resetScene());
+    await expect(page.locator('#popup-buttons-parent')).toBeHidden();
+    await expect(page.locator('.viewport-representation-switcher')).toBeHidden();
 });

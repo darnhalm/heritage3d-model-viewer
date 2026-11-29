@@ -158,7 +158,8 @@ const observerData: ObserverData = {
             cameraMode: true,
             fullscreen: true,
             fit: true,
-            reset: true
+            reset: true,
+            models: true
         }
     },
     camera: {
@@ -355,7 +356,9 @@ const observerData: ObserverData = {
         isTileset: false,
         tilesetLit: null,
         tilesetMaxDepth: 0,
-        tilesetLoadCount: 0
+        tilesetLoadCount: 0,
+        tilesetStats: '{"loading":0,"queued":0,"failed":0,"depthCounts":[]}',
+        representations: { list: '[]', selected: '', loading: '', error: '', manifestUrl: '', geoscanSource: '' }
     },
     runtime: {
         activeDeviceType: '',
@@ -437,6 +440,8 @@ const NAVIGATION_COOKIE_PREVIOUS = 'model-viewer-camera-navigation-v4';
 const NAVIGATION_COOKIE_LEGACY = 'model-viewer-camera-navigation-v3';
 const NAVIGATION_COOKIE_MAX_AGE = 60 * 60 * 24 * 365;
 let lastNavigationCookieValue: string | null = null;
+const PERSISTED_TILE_PRIORITIES = ['default', 'foveated', 'cursor', 'surface'];
+let lastPersistentTilePriority = 'default';
 
 const saveNavigationCookie = (observer: Observer) => {
     try {
@@ -445,8 +450,9 @@ const saveNavigationCookie = (observer: Observer) => {
         // Третий сегмент добавлен позже: куки из двух сегментов читаются как «auto».
         const pointerDevice = String(observer.get('camera.pointerDevice') ?? 'auto');
         const requestedTilePriority = String(observer.get('camera.tilePriority') ?? 'default');
-        const tilePriority = ['default', 'foveated', 'cursor', 'surface'].includes(requestedTilePriority) ?
-            requestedTilePriority : 'default';
+        // Walking is temporary: retain the ordinary scheme while saving other preferences.
+        if (PERSISTED_TILE_PRIORITIES.includes(requestedTilePriority)) lastPersistentTilePriority = requestedTilePriority;
+        const tilePriority = lastPersistentTilePriority;
         const value = `${surfacePivot}.${mouseButtonsInverted}.${pointerDevice}.${tilePriority}`;
         // The global observer listener also receives render/runtime changes. Avoid rewriting the
         // same cookie on each of them; navigation preferences change only from explicit UI input.
@@ -478,9 +484,14 @@ const loadNavigationCookie = (observer: Observer) => {
         if (pointerDevice === 'auto' || pointerDevice === 'mouse' || pointerDevice === 'trackpad') {
             observer.set('camera.pointerDevice', pointerDevice);
         }
-        if (tilePriority === 'default' || tilePriority === 'foveated' ||
-            tilePriority === 'cursor' || tilePriority === 'surface') {
+        if (PERSISTED_TILE_PRIORITIES.includes(tilePriority)) {
+            lastPersistentTilePriority = tilePriority;
             observer.set('camera.tilePriority', tilePriority);
+        } else if (tilePriority === 'walk') {
+            // Older builds stored walking without its preceding ordinary scheme.
+            lastPersistentTilePriority = 'default';
+            observer.set('camera.tilePriority', 'default');
+            saveNavigationCookie(observer);
         }
     } catch { /* cookies unavailable */ }
 };
@@ -670,7 +681,7 @@ const main = () => {
     // уже началась: до этого React успевал его показать, и на доли секунды мигал пустой
     // «перетащите модель» поверх открывающейся сцены. Модель, названная в адресе, известна
     // здесь — задолго до первого рендера, так что просто не показываем его вовсе.
-    if (url.searchParams.has('load') || url.searchParams.has('assetUrl')) {
+    if (url.searchParams.has('load') || url.searchParams.has('assetUrl') || url.searchParams.has('manifest')) {
         observer.set('ui.cta', false);
     }
     const perfParam = url.searchParams.get('perf');
@@ -717,7 +728,8 @@ const main = () => {
         cameraMode: parseBool('cameraMode', embedDefaults[embedPreset].cameraMode),
         fullscreen: parseBool('fullscreen', embedDefaults[embedPreset].fullscreen),
         fit: parseBool('fit', embedDefaults[embedPreset].fit),
-        reset: parseBool('reset', embedDefaults[embedPreset].reset)
+        reset: parseBool('reset', embedDefaults[embedPreset].reset),
+        models: parseBool('models', embedPreset !== 'none')
     };
     const reservedQueryParams = new Set([
         'surface',
@@ -746,7 +758,10 @@ const main = () => {
         'poster',
         'eager',
         'parentOrigin',
-        'sceneView'
+        'sceneView',
+        'manifest',
+        'representation',
+        'models'
     ]);
 
     initMaterials();
@@ -1272,7 +1287,20 @@ const main = () => {
         }
 
         Promise.all(promises).then(async () => {
-            if (files.length > 0) {
+            const manifest = url.searchParams.get('manifest');
+            if (manifest) {
+                const start = () => viewer.loadRepresentationManifest(new URL(manifest, url).href, url.searchParams.get('representation') ?? undefined);
+                if (embedConfig.enabled && !embedConfig.autoplay) {
+                    observer.set('ui.embed.placeholderUrl', url.searchParams.get('poster'));
+                    observer.set('ui.embed.waiting', true);
+                    window.startEmbedPlayback = () => {
+                        observer.set('ui.embed.waiting', false);
+                        window.startEmbedPlayback = undefined;
+                        start();
+                    };
+                } else if (embedConfig.enabled && !url.searchParams.has('eager')) whenPainted(start);
+                else start();
+            } else if (files.length > 0) {
                 // Заставка-заглушка: приоритет — явный ?poster= (ручной/авто URL с
                 // хоста), иначе ищем по имени файла модели (model.png рядом).
                 const posterParam = url.searchParams.get('poster'); // get() уже декодирует

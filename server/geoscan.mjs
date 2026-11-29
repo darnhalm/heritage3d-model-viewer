@@ -1,4 +1,4 @@
-/** Public Geoscan project adapter. Only bounded ranges of a public 3TZ are forwarded. */
+/** Public Geoscan adapter: bounded 3TZ/COPC ranges and scoped unpacked 3D Tiles resources. */
 import { readFileSync } from 'node:fs';
 import https from 'node:https';
 import { Readable } from 'node:stream';
@@ -28,6 +28,18 @@ class GeoscanError extends Error {
         super(code);
         this.status = status;
     }
+}
+
+/** Keep unpacked resources inside the selected public dataset's tileset directory. */
+function validateResourcePath(value) {
+    if (!value || value.length > 1024) throw new GeoscanError('invalid_request', 400);
+    return value.split('/').map(part => {
+        let decoded;
+        try { decoded = decodeURIComponent(part); } catch { throw new GeoscanError('invalid_request', 400); }
+        if (!decoded || decoded === '.' || decoded === '..' || decoded.toLowerCase() === 'download' ||
+            /[\\/:?#%\x00-\x1f]/.test(decoded)) throw new GeoscanError('invalid_request', 400);
+        return encodeURIComponent(decoded);
+    }).join('/');
 }
 
 /** Accept only public links, never an arbitrary upstream URL or an authenticated project. */
@@ -132,11 +144,12 @@ export function createGeoscanHandler({
         const project = await apiJson(`${base}?access=${source.access}`);
         const datasets = (project.structure?.datasets ?? []).filter(dataset =>
             uuidPattern.test(dataset.datasetUid) && uuidPattern.test(dataset.visualData?.dataUid) &&
-            dataset.visualData?.type === 'CESIUM_TILES_3TZ' && dataset.visualData?.status === 'COMPLETED'
+            ['CESIUM_TILES_3TZ', 'CESIUM_TILES', 'COPC_LAZ'].includes(dataset.visualData?.type) && dataset.visualData?.status === 'COMPLETED'
         ).map(dataset => ({
             id: dataset.datasetUid,
             name: dataset.properties?.name || dataset.name || 'Geoscan',
             dataId: dataset.visualData.dataUid,
+            type: dataset.visualData.type,
             size: Number(dataset.visualData.sizeInBytes) || 0
         }));
         if (!datasets.length) throw new GeoscanError('no_models', 422);
@@ -152,7 +165,8 @@ export function createGeoscanHandler({
     });
 
     const signatureFor = (source, project, dataset) => cached(signatures, `${source.access}:${dataset.id}:${dataset.dataId}`, async () => {
-        const result = await apiJson(`${project.base}/datasets/${dataset.id}/tilesets/${dataset.dataId}/download/presign/tileset.3tz?access=${source.access}`);
+        const filename = dataset.type === 'COPC_LAZ' ? 'tileset.copc.laz' : 'tileset.3tz';
+        const result = await apiJson(`${project.base}/datasets/${dataset.id}/tilesets/${dataset.dataId}/download/presign/${filename}?access=${source.access}`);
         let url;
         try { url = new URL(result.url); } catch { throw new GeoscanError('upstream_unavailable'); }
         if (url.protocol !== 'https:' || url.username || url.password || url.port ||
@@ -176,16 +190,17 @@ export function createGeoscanHandler({
             const query = new URL(req.url).searchParams;
             const source = parseSource(query.get('source'));
             const action = query.get('action') ?? 'resolve';
-            if (!['resolve', 'archive', 'tour'].includes(action)) throw new GeoscanError('invalid_request', 400);
-            const range = action === 'archive' && req.method === 'GET' ? validateRange(req.headers.get('range')) : null;
+            if (!['resolve', 'archive', 'tour', 'resource'].includes(action)) throw new GeoscanError('invalid_request', 400);
+            const range = req.method === 'GET' && (action === 'archive' || action === 'resource' && req.headers.has('range')) ? validateRange(req.headers.get('range')) : null;
             const project = await projectFor(source);
             if (source.project && !project.base.endsWith(`/${source.project}`)) throw new GeoscanError('invalid_link', 400);
             if (action === 'resolve') {
-                return json({ name: project.name, source: source.source, datasets: project.datasets.map(({ id, name }) => ({ id, name })) });
+                return json({ name: project.name, source: source.source, datasets: project.datasets.map(({ id, name, type, dataId }) => ({ id, name, ...(query.get('versions') === '1' ? { version: dataId } : {}), ...(type !== 'CESIUM_TILES_3TZ' ? { type } : {}) })) });
             }
             const datasetId = query.get('dataset');
             const dataset = project.datasets.find(item => item.id === datasetId);
             if (!dataset) throw new GeoscanError('model_not_found', 404);
+            if (query.has('version') && query.get('version') !== dataset.dataId) throw new GeoscanError('model_changed', 409);
             if (action === 'tour') {
                 const layers = await Promise.all(project.tours.map(async (layer) => {
                     const response = await request(`${API}${project.base}/datasets/${layer.id}/layers/${layer.dataId}/geometries?access=${source.access}`, {
@@ -199,12 +214,30 @@ export function createGeoscanHandler({
                 }));
                 return json({ points: layers.flat().slice(0, 1000) });
             }
+            if (action === 'resource' && dataset.type !== 'CESIUM_TILES' || action === 'archive' && dataset.type === 'CESIUM_TILES') {
+                throw new GeoscanError('invalid_request', 400);
+            }
+            const resourcePath = action === 'resource' ? validateResourcePath(query.get('path')) : null;
+            const resourceUrl = resourcePath ? `${API}${project.base}/datasets/${dataset.id}/tilesets/${dataset.dataId}/${resourcePath}?access=${source.access}` : null;
+            if (resourceUrl && (req.method === 'HEAD' || !range)) {
+                if (req.method === 'GET' && !resourcePath.endsWith('.json')) throw new GeoscanError('invalid_range', 400);
+                const response = await request(resourceUrl, {
+                    method: req.method, redirect: 'manual', signal: AbortSignal.timeout(30000), headers: { accept: 'application/json' }
+                });
+                if (!response.ok || response.status >= 300) {
+                    await response.body?.cancel();
+                    throw new GeoscanError([401, 403, 404].includes(response.status) ? 'access_denied' : 'upstream_unavailable', [401, 403, 404].includes(response.status) ? 403 : 502);
+                }
+                if (req.method === 'HEAD') return new Response(null, { headers: { ...cors,
+                    'accept-ranges': 'bytes', 'content-length': response.headers.get('content-length') ?? '0' } });
+                return new Response(await readBounded(response, MAX_JSON), { headers: { ...cors, 'content-type': 'application/json' } });
+            }
             if (req.method === 'HEAD') return new Response(null, {
                 headers: { ...cors, 'accept-ranges': 'bytes', 'content-length': String(dataset.size) }
             });
             // Cache only after the public-access check above. Scope bytes to the public link,
             // dataset and project version; browser caching remains disabled for revocation.
-            const key = JSON.stringify([source.access, dataset.id, dataset.dataId, project.version, range]);
+            const key = JSON.stringify([source.access, dataset.id, dataset.dataId, project.version, resourcePath, range]);
             const previous = byteCache.get(key);
             if (previous && previous.expires > now()) {
                 byteCache.delete(key);
@@ -214,7 +247,7 @@ export function createGeoscanHandler({
             if (previous) forgetBytes(key);
             if (!byteRequests.has(key)) {
                 const pending = (async () => {
-                    let url = await signatureFor(source, project, dataset);
+                    let url = resourceUrl ?? await signatureFor(source, project, dataset);
                     const init = {
                         redirect: 'manual', signal: AbortSignal.timeout(30000),
                         headers: { Range: range, 'Accept-Encoding': 'identity' }
@@ -228,7 +261,7 @@ export function createGeoscanHandler({
                         const refreshed = await projectFor(source);
                         const current = refreshed.datasets.find(item => item.id === dataset.id);
                         if (!current || current.dataId !== dataset.dataId) throw new GeoscanError('model_changed', 409);
-                        url = await signatureFor(source, refreshed, current);
+                        url = resourceUrl ?? await signatureFor(source, refreshed, current);
                         response = await request(url, { ...init, signal: AbortSignal.timeout(30000) });
                     }
                     if (response.status !== 206 || !/^bytes \d+-\d+\/\d+$/.test(response.headers.get('content-range') ?? '')) {

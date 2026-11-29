@@ -12,6 +12,7 @@ import { ErrorBox, WarningsBox } from './errors';
 import LeftPanel from './left-panel';
 import LoadControls from './load-controls';
 import PopupPanel from './popup-panel';
+import RepresentationSwitcher from './representation-switcher';
 import SelectedNode from './selected-node';
 import SpectralVariantSwitcher from './spectral-variant-switcher';
 import { isMobileLayout } from '../helpers';
@@ -648,7 +649,10 @@ class App extends React.Component<{ observer: Observer }> {
                 )}
                 {showLoadControls && <LoadControls observerData={this.state} setProperty={this._setStateProperty}/>}
                 {showSelectedNode && <SelectedNode observerData={this.state} setProperty={this._setStateProperty} />}
-                <SpectralVariantSwitcher observerData={this.state} setProperty={this._setStateProperty} />
+                <div className={`viewport-switcher-stack${this.state.scene.nodes === '[]' ? ' empty' : ''}`}>
+                    <RepresentationSwitcher observerData={this.state} />
+                    <SpectralVariantSwitcher observerData={this.state} setProperty={this._setStateProperty} />
+                </div>
                 {showPoiPlayer && currentPoi && (
                     <div id='poi-player-overlay'>
                         <div className='poi-player-progress' aria-hidden='true'>

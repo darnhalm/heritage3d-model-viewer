@@ -1,11 +1,14 @@
 import { Panel, Container, Button, ColorPicker, Label, NumericInput, SelectInput, TextAreaInput, TextInput } from '@playcanvas/pcui/react';
 import React from 'react';
 
+import { hasSeenTour } from './tour-seen';
+import colorVisionManifest from '../../../static/luts/color-vision/manifest.json';
 import { postToViewerParent } from '../../embed-messaging';
 import { persistRequestedBackend, withoutBackendOverride, GraphicsBackend } from '../../graphics-backend';
 import { extract, isMobileLayout } from '../../helpers';
 import { t } from '../../i18n/translations';
 import { DEFAULT_POI_DURATION_SECONDS, DEFAULT_POI_HOLD_TIME_SECONDS } from '../../poi-defaults';
+import type { SceneRepresentation } from '../../representations';
 import {
     classifySpectralMaterialVariant,
     colorArrayToHex,
@@ -16,8 +19,6 @@ import {
 import { DEFAULT_THEME_COLOR } from '../../theme';
 import { SetProperty, ObserverData, Option } from '../../types';
 import { Detail, Select, Slider, Toggle, ColorPickerControl, Numeric, NakedSlider } from '../components';
-import { hasSeenTour } from './tour-seen';
-import colorVisionManifest from '../../../static/luts/color-vision/manifest.json';
 
 /**
  * Делители разрешения сцены.
@@ -83,6 +84,7 @@ type SceneCameraOption = {
 };
 
 type ViewerApi = {
+    switchRepresentation?: (id: string) => Promise<void>;
     exportViewerSettings?: () => void;
     graphicsBackend?: 'webgpu' | 'webgl';
     observer?: { get?: (path: string) => unknown, set?: (path: string, value: unknown) => void };
@@ -169,6 +171,19 @@ const parseSceneCameras = (raw: string | undefined): SceneCameraOption[] => pars
     const candidate = value as { name?: unknown; path?: unknown };
     if (typeof candidate.name !== 'string' || typeof candidate.path !== 'string') return null;
     return { name: candidate.name, path: candidate.path };
+});
+
+const parseSceneRepresentations = (raw: string | undefined): SceneRepresentation[] => parseJsonArray<SceneRepresentation>(raw, (value) => {
+    if (!value || typeof value !== 'object') return null;
+    const candidate = value as { id?: unknown; label?: unknown; url?: unknown; unlit?: unknown; sceneTransform?: SceneRepresentation['sceneTransform'] };
+    if (typeof candidate.id !== 'string' || typeof candidate.label !== 'string' || typeof candidate.url !== 'string') return null;
+    return {
+        id: candidate.id,
+        label: candidate.label,
+        url: candidate.url,
+        ...(candidate.unlit === true ? { unlit: true } : {}),
+        ...(candidate.sceneTransform ? { sceneTransform: candidate.sceneTransform } : {})
+    };
 });
 
 const parseOptions = (raw: string | undefined): Option[] => parseJsonArray<Option>(raw, (value) => {
@@ -293,6 +308,223 @@ const takeDistanceFromView = (path: 'camera.distanceMin' | 'camera.distanceMax')
     observer.set?.('camera.distanceLimitsManual', true);
     observer.set?.(path, distance);
 };
+
+class RepresentationPanel extends React.Component <{ observerData: ObserverData }> {
+    state: { drag: { id: string; index: number; width: number } | null } = { drag: null };
+
+    private list = React.createRef<HTMLDivElement>();
+
+    private ghost = React.createRef<HTMLDivElement>();
+
+    private dragFrame: number | null = null;
+
+    private gesture: {
+        id: string; pointerId: number; startX: number; startY: number; x: number; y: number;
+        offsetX: number; offsetY: number; width: number; index: number; active: boolean;
+        order: string[]; scroller: HTMLElement | null;
+    } | null = null;
+
+    componentWillUnmount() {
+        this.finishDrag(false);
+    }
+
+    componentDidUpdate() {
+        if (!this.gesture) return;
+        const ids = parseSceneRepresentations(this.props.observerData.scene.representations?.list).map(item => item.id);
+        if (this.props.observerData.debug?.tileRecording || JSON.stringify(ids) !== JSON.stringify(this.gesture.order)) this.finishDrag();
+    }
+
+    private finishDrag = (updateState = true) => {
+        const gesture = this.gesture;
+        this.gesture = null;
+        if (this.dragFrame !== null) cancelAnimationFrame(this.dragFrame);
+        this.dragFrame = null;
+        document.removeEventListener('keydown', this.cancelOnEscape);
+        if (gesture && this.list.current?.hasPointerCapture(gesture.pointerId)) this.list.current.releasePointerCapture(gesture.pointerId);
+        if (updateState && this.state.drag) this.setState({ drag: null });
+    };
+
+    private cancelOnEscape = (event: KeyboardEvent) => {
+        if (event.key === 'Escape') {
+            event.preventDefault(); this.finishDrag();
+        }
+    };
+
+    private dropIndex(y: number): number {
+        const gesture = this.gesture;
+        if (!gesture) return 0;
+        const rows = Array.from(this.list.current?.querySelectorAll<HTMLElement>('[data-representation-id]') ?? [])
+        .filter(row => row.dataset.representationId !== gesture.id);
+        const index = rows.findIndex((row) => {
+            const rect = row.getBoundingClientRect();
+            const middle = rect.top + rect.height / 2;
+            return y < middle || y === middle && y <= gesture.startY;
+        });
+        return index < 0 ? rows.length : index;
+    }
+
+    private updateDrag = () => {
+        this.dragFrame = null;
+        const gesture = this.gesture;
+        if (!gesture?.active) return;
+        if (this.ghost.current) this.ghost.current.style.transform = `translate3d(${gesture.x - gesture.offsetX}px, ${gesture.y - gesture.offsetY}px, 0)`;
+        const index = this.dropIndex(gesture.y);
+        if (index !== this.state.drag?.index) this.setState({ drag: { id: gesture.id, index, width: gesture.width } });
+        // Long lists scroll only their own sidebar while the pointer is held at an edge.
+        const scroller = gesture.scroller;
+        if (scroller) {
+            const rect = scroller.getBoundingClientRect();
+            const before = scroller.scrollTop;
+            if (gesture.x >= rect.left && gesture.x <= rect.right) {
+                if (gesture.y < rect.top + 24) scroller.scrollTop -= 6;
+                else if (gesture.y > rect.bottom - 24) scroller.scrollTop += 6;
+            }
+            if (before !== scroller.scrollTop) this.dragFrame = requestAnimationFrame(this.updateDrag);
+        }
+    };
+
+    private startDrag = (id: string, event: React.PointerEvent<HTMLButtonElement>) => {
+        if (event.button !== 0 || this.gesture || this.props.observerData.debug?.tileRecording) return;
+        const list = this.list.current;
+        const row = event.currentTarget.closest<HTMLElement>('[data-representation-id]');
+        if (!list || !row) return;
+        event.preventDefault();
+        const rect = row.getBoundingClientRect();
+        const order = parseSceneRepresentations(this.props.observerData.scene.representations?.list).map(item => item.id);
+        let scroller: HTMLElement | null = list.parentElement;
+        while (scroller && !(scroller.scrollHeight > scroller.clientHeight && /auto|scroll/.test(getComputedStyle(scroller).overflowY))) scroller = scroller.parentElement;
+        this.gesture = { id,
+            pointerId: event.pointerId,
+            startX: event.clientX,
+            startY: event.clientY,
+            x: event.clientX,
+            y: event.clientY,
+            offsetX: event.clientX - rect.left,
+            offsetY: event.clientY - rect.top,
+            width: rect.width,
+            index: order.indexOf(id),
+            active: false,
+            order,
+            scroller };
+        list.setPointerCapture(event.pointerId);
+        document.addEventListener('keydown', this.cancelOnEscape);
+    };
+
+    private moveDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+        const gesture = this.gesture;
+        if (!gesture || gesture.pointerId !== event.pointerId) return;
+        gesture.x = event.clientX; gesture.y = event.clientY;
+        if (!gesture.active) {
+            if (Math.hypot(gesture.x - gesture.startX, gesture.y - gesture.startY) < 4) return;
+            gesture.active = true;
+            this.setState({ drag: { id: gesture.id, index: gesture.index, width: gesture.width } }, this.updateDrag);
+        } else if (this.dragFrame === null) this.dragFrame = requestAnimationFrame(this.updateDrag);
+    };
+
+    private endDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+        const gesture = this.gesture;
+        if (!gesture || gesture.pointerId !== event.pointerId) return;
+        const bounds = (gesture.scroller ?? this.list.current)?.getBoundingClientRect();
+        const valid = bounds && event.clientX >= bounds.left && event.clientX <= bounds.right &&
+            event.clientY >= bounds.top - 24 && event.clientY <= bounds.bottom + 24;
+        const index = this.dropIndex(event.clientY);
+        const viewer = getViewer();
+        const commit = gesture.active && valid && viewer?.observer?.get?.('debug.tileRecording') !== true;
+        this.finishDrag();
+        if (commit) {
+            const items = parseSceneRepresentations(viewer?.observer?.get?.('scene.representations.list') as string);
+            const from = items.findIndex(item => item.id === gesture.id);
+            if (from < 0 || from === index) return;
+            const [item] = items.splice(from, 1);
+            items.splice(index, 0, item);
+            viewer?.observer?.set?.('scene.representations.list', JSON.stringify(items));
+        }
+    };
+
+    moveRepresentation(id: string, delta: -1 | 1) {
+        const viewer = getViewer();
+        if (viewer?.observer?.get?.('debug.tileRecording') === true) return;
+        const representations = parseSceneRepresentations(viewer?.observer?.get?.('scene.representations.list') as string);
+        const index = representations.findIndex(item => item.id === id);
+        const target = index + delta;
+        if (index < 0 || target < 0 || target >= representations.length) return;
+        [representations[index], representations[target]] = [representations[target], representations[index]];
+        viewer?.observer?.set?.('scene.representations.list', JSON.stringify(representations));
+    }
+
+    render() {
+        const embed = this.props.observerData.ui?.embed;
+        if (embed?.enabled && embed.models === false) return null;
+        const scene = this.props.observerData.scene;
+        const state = scene.representations;
+        const representations = parseSceneRepresentations(state?.list);
+        const lang = this.props.observerData.ui?.language;
+        if (representations.length < 2 && !state?.loading && !state?.error) return null;
+
+        const drag = this.state.drag;
+        const dragged = drag ? representations.find(item => item.id === drag.id) : null;
+        const visible = drag ? representations.filter(item => item.id !== drag.id) : representations;
+        const options = representations.map(item => ({ v: item.id, t: item.label }));
+        const loadingEntry = representations.find(item => item.id === state?.loading);
+        const selected = state?.loading || state?.selected || representations[0]?.id || '';
+        const recording = this.props.observerData.debug?.tileRecording === true;
+
+        return (
+            <Panel headerText={t('Model representations', lang)} id='representations-panel' flexShrink={'0'} flexGrow={'0'} collapsible={false}>
+                {representations.length > 1 && (
+                    <>
+                        <Select
+                            label={t('Representation', lang)}
+                            type='string'
+                            options={options}
+                            value={selected}
+                            enabled={!recording}
+                            setProperty={(value: string) => {
+                                if (value) getViewer()?.switchRepresentation?.(value);
+                            }} />
+                        <div className='representation-order-list' ref={this.list}
+                            onPointerMove={this.moveDrag} onPointerUp={this.endDrag}
+                            onPointerCancel={() => this.finishDrag()} onLostPointerCapture={() => {
+                                if (this.gesture) this.finishDrag();
+                            }}>
+                            <div className='representation-order-title'>{t('Display order', lang)}</div>
+                            {visible.map((representation, index) => (
+                                <React.Fragment key={representation.id}>
+                                    {drag?.index === index && <div className='representation-order-placeholder' aria-hidden='true' />}
+                                    <div className='representation-order-row' data-representation-id={representation.id}>
+                                        <button type='button' className='representation-order-handle poi-list-drag-handle'
+                                            disabled={recording} aria-label={`${t('Drag to reorder', lang)}: ${representation.label}`}
+                                            title={`${t('Drag to reorder', lang)} (Alt + ↑/↓)`}
+                                            onPointerDown={event => this.startDrag(representation.id, event)}
+                                            onKeyDown={(event) => {
+                                                if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+                                                    event.preventDefault();
+                                                    this.moveRepresentation(representation.id, event.key === 'ArrowUp' ? -1 : 1);
+                                                }
+                                            }} />
+                                        <span className='representation-order-label' title={representation.label}>
+                                            {`${representations.findIndex(item => item.id === representation.id) + 1}. ${representation.label}`}
+                                        </span>
+                                    </div>
+                                </React.Fragment>
+                            ))}
+                            {drag?.index === visible.length && <div className='representation-order-placeholder' aria-hidden='true' />}
+                        </div>
+                        {drag && dragged && <div className='representation-order-row representation-order-ghost' ref={this.ghost}
+                            style={{ width: drag.width }} aria-hidden='true'>
+                            <span className='representation-order-handle poi-list-drag-handle' />
+                            <span className='representation-order-label'>{dragged.label}</span>
+                        </div>}
+                    </>
+                )}
+                {!!state?.loading && (
+                    <Detail label={t('Status', lang)} value={`${t('Waiting for first visible tile', lang)}${loadingEntry ? `: ${loadingEntry.label}` : ''}`} />
+                )}
+                {!!state?.error && <Detail label={t('Error', lang)} value={state.error} />}
+            </Panel>
+        );
+    }
+}
 
 class CameraPanel extends React.Component <{ observerData: ObserverData, setProperty: SetProperty }> {
     shouldComponentUpdate(nextProps: Readonly<{ observerData: ObserverData; setProperty: SetProperty; }>): boolean {
@@ -926,7 +1158,7 @@ class AlignmentPanel extends React.Component <{ observerData: ObserverData, setP
 
     shouldComponentUpdate(nextProps: Readonly<{ observerData: ObserverData; setProperty: SetProperty; setAlignmentMode: (value: boolean) => void }>, nextState: Readonly<{ flashLabel: string }>): boolean {
         if (nextState?.flashLabel !== this.state?.flashLabel) return true;
-        const keys = ['debug', 'scene.selectedNode', 'scene.bounds', 'scene.boundsCenter', 'measure.unit', 'measure.unitScale', 'dimensionBox', 'helpers', 'ui.language'];
+        const keys = ['debug', 'scene.selectedNode', 'scene.bounds', 'scene.boundsCenter', 'scene.representations', 'measure.unit', 'measure.unitScale', 'dimensionBox', 'helpers', 'ui.language'];
         return JSON.stringify(extract(nextProps.observerData, keys)) !== JSON.stringify(extract(this.props.observerData, keys));
     }
 
@@ -935,6 +1167,11 @@ class AlignmentPanel extends React.Component <{ observerData: ObserverData, setP
         const debugData = props.observerData.debug;
         const dimensionBox = props.observerData.dimensionBox;
         const lang = props.observerData?.ui?.language;
+
+        const representationState = props.observerData.scene.representations;
+        const representations = parseSceneRepresentations(representationState?.list);
+        const activeRepresentation = representationState?.loading || representationState?.selected || representations[0]?.id || '';
+        const recording = props.observerData.debug?.tileRecording === true;
 
         const target = debugData?.alignmentTarget ?? 'model';
         const gizmoMode = debugData?.alignmentGizmoMode ?? 'rotate';
@@ -976,6 +1213,23 @@ class AlignmentPanel extends React.Component <{ observerData: ObserverData, setP
 
         return (
             <Container id='alignment-panel' class='tab-panel'>
+                {representations.length > 1 && !(props.observerData.ui?.embed?.enabled && props.observerData.ui.embed.models === false) && (
+                    <Select
+                        label={t('Representation', lang)}
+                        type='string'
+                        options={representations.map(item => ({ v: item.id, t: item.label }))}
+                        value={activeRepresentation}
+                        enabled={!recording && !representationState?.loading}
+                        setProperty={(value: string) => {
+                            const viewer = getViewer();
+                            const loading = viewer?.observer?.get?.('scene.representations.loading');
+                            const isRecording = viewer?.observer?.get?.('debug.tileRecording') === true;
+                            if (!isRecording && !loading && value) {
+                                viewer?.switchRepresentation?.(value);
+                            }
+                        }}
+                    />
+                )}
                 <Container class='alignment-toolbar'>
                     {toolRow(t('Object', lang), 'alignment-toolbar-row-target', [
                         toolBtn({
@@ -1128,7 +1382,7 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
     private previousAlignmentVisibilitySaved = false;
 
     shouldComponentUpdate(nextProps: Readonly<{ observerData: ObserverData; setProperty: SetProperty; }>, nextState: { tab: LeftPanelTab, poiSaved: boolean, draggingPoiId: string | null, dragOverPoiId: string | null, dragX: number, dragY: number, activePoiCardId: string | null }): boolean {
-        const keys = ['camera', 'debug', 'measure.unit', 'scene.cameras', 'scene.selectedCamera', 'scene.selectedNode', 'scene.hasGsplat', 'scene.unlit', 'scene.isTileset', 'scene.tilesetLit', 'scene.tilesetMaxDepth', 'scene.materialChannelsWithTextures', 'scene.materialChannelFilenames', 'scene.materialChannelFormats', 'scene.selectedMaterialNames', 'scene.selectedMaterialFactors', 'scene.selectedMaterialColor', 'scene.selectedSpecularColor', 'scene.availableUvSets', 'scene.variants', 'scene.variant', 'scene.texelDensitySummary', 'scene.texelDensityReport', 'runtime', 'poi', 'skybox', 'light', 'shadowCatcher', 'ui.language', 'animation.list'];
+        const keys = ['camera', 'debug', 'measure.unit', 'scene.cameras', 'scene.selectedCamera', 'scene.selectedNode', 'scene.hasGsplat', 'scene.unlit', 'scene.isTileset', 'scene.tilesetLit', 'scene.tilesetMaxDepth', 'scene.representations', 'scene.materialChannelsWithTextures', 'scene.materialChannelFilenames', 'scene.materialChannelFormats', 'scene.selectedMaterialNames', 'scene.selectedMaterialFactors', 'scene.selectedMaterialColor', 'scene.selectedSpecularColor', 'scene.availableUvSets', 'scene.variants', 'scene.variant', 'scene.texelDensitySummary', 'scene.texelDensityReport', 'runtime', 'poi', 'skybox', 'light', 'shadowCatcher', 'ui.language', 'animation.list'];
         const a = extract(nextProps.observerData, keys);
         const b = extract(this.props.observerData, keys);
         return JSON.stringify(a) !== JSON.stringify(b) ||
@@ -1475,6 +1729,7 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
                 <div className='left-panel-tab-content'>
                     {tab === 'scene' && (
                         <>
+                            <RepresentationPanel observerData={observerData} />
                             <CameraPanel observerData={observerData} setProperty={setProperty} />
                             <LimitsPanel observerData={observerData} setProperty={setProperty} />
                             {!embedEnabled && !observerData?.scene?.hasGsplat && (

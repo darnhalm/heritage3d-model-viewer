@@ -397,6 +397,13 @@ class SettingsService {
             }
         }
         data.sceneTransform = this.getSceneTransform();
+        const catalog = this.observer.get('scene.representations');
+        if (catalog?.manifestUrl) {
+            const entries = JSON.parse(catalog.list ?? '[]');
+            data.representations = entries.map((entry: { id: string; sceneTransform?: unknown }) => ({
+                ...entry, sceneTransform: entry.id === catalog.selected ? data.sceneTransform : entry.sceneTransform
+            }));
+        }
         if (this.cameraControls.mode === 'orbit') {
             const p = this.cameraControls.getPosition();
             const f = this.cameraControls.getFocus();

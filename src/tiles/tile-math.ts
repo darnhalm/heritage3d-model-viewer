@@ -12,8 +12,6 @@ import { BoundingSphere, Mat4, Vec3 } from 'playcanvas';
 
 import type { TileBoundingVolumeJson, WorldObb } from './tile-types';
 
-const tmpVecA = new Vec3();
-const tmpVecB = new Vec3();
 
 /**
  * Максимальный масштаб, который вносит матрица. Нужен для двух вещей: перевести
@@ -90,23 +88,34 @@ export function makeWorldObb(json: TileBoundingVolumeJson, worldMatrix: Mat4): W
  * @returns Расстояние в мировых единицах.
  */
 export function distanceToObb(obb: WorldObb, point: Vec3): number {
-    tmpVecA.sub2(point, obb.center);
+    // Вызывается для каждого посещённого тайла в каждом кадре (у COPC — тысячи узлов),
+    // поэтому без временных объектов: клоны полуосей давали заметный мусор для GC.
+    const px = point.x - obb.center.x;
+    const py = point.y - obb.center.y;
+    const pz = point.z - obb.center.z;
 
     // Смещение от центра к ближайшей точке ящика.
-    tmpVecB.set(0, 0, 0);
+    let cx = 0;
+    let cy = 0;
+    let cz = 0;
     for (let i = 0; i < 3; ++i) {
         const axis = obb.halfAxes[i];
-        const extent = axis.length();
+        const extent = Math.sqrt(axis.x * axis.x + axis.y * axis.y + axis.z * axis.z);
         if (extent < 1e-12) {
             continue;
         }
-        const dir = axis.clone().mulScalar(1 / extent);
-        const proj = tmpVecA.dot(dir);
+        const inv = 1 / extent;
+        const dx = axis.x * inv;
+        const dy = axis.y * inv;
+        const dz = axis.z * inv;
+        const proj = px * dx + py * dy + pz * dz;
         const clamped = Math.max(-extent, Math.min(extent, proj));
-        tmpVecB.add(dir.mulScalar(clamped));
+        cx += dx * clamped;
+        cy += dy * clamped;
+        cz += dz * clamped;
     }
 
-    return tmpVecB.sub(tmpVecA).length();
+    return Math.sqrt((cx - px) * (cx - px) + (cy - py) * (cy - py) + (cz - pz) * (cz - pz));
 }
 
 /**

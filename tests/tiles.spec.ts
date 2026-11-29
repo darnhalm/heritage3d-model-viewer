@@ -175,18 +175,52 @@ const placeCameraAtScene = async (page: Page, distance: number) => {
 test('tile loading priority survives reload in the user navigation cookie', async ({ page }) => {
     await page.goto(`/?load=${DISCRETE_LOD}`);
     await waitForViewer(page);
+    for (const priority of ['surface', 'cursor']) {
+        await page.evaluate((selected) => {
+            const observer = (window as any).viewer.observer;
+            observer.set('camera.tilePriority', selected);
+            localStorage.removeItem('model-viewer-uistate');
+        }, priority);
+        await expect.poll(() => page.evaluate(() => document.cookie))
+        .toContain(`model-viewer-camera-navigation-v5=1.0.mouse.${priority}`);
+
+        await page.reload();
+        await waitForViewer(page);
+        await expect.poll(() => page.evaluate(() =>
+            (window as any).viewer.observer.get('camera.tilePriority'))).toBe(priority);
+    }
+});
+
+test('walking loading is temporary and preserves ordinary loading and other navigation preferences', async ({ page }) => {
+    await page.goto(`/?load=${DISCRETE_LOD}`);
+    await waitForViewer(page);
     await page.evaluate(() => {
         const observer = (window as any).viewer.observer;
         observer.set('camera.tilePriority', 'surface');
+        observer.set('camera.tilePriority', 'walk');
+        observer.set('camera.mouseButtonsInverted', true);
         localStorage.removeItem('model-viewer-uistate');
     });
     await expect.poll(() => page.evaluate(() => document.cookie))
-    .toContain('model-viewer-camera-navigation-v5=1.0.mouse.surface');
-
+    .toContain('model-viewer-camera-navigation-v5=1.1.mouse.surface');
+    expect(await page.evaluate(() => (window as any).viewer.observer.get('camera.tilePriority'))).toBe('walk');
     await page.reload();
     await waitForViewer(page);
-    await expect.poll(() => page.evaluate(() =>
-        (window as any).viewer.observer.get('camera.tilePriority'))).toBe('surface');
+    await expect.poll(() => page.evaluate(() => (window as any).viewer.observer.get('camera.tilePriority'))).toBe('surface');
+    expect(await page.evaluate(() => (window as any).viewer.observer.get('camera.mouseButtonsInverted'))).toBe(true);
+});
+
+test('old persisted walking loading resets without discarding other navigation preferences', async ({ page, baseURL }) => {
+    await page.context().addCookies([{ name: 'model-viewer-camera-navigation-v5', value: '0.1.trackpad.walk', url: baseURL! }]);
+    await page.goto(`/?load=${DISCRETE_LOD}`);
+    await waitForViewer(page);
+    const camera = await page.evaluate(() => (window as any).viewer.observer.get('camera'));
+    expect(camera.tilePriority).toBe('default');
+    expect(camera.surfacePivot).toBe(false);
+    expect(camera.mouseButtonsInverted).toBe(true);
+    expect(camera.pointerDevice).toBe('trackpad');
+    await expect.poll(() => page.evaluate(() => document.cookie))
+    .toContain('model-viewer-camera-navigation-v5=0.1.trackpad.default');
 });
 
 test('tile loading labels are visible without starting a recording', async ({ page }) => {

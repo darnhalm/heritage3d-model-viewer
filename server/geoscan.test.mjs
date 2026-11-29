@@ -36,7 +36,7 @@ const fixture = (options = {}) => {
                 return Response.json({ teamUid: team, projectUid: project });
             }
             assert.equal(url.searchParams.get('access'), access);
-            if (url.pathname.endsWith('/tileset.3tz')) {
+            if (/\/download\/presign\/tileset\.(3tz|copc\.laz)$/.test(url.pathname)) {
                 signatures++;
                 const date = new Date(time).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
                 return Response.json({ url: `https://agisoft-prod-workspace-bucket.storage.yandexcloud.net/model.3tz?X-Amz-Date=${date}&X-Amz-Expires=3000&signature=${signatures}` });
@@ -46,7 +46,15 @@ const fixture = (options = {}) => {
                 if (options.tourDenied) return new Response(null, { status: 403 });
                 return new Response(options.tourBody ?? '', { headers: { 'content-type': 'application/stream+json' } });
             }
-            return Response.json({ projectInfo: { name: 'Kizhi' }, structure: { datasets: options.empty ? [] : [
+            if (url.pathname.endsWith('/tileset.json') && options.resource) return Response.json(options.resource);
+            if (url.pathname.endsWith('/model.b3dm') && options.resource) {
+                if (init.method === 'HEAD') return new Response(null, { headers: { 'content-length': String(bytes.length) } });
+                if (options.resourceFull) return new Response(bytes);
+                const [, startText, endText] = /^bytes=(\d+)-(\d+)$/.exec(init.headers.Range);
+                const start = Number(startText), end = Math.min(Number(endText), bytes.length - 1);
+                return new Response(bytes.slice(start, end + 1), { status: 206, headers: { 'content-range': `bytes ${start}-${end}/${bytes.length}` } });
+            }
+            return Response.json({ projectInfo: { name: 'Kizhi' }, structure: { datasets: options.empty ? [] : options.datasets ?? [
                 { datasetUid: dataset, name: 'Kizhi.3tz', visualData: { dataUid: data, type: 'CESIUM_TILES_3TZ', status: 'COMPLETED', sizeInBytes: bytes.length } },
                 { datasetUid: team, name: 'Tour', properties: { isPresentation: options.tour ? 'true' : 'false', color: '#e0a642' }, sourceData: { type: 'GEOJSON' }, visualData: { dataUid: project, type: null, status: 'COMPLETED' } }
             ] } });
@@ -255,4 +263,81 @@ test('malformed tour entries are skipped and output is bounded', () => {
     assert.equal(points[0].color, '#e0a642');
     assert.equal(points[0].camera, undefined);
     assert.equal(parseTourLayer(Array.from({ length: 1005 }, (_, i) => tourRow(String(i))).join('\n'), layer).length, 1000);
+});
+
+const formatDataset = (id, type, name = type) => ({
+    datasetUid: id, name, visualData: { dataUid: data, type, status: 'COMPLETED', sizeInBytes: bytes.length }
+});
+
+test('exposes all supported public project layers, including unpacked models and COPC clouds', async () => {
+    const f = fixture({ datasets: [
+        formatDataset(dataset, 'CESIUM_TILES'), formatDataset(team, 'CESIUM_TILES_3TZ'),
+        formatDataset(project, 'COPC_LAZ'), formatDataset(access, 'CESIUM_TILES_3TZ'),
+        formatDataset(data, 'GEOJSON')
+    ] });
+    const result = await (await f.handle(requestFor())).json();
+    assert.deepEqual(result.datasets, [
+        { id: dataset, name: 'CESIUM_TILES', type: 'CESIUM_TILES' },
+        { id: team, name: 'CESIUM_TILES_3TZ' },
+        { id: project, name: 'COPC_LAZ', type: 'COPC_LAZ' },
+        { id: access, name: 'CESIUM_TILES_3TZ' }
+    ]);
+    assert.equal(f.calls.length, 2);
+});
+
+test('uses the COPC presign filename and keeps signed URLs server-side', async () => {
+    const f = fixture({ datasets: [formatDataset(dataset, 'COPC_LAZ')] });
+    const result = await f.handle(requestFor('archive', { range: 'bytes=10-29' }));
+    assert.equal(result.status, 206);
+    assert.deepEqual(new Uint8Array(await result.arrayBuffer()), bytes.slice(10, 30));
+    assert.equal(f.calls[2].url.pathname, `/api/teams/${team}/projects/${project}/datasets/${dataset}/tilesets/${data}/download/presign/tileset.copc.laz`);
+    assert.equal(result.headers.get('location'), null);
+});
+
+const resourceRequest = (path, headers, method = 'GET') => {
+    const url = new URL(requestFor('resource').url);
+    url.searchParams.set('path', path);
+    return new Request(url, { method, headers: { origin, ...headers } });
+};
+
+test('reads scoped unpacked tileset JSON and bounded binary ranges without presigning', async () => {
+    const tileset = { asset: { version: '1.0' }, root: { content: { uri: 'model.b3dm' } } };
+    const f = fixture({ datasets: [formatDataset(dataset, 'CESIUM_TILES')], resource: tileset });
+    assert.deepEqual(await (await f.handle(resourceRequest('tileset.json'))).json(), tileset);
+    const read = await f.handle(resourceRequest('model.b3dm', { range: 'bytes=10-29' }));
+    assert.equal(read.status, 206);
+    assert.deepEqual(new Uint8Array(await read.arrayBuffer()), bytes.slice(10, 30));
+    assert.equal((await f.handle(resourceRequest('model.b3dm', { range: 'bytes=10-29' }))).headers.get('x-geoscan-cache'), 'HIT');
+    const head = await f.handle(resourceRequest('model.b3dm', undefined, 'HEAD'));
+    assert.equal(head.headers.get('content-length'), String(bytes.length));
+    assert.equal(f.signatures(), 0);
+    assert.equal((await f.handle(requestFor('archive', { range: 'bytes=0-9' }))).status, 400);
+    assert.equal((await fixture().handle(resourceRequest('tileset.json'))).status, 400);
+});
+
+test('unpacked resources cannot escape a dataset or trigger a whole-model download', async () => {
+    const f = fixture({ datasets: [formatDataset(dataset, 'CESIUM_TILES')], resource: {} });
+    for (const path of ['', '../tileset.json', '%2e%2e/tileset.json', '/tileset.json', 'a//b.json', 'https://evil.test/model', 'a\\b.json', 'x%252fy.json', 'x?access=other', 'x#hash', 'download/presign/tileset.json', '%64ownload/presign/tileset.json']) {
+        assert.equal((await f.handle(resourceRequest(path))).status, 400, path);
+    }
+    assert.equal(f.calls.length, 2);
+    assert.equal((await f.handle(resourceRequest('model.b3dm'))).status, 400);
+    assert.equal((await f.handle(resourceRequest('model.b3dm', { range: 'bytes=0-1048576' }))).status, 416);
+    assert.equal(f.calls.length, 2);
+    const full = fixture({ datasets: [formatDataset(dataset, 'CESIUM_TILES')], resource: {}, resourceFull: true });
+    assert.equal((await full.handle(resourceRequest('model.b3dm', { range: 'bytes=0-9' }))).status, 502);
+});
+
+test('versioned catalogs expose only public generation IDs and reject changed byte sources', async () => {
+    const f = fixture();
+    const url = new URL(requestFor().url); url.searchParams.set('versions', '1');
+    const result = await (await f.handle(new Request(url, { headers: { origin } }))).json();
+    assert.equal(result.datasets[0].version, data);
+    const wrong = new URL(requestFor('archive').url); wrong.searchParams.set('version', team);
+    const changed = await f.handle(new Request(wrong, { headers: { origin, range: 'bytes=0-9' } }));
+    assert.equal(changed.status, 409);
+    assert.deepEqual(await changed.json(), { error: 'model_changed' });
+    assert.equal(f.assets(), 0);
+    wrong.searchParams.set('version', data);
+    assert.equal((await f.handle(new Request(wrong, { headers: { origin, range: 'bytes=0-9' } }))).status, 206);
 });

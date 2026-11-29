@@ -1,0 +1,4 @@
+copc.js 0.0.9
+Copyright Connor Manning and copc.js contributors.
+https://github.com/connormanning/copc.js
+Licensed under the MIT License.

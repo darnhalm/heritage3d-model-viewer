@@ -266,7 +266,29 @@ const CURSOR_WAYPOINTS = [
  * @param props.mode - Выбранный режим очереди.
  * @returns Канвас с проигрыванием очереди.
  */
-const TileOrderIllustration = (props: { mode: string }) => {
+const WalkTileIllustration = React.memo(({ lang }: { lang?: string }) => (
+    <svg viewBox='0 0 320 144' className='tile-order-illustration walk-tile-illustration' role='img'
+        aria-label={t('Walking tile loading: support underfoot, path ahead and surroundings.', lang)}>
+        <rect width='320' height='144' rx='6' fill='#202427' />
+        {Array.from({ length: 180 }, (_, i) => {
+            const x = i % 18, y = Math.floor(i / 18);
+            const radius = Math.hypot((x - 8.5) / 1.4, y - 6.3);
+            const support = radius < 1.45;
+            const ahead = Math.abs(x - 8.5) < 2 && y > 0 && y < 6;
+            const surrounding = radius < 4.7;
+            return <rect key={i} x={8 + x * 17} y={8 + y * 12} width='15' height='10' rx='1'
+                fill={support ? '#e8a33d' : ahead ? '#79bca0' : surrounding ? '#568fad' : '#343d43'}
+                opacity={support || ahead ? 0.95 : surrounding ? 0.6 : 0.45} />;
+        })}
+        <path d='M160 89 L126 26 Q160 10 194 26 Z' fill='#fff' fillOpacity='.09' stroke='#fff' strokeOpacity='.3' strokeDasharray='3 3' />
+        <ellipse cx='160' cy='89' rx='105' ry='50' fill='none' stroke='#86bad6' strokeOpacity='.55' strokeDasharray='4 4' />
+        <ellipse cx='160' cy='89' rx='31' ry='17' fill='none' stroke='#ffd58d' strokeWidth='1.5' />
+        <path d='M160 74 V39 M154 46 L160 38 L166 46' fill='none' stroke='#c6f5dc' strokeWidth='2' strokeLinecap='round' />
+        <circle cx='160' cy='89' r='7' fill='#fff' stroke='#252c30' strokeWidth='3' />
+    </svg>
+));
+
+const TileOrderIllustration = (props: { mode: string; lang?: string }) => {
     const ref = React.useRef<HTMLCanvasElement>(null);
 
     React.useEffect(() => {
@@ -449,7 +471,8 @@ const TileOrderIllustration = (props: { mode: string }) => {
         };
     }, [props.mode]);
 
-    return <canvas ref={ref} width={320} height={120} className='tile-order-illustration' />;
+    return props.mode === 'walk' ? <WalkTileIllustration lang={props.lang} /> :
+        <canvas ref={ref} width={320} height={120} className='tile-order-illustration' />;
 };
 
 const SelectedObjectRow = (props: { path: string, name?: string | null, lang: string }) => {
@@ -487,6 +510,7 @@ type InfoTab = 'controls' | 'information';
 type EmbedGeneratorState = {
     savedView: EmbedSceneView | null,
     saveCamera: boolean,
+    models: boolean,
     saveFov: boolean,
     saveBackground: boolean,
     embedType: 'responsive' | 'fixed',
@@ -561,9 +585,10 @@ const ShareFlagButton = (props: { flagKey: string, label: string, on: boolean, l
 class InfoPanel extends React.Component <{
     observerData: ObserverData,
     setProperty: SetProperty }> {
-    state: { tab: InfoTab; aboutOpen: boolean } = {
+    state: { tab: InfoTab; aboutOpen: boolean; additionalOpen: boolean } = {
         tab: 'controls',
-        aboutOpen: true
+        aboutOpen: true,
+        additionalOpen: false
     };
 
     modelHierarchyRef = React.createRef<HTMLDivElement>();
@@ -665,7 +690,10 @@ class InfoPanel extends React.Component <{
                                     )}
                                 </div>
                             )}
-                            <details className='info-disclosure'>
+                            <details className='info-disclosure' open={this.state.additionalOpen}
+                                onToggle={(event) => {
+                                    if (event.currentTarget.open !== this.state.additionalOpen) this.setState({ additionalOpen: event.currentTarget.open });
+                                }}>
                                 <summary>{t('Additional', lang)}</summary>
                                 <div className='info-disclosure-content'>
                                     <Toggle
@@ -693,12 +721,15 @@ class InfoPanel extends React.Component <{
                                                     { v: 'foveated', t: t('Center of view first', lang) },
                                                     { v: 'cursor', t: t('Under the cursor first', lang) },
                                                     { v: 'surface', t: t('Around the grab point first', lang) },
-                                                    { v: 'default', t: t('By error and distance', lang) }
+                                                    { v: 'default', t: t('By error and distance', lang) },
+                                                    { v: 'walk', t: t('Walk mode', lang) }
                                                 ]}
                                                 value={String(observerData.camera?.tilePriority ?? 'foveated')}
                                                 setProperty={(value: string) => setProperty('camera.tilePriority', value)}
                                             />
-                                            <TileOrderIllustration mode={String(observerData.camera?.tilePriority ?? 'foveated')} />
+                                            {observerData.ui?.active === 'info' && this.state.additionalOpen && (
+                                                <TileOrderIllustration mode={String(observerData.camera?.tilePriority ?? 'foveated')} lang={lang} />
+                                            )}
                                         </>
                                     ) : null}
                                 </div>
@@ -1024,7 +1055,12 @@ class ViewPanel extends React.Component <{
     get embedSrc() {
         const url = new URL(window.location.href);
         url.search = '';
-        this.props.sceneData.urls.forEach((modelUrl: string) => {
+        const catalog = this.props.sceneData.representations;
+        if (catalog?.manifestUrl) {
+            url.searchParams.set('manifest', catalog.manifestUrl);
+            if (catalog.selected) url.searchParams.set('representation', catalog.selected);
+        }
+        (catalog?.manifestUrl ? [] : this.props.sceneData.urls).forEach((modelUrl: string) => {
             let normalizedUrl = modelUrl;
             try {
                 const parsed = new URL(modelUrl, window.location.href);
@@ -1056,9 +1092,13 @@ class ViewPanel extends React.Component <{
         url.searchParams.set('fullscreen', this.state.allowFullscreen ? '1' : '0');
         url.searchParams.set('fit', this.state.fit ? '1' : '0');
         url.searchParams.set('reset', this.state.reset ? '1' : '0');
+        url.searchParams.set('models', this.state.models ? '1' : '0');
         const saved = this.state.savedView;
         const view: EmbedSceneView = { version: 1 };
-        if (this.state.saveCamera && saved?.camera) view.camera = saved.camera;
+        if (this.state.saveCamera && saved?.camera) {
+            view.camera = saved.camera;
+            if (saved.sourceFrame) view.sourceFrame = saved.sourceFrame;
+        }
         if (this.state.saveFov && saved?.fov !== undefined) view.fov = saved.fov;
         if (this.state.saveBackground && saved?.background) view.background = saved.background;
         if (view.camera || view.fov !== undefined || view.background) {
@@ -1125,6 +1165,7 @@ class ViewPanel extends React.Component <{
         this.state = {
             savedView: window.viewer?.getEmbedSceneView() ?? null,
             saveCamera: true,
+            models: embed?.models ?? preset !== 'none',
             saveFov: true,
             saveBackground: true,
             embedType: 'responsive',
@@ -1186,6 +1227,7 @@ class ViewPanel extends React.Component <{
         const defaults = this.presetDefaults[preset];
         this.setState({
             preset,
+            models: preset !== 'none',
             panel: defaults.panel,
             autoplay: true,
             poi: defaults.poi,
@@ -1270,6 +1312,11 @@ class ViewPanel extends React.Component <{
                     </button>
                     {this.state.advancedOpen ? (
                         <div className='share-advanced'>
+                            {JSON.parse(this.props.sceneData.representations?.list ?? '[]').length > 1 && <Toggle
+                                label={t('Model representations', lang)}
+                                value={this.state.models}
+                                setProperty={(value: boolean) => this.setState({ models: value, copied: false })}
+                            />}
                             <Toggle
                                 label={t('Save current view', lang)}
                                 value={this.state.saveCamera}

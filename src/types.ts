@@ -11,6 +11,11 @@ export interface File {
     /** Original local file, retained for seekable archive readers such as 3TZ. */
     blob?: Blob,
     /** Range requests for public projects whose backing archive URL is refreshed server-side. */
+    /** Internal stable range endpoint; the public project URL remains the scene source. */
+    resourceUrl?: string,
+    resourceVersion?: string,
+    loadSignal?: AbortSignal,
+    geoscanType?: 'CESIUM_TILES_3TZ' | 'CESIUM_TILES' | 'COPC_LAZ',
     archiveFetch?: (input: string, init?: Parameters<typeof fetch>[1]) => Promise<Response>
 }
 
@@ -59,6 +64,7 @@ export interface ObserverData {
             waiting?: boolean,
             placeholderUrl?: string | null,
             parentOrigin?: string | null,
+            models?: boolean,
             panel: boolean,
             poi: boolean,
             tour: boolean,
@@ -108,7 +114,7 @@ export interface ObserverData {
         /** Понижать разрешение сцены, пока камера движется. */
         dynamicScale?: boolean,
         /** Что грузить первым при обходе тайлов. */
-        tilePriority?: 'default' | 'foveated' | 'cursor' | 'surface',
+        tilePriority?: 'default' | 'foveated' | 'cursor' | 'surface' | 'walk',
         /** Задавать пределы расстояния вручную, а не от габаритов сцены. */
         distanceLimitsManual?: boolean,
         /** Ближний предел расстояния до точки вращения. */
@@ -326,7 +332,12 @@ export interface ObserverData {
         tilesetLit?: boolean | null,
         /** Глубина дерева тайлов — верх ползунка LOD в панели. */
         tilesetMaxDepth?: number,
-        tilesetLoadCount?: number
+        representations?: {
+            list: string, selected: string, loading: string, error: string,
+            manifestUrl?: string, geoscanSource?: string
+        },
+        tilesetLoadCount?: number,
+        tilesetStats?: string
     },
     morphs?: Record<string, {
         name: string,

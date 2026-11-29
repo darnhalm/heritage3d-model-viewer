@@ -141,8 +141,10 @@ export type Tile = {
     arrivalLodSequence: number;
     /** Уточнялся ли тайл детьми в прошлом кадре — нужно для гистерезиса порога SSE. */
     wasRefined: boolean;
+    /** Walking-only loading intent; never controls visual visibility. */
+    walkPriority?: 'support' | 'prefetch';
     /** Токен отмены текущей загрузки контента. */
-    loadToken: { cancelled: boolean; controller?: AbortController } | null;
+    loadToken: { cancelled: boolean; controller?: AbortController; walkOnly?: boolean } | null;
 
     /**
      * Узел неявного дерева, за которым стоит ещё не загруженное поддерево масок.
@@ -160,6 +162,8 @@ export type Tile = {
 
 /** Что рантайм показывает наружу — для отладочной панели и тестов. */
 export type TileStats = {
+    /** Regional walking selection; absent for normal camera-only traversal. */
+    walk?: { support: number; retained: number; targets: number; prefetchBytes: number; reserveBytes: number; visited: number };
     tiles: number;
     ready: number;
     loading: number;
@@ -183,4 +187,33 @@ export type TileStats = {
     maxSelectedDepth: number;
     /** Сколько выбранных тайлов на каждой глубине; индекс массива — глубина. Для легенды LOD. */
     depthCounts: number[];
+    /** Неявных узлов, чьё раскрытие в этом кадре отложено регулятором или бюджетом. */
+    hierarchyPending: number;
+    /** Неявных узлов, чьи маски сейчас грузятся или разбираются. */
+    hierarchyRunning: number;
+    /** Заявок на контент, ждущих свободного слота. */
+    contentPending: number;
+    /** Загрузок контента, идущих прямо сейчас. */
+    contentRunning: number;
+    /** Тайлов, которым в этом кадре нужен контент, но заявка не поставлена. */
+    contentDeferred: number;
+    /** Время обхода дерева в последнем кадре, мс. */
+    traversalMs: number;
+    /** Сколько узлов посетил обход в последнем кадре. */
+    nodesVisited: number;
+    /** Время раскрытия иерархии с прошлого кадра (включая продолжения после `await`), мс. */
+    hierarchyMs: number;
+    /**
+     * Время привязки готового контента к сцене с прошлого кадра, мс. Разбор GLB движком
+     * сюда не входит — он идёт внутри загрузки.
+     */
+    attachMs: number;
+    /**
+     * Режим уточнения в последнем кадре: `full` — без ограничений регулятора, `trickle` —
+     * камера движется давно, пропущена малая порция, `hold` — камера движется, новое не
+     * заказывается.
+     */
+    refinement: TileRefinementMode;
 };
+
+export type TileRefinementMode = 'full' | 'trickle' | 'hold';

@@ -3,7 +3,9 @@
 The adapter supports public `https://cloud.geoscan.ru/shared/projects/{access}` and
 `https://cloud.geoscan.ru/embedded/projects/{project}/{access}/` links. It never uses
 a user's login, Geoscan account, or API key. Revoking public access prevents resolution.
-Private projects and projects without a completed `CESIUM_TILES_3TZ` dataset are rejected.
+Private projects and projects without a completed `CESIUM_TILES_3TZ`, `CESIUM_TILES`,
+or `COPC_LAZ` dataset are rejected. The catalog includes all three supported types;
+the viewer displays one selected representation at a time.
 
 Geoscan's API and archive storage do not currently expose CORS headers to other sites.
 This server component is therefore required; the Object Storage website alone cannot
@@ -17,10 +19,29 @@ scoped to the public access link, dataset and project version. Public-access met
 is still checked before cache lookup; responses remain `no-store` in the browser.
 No model is copied into this repository or uploaded to the viewer's bucket.
 
-The client retries the same range at most twice after a transport error or HTTP
+The 3TZ client retries the same range at most twice after a transport error or HTTP
 429/500/502/503/504, with abortable delays of 500 ms and 1 s. Changing scenes cancels
 the backoff. Access errors and changed archives are not retried by this mechanism;
 server-side signature renewal remains a separate single retry.
+
+## Unpacked tilesets and COPC point clouds
+
+`CESIUM_TILES` uses `action=resource&source=<public-link>&dataset=<id>&path=<relative-path>`.
+The adapter reads files from the selected dataset's tileset directory on the fixed Geoscan
+API host. JSON is limited to 4 MiB; binary files require ranges of at most 1 MiB.
+Absolute URLs, traversal, encoded separators, and the API's reserved `download` route
+are rejected. The browser assembles individual binary resources up to 256 MiB using
+bounded requests. A monolithic model must finish downloading its one tile before display.
+
+`COPC_LAZ` obtains a server-side signed URL using `download/presign/tileset.copc.laz`
+instead of `tileset.3tz`, then uses the same bounded `action=archive` route. The viewer
+reads COPC metadata and selected compressed nodes, decoding them in a dedicated worker
+with the laz-perf WebAssembly decoder. It does not download the whole point cloud.
+
+Publish the viewer's generated `copc-worker.js`, shared JavaScript chunks, and
+`static/lib/laz-perf/laz-perf.wasm` together. The unhashed worker entry must use
+`Cache-Control: no-cache`, like `index.js`; the upload script applies this policy.
+Deploy the updated adapter before the viewer so the new client can resolve all formats.
 
 ## Presentation tours
 
@@ -107,3 +128,12 @@ BBBDE2103E790B999EC62BD03CF625A5A2E7C316E10AFE6A490EEDEAD8B3FD9B
 These certificates are used only for HTTPS requests to `cloud.geoscan.ru`. The
 adapter keeps certificate and hostname verification enabled; it does not change
 the operating system trust store or the process-wide TLS defaults.
+
+
+## Versioned warm caches
+
+The viewer requests `resolve&versions=1` to receive each public dataset's `dataUid`
+as an opaque `version` field. Archive/resource reads pin that generation using
+`version=<value>`; a mismatch returns `model_changed` / HTTP 409 before bytes are read.
+Older resolve callers keep the previous response shape. This prevents prefetched
+content from a previous publication being reused with new archive offsets.

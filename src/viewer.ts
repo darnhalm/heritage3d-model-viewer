@@ -134,14 +134,17 @@ import { Multiframe } from './multiframe';
 import { stackedBottom } from './overlay-stack';
 import { Picker } from './picker';
 import { PngExporter } from './png-exporter';
+import { parseRepresentations, type SceneRepresentation } from './representations';
 import { RESOLUTION_LOG_RANGE, resolutionColorCss, resolutionColorRgb } from './resolution-palette';
 import { ScaleBar, type ScaleBarUnit } from './scale-bar';
 import { ShadowCatcher } from './shadow-catcher';
 import { normalizeThemeColor } from './theme';
 import { TileResolutionTint } from './tile-resolution-tint';
+import { GeoscanResourceProvider } from './tiles/geoscan-resource';
 import { ThreeTzResourceProvider } from './tiles/three-tz';
 import { dimColor, EDGE_WIDTH_UNIT, gridIndex, TileManager, type TileDebugInfo, type TileDebugMode, type TileDebugStyle } from './tiles/tile-manager';
 import { TileMaterialLighting } from './tiles/tile-material-lighting';
+import type { TileResourceProvider } from './tiles/tile-resource';
 import { File, HierarchyNode, MorphTargetData, ObserverData, SceneCamera } from './types';
 import type { TileReplayTimeline, TimelineState as TileReplayTimelineState } from './ui/tile-replay-timeline';
 import type { TimelineUnit } from './ui/timeline-units';
@@ -1318,6 +1321,8 @@ class Viewer {
     private walkPlacementController: WalkPlacementController;
 
     private walkPlacementPreviousMode: CameraMode = 'orbit';
+
+    private tilePriorityBeforeWalk: 'default' | 'foveated' | 'cursor' | 'surface' = 'default';
 
     microphoneController: MicrophoneController;
 
@@ -3328,7 +3333,24 @@ class Viewer {
                 if (mode !== 'orbit' && this.walkPlacementController?.active) {
                     this.finishWalkPlacement();
                 }
+                const previous = this.cameraControls.mode;
                 this.cameraControls.mode = mode;
+                const current = this.cameraControls.mode;
+                if (current === 'walk' && previous !== 'walk') {
+                    const priority = this.observer.get('camera.tilePriority');
+                    if (priority === 'default' || priority === 'foveated' || priority === 'cursor' || priority === 'surface') {
+                        this.tilePriorityBeforeWalk = priority;
+                    }
+                    this.observer.set('camera.tilePriority', 'walk');
+                } else if (previous === 'walk' && current !== 'walk' && this.observer.get('camera.tilePriority') === 'walk') {
+                    this.observer.set('camera.tilePriority', this.tilePriorityBeforeWalk);
+                }
+            },
+            'camera.tilePriority': (priority: string) => {
+                if (priority === 'default' || priority === 'foveated' || priority === 'cursor' || priority === 'surface') {
+                    this.tilePriorityBeforeWalk = priority;
+                }
+                this.renderNextFrame();
             },
             'camera.flySpeed': (speed: number) => {
                 this.cameraControls.flySpeed = Math.max(0.1, Math.min(5, Number(speed) || 1));
@@ -5821,6 +5843,7 @@ class Viewer {
         return parseEmbedSceneView(JSON.stringify({
             version: 1,
             camera: { position: position.toArray(), focus: focus.toArray() },
+            sourceFrame: this.tilesetIsGeoscan ? this.tileManager?.getSourceFrame() : undefined,
             fov: this.camera.camera.fov,
             background: color ? [color.r, color.g, color.b] : undefined
         }));
@@ -7268,6 +7291,42 @@ class Viewer {
     }
 
     /**
+     * Recognize the seekable point-cloud format used by the special multimodel viewer.
+     * @param filename - File name or URL.
+     * @returns Whether the resource is COPC LAZ.
+     */
+    isCopcFilename(filename: string): boolean {
+        return filename.split(/[?#]/)[0].toLowerCase().endsWith('.copc.laz');
+    }
+
+    private async getTileLoadingOptions(file: File) {
+        if (!this.isCopcFilename(file.filename ?? file.url)) return {};
+        const { copcDecodeConcurrency } = await import('./tiles/copc-resource');
+        return {
+            maxConcurrent: copcDecodeConcurrency(),
+            maxCachedBytes: 192 * 1024 * 1024,
+            maxPendingRequests: 12,
+            interactiveLoading: { settleMs: 220,
+                motionThresholdPx: 1,
+                queueHighWater: 12,
+                queueLowWater: 4,
+                hierarchyBudgetMs: 3,
+                starvationMs: 1500,
+                starvationRequests: 2 }
+        };
+    }
+
+    private async openTileResource(file: File): Promise<(TileResourceProvider & { tilesetUrl: string }) | undefined> {
+        if (file.geoscanType === 'CESIUM_TILES') return new GeoscanResourceProvider(file.resourceUrl, file.loadSignal);
+        if (this.isCopcFilename(file.filename ?? file.url)) {
+            const { CopcResourceProvider } = await import('./tiles/copc-resource');
+            return CopcResourceProvider.open(file);
+        }
+        if (this.isThreeTzFilename(file.filename ?? file.url)) return ThreeTzResourceProvider.open(file);
+        return undefined;
+    }
+
+    /**
      * 3D Tiles Archive (`.3tz` or its long-form `.3dtiles.zip` extension).
      *
      * @param filename - Имя или URL.
@@ -7488,16 +7547,18 @@ class Viewer {
     // urls can reference glTF files, glb files and skybox textures.
     // returns true if a model was loaded.
     loadFiles(files: Array<File>, resetScene = false) {
-        // convert single url to list
-        if (!Array.isArray(files)) {
-            files = [files];
-        }
-
+        if (!Array.isArray(files)) files = [files];
+        // A new model replaces the catalog; loading a background/settings keeps it.
+        if (files.some((file) => {
+            const name = file.filename ?? file.url ?? '';
+            return this.isTilesetFilename(name) || this.isThreeTzFilename(name) || this.isCopcFilename(name) || isGeoscanUrl(file.url) ||
+                this.isModelFilename(name) || this.isGSplatFilename(name);
+        })) this.clearRepresentations();
         // 3D Tiles — отдельный конвейер: у тайлсета нет «одного ассета», который можно
         // добавить в сцену, вместо этого сценой управляет TileManager.
         const tilesetFile = files.find((f) => {
             const name = f.filename ?? f.url ?? '';
-            return this.isTilesetFilename(name) || this.isThreeTzFilename(name) || isGeoscanUrl(f.url);
+            return this.isTilesetFilename(name) || this.isThreeTzFilename(name) || this.isCopcFilename(name) || isGeoscanUrl(f.url);
         });
         if (tilesetFile) {
             this.loadTileset(tilesetFile, resetScene);
@@ -7824,6 +7885,266 @@ class Viewer {
         return hasModelFilename;
     }
 
+    private importGeoscanTour(url: string, manager: TileManager, signal: AbortSignal) {
+        // A tour is optional: it must neither delay the first tiles nor invalidate a model.
+        loadGeoscanTour(url, this.observer.get('ui.language'), signal)
+        .then((points) => {
+            if (this.tileManager !== manager || signal.aborted) return;
+            const imported = convertGeoscanTour(points, manager.getSourceToWorldTransform());
+            const existing = JSON.parse(String(this.observer.get('poi.list') ?? '[]'));
+            const ids = new Set(existing.map((point: { id: string }) => point.id));
+            const added = imported.filter(point => !ids.has(point.id));
+            if (!added.length) return;
+            const combined = [...existing, ...added];
+            this.observer.set('poi.list', JSON.stringify(combined.map((point, i) => ({ ...point, number: i + 1 }))));
+            this.renderNextFrame();
+        })
+        .catch((error) => {
+            if (this.tileManager !== manager || signal.aborted) return;
+            console.warn('[Geoscan] Tour could not be loaded:', error);
+            this.observer.set('ui.warnings', [...this.observer.get('ui.warnings'), t('Could not load the Geoscan tour.', this.observer.get('ui.language'))]);
+        });
+    }
+
+    private representationWarmup: AbortController | null = null;
+
+    private readonly warmedRepresentations = new Set<string>();
+
+    private nextRepresentationWarmup = 0;
+
+    /** Status-strip snapshots are UI data; keep them off the per-render hot path. */
+    private tileUiPublishedAt = 0;
+
+    private tileUiManager: TileManager | null = null;
+
+    private publishTileUiStats() {
+        const now = performance.now();
+        if (this.tileUiManager === this.tileManager && now - this.tileUiPublishedAt < 100) return;
+        this.tileUiManager = this.tileManager;
+        this.tileUiPublishedAt = now;
+        const stats = this.tileManager?.getStats();
+        const json = JSON.stringify(stats ? {
+            loading: stats.loading,
+            queued: stats.queued,
+            failed: stats.failed,
+            depthCounts: stats.depthCounts
+        } : { loading: 0, queued: 0, failed: 0, depthCounts: [] });
+        if (json !== String(this.observer.get('scene.tilesetStats') ?? '')) {
+            this.observer.set('scene.tilesetStats', json);
+        }
+    }
+
+    private prefetchAlternativeRepresentationRoots() {
+        const now = performance.now();
+        if (now < this.nextRepresentationWarmup) return;
+        this.nextRepresentationWarmup = now + 500;
+        const stats = this.tileManager?.getStats();
+        if (!stats?.ready) return;
+        const busy = now - this.cameraMovedAt < MOTION_SETTLE_MS || stats.loading || stats.queued || stats.refinement === 'hold' || stats.refinement === 'trickle' ||
+            this.observer.get('scene.representations.loading') || this.observer.get('debug.tileRecording') || this.observer.get('debug.tilePaused');
+        if (busy) {
+            this.representationWarmup?.abort(); return;
+        }
+        if (this.representationWarmup) return;
+        const entries = JSON.parse(this.observer.get('scene.representations.list') ?? '[]') as SceneRepresentation[];
+        const selected = this.observer.get('scene.representations.selected');
+        const entry = entries.find(item => item.id !== selected && !this.warmedRepresentations.has(`${item.id}:${item.url}`));
+        if (!entry) return;
+        this.warmedRepresentations.add(`${entry.id}:${entry.url}`);
+        const request = new AbortController();
+        this.representationWarmup = request;
+        (async () => {
+            let file: File = { url: entry.url, filename: entry.url, loadSignal: request.signal };
+            if (isGeoscanUrl(file.url)) file = await prepareGeoscanFile(file, this.observer.get('ui.language'), request.signal);
+            request.signal.throwIfAborted();
+            if (file.geoscanType === 'CESIUM_TILES' || file.geoscanType && !file.resourceVersion) return;
+            if (this.isCopcFilename(file.filename ?? file.url)) {
+                const { CopcResourceProvider } = await import('./tiles/copc-resource');
+                await CopcResourceProvider.prefetchRootContent(file);
+            } else if (this.isThreeTzFilename(file.filename ?? file.url)) {
+                const memory = Number((navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8);
+                await ThreeTzResourceProvider.prefetchRootContent(file, !file.geoscanType && memory >= 8 ? 192 * 1024 * 1024 : 16 * 1024 * 1024,
+                    entry.minimumRenderableDepth ?? 0, request.signal);
+            }
+        })().catch((error) => {
+            if (!request.signal.aborted) console.debug('Alternative model warm-up unavailable', error);
+        }).finally(() => {
+            if (this.representationWarmup === request) this.representationWarmup = null;
+        });
+    }
+
+    private representationSettings: Record<string, unknown> | null = null;
+
+    private representationRequest: AbortController | null = null;
+
+    private representationCandidate: TileManager | null = null;
+
+    private manifestRequest: AbortController | null = null;
+
+    private cancelRepresentationSwitch() {
+        this.representationWarmup?.abort();
+        this.representationWarmup = null;
+        this.representationRequest?.abort();
+        this.representationRequest = null;
+        this.representationCandidate?.destroy();
+        this.representationCandidate = null;
+        this.observer.set('scene.representations.loading', '');
+    }
+
+    private clearRepresentations() {
+        this.manifestRequest?.abort();
+        this.manifestRequest = null;
+        this.cancelRepresentationSwitch();
+        this.representationSettings = null;
+        this.warmedRepresentations.clear();
+        this.observer.set('scene.representations', {
+            list: '[]', selected: '', loading: '', error: '', manifestUrl: '', geoscanSource: ''
+        });
+    }
+
+    /**
+     * Open the same ordered project catalog used by the special multimodel viewer.
+     * @param url - Public manifest URL.
+     * @param selected - Initially selected model ID.
+     */
+    async loadRepresentationManifest(url: string, selected?: string) {
+        this.clearRepresentations();
+        const request = new AbortController();
+        this.manifestRequest = request;
+        this.observer.set('ui.spinner', true);
+        this.observer.set('ui.error', null);
+        try {
+            const response = await fetch(url, { signal: request.signal, credentials: 'omit' });
+            if (!response.ok) throw new Error(`Project catalog: HTTP ${response.status}`);
+            const data = await response.json();
+            request.signal.throwIfAborted();
+            const entries = parseRepresentations(data, url).filter(item => this.isThreeTzFilename(item.url) || this.isTilesetFilename(item.url) || this.isCopcFilename(item.url));
+            if (!entries.length) throw new Error('The project has no supported tile models.');
+            const entry = entries.find(item => item.id === selected) ?? entries[0];
+            this.representationSettings = data;
+            this.observer.set('scene.representations', {
+                list: JSON.stringify(entries), selected: '', loading: entry.id, error: '', manifestUrl: url, geoscanSource: ''
+            });
+            const loaded = await this.loadTileset({ url: entry.url, filename: entry.url }, true, entry);
+            if (request.signal.aborted) return;
+            if (loaded) this.observer.set('scene.representations.selected', entry.id);
+        } catch (error) {
+            if (request.signal.aborted) return;
+            this.observer.set('ui.error', String(error));
+        } finally {
+            if (this.manifestRequest === request) {
+                this.manifestRequest = null;
+                this.observer.set('scene.representations.loading', '');
+                this.observer.set('ui.spinner', false);
+            }
+        }
+    }
+
+    /**
+     * Swap a project model only after its overview is ready; failures keep the old view.
+     * @param id - Catalog entry ID.
+     */
+    async switchRepresentation(id: string): Promise<void> {
+        if (this.observer.get('debug.tileRecording')) return;
+        const entries = JSON.parse(this.observer.get('scene.representations.list') ?? '[]') as SceneRepresentation[];
+        const entry = entries.find(item => item.id === id);
+        if (!entry || !this.tileManager) return;
+        this.cancelRepresentationSwitch();
+        this.observer.set('scene.representations.error', '');
+        if (id === this.observer.get('scene.representations.selected')) return;
+        const previous = this.tileManager;
+        const previousAbort = this.tilesetLoadAbortController;
+        const geoscan = isGeoscanUrl(entry.url);
+        const request = new AbortController();
+        this.representationRequest = request;
+        this.observer.set('scene.representations.loading', id);
+        this.observer.set('scene.representations.error', '');
+        const active = entries.find(item => item.id === this.observer.get('scene.representations.selected'));
+        if (active) active.sceneTransform = this.getSceneTransform() as SceneRepresentation['sceneTransform'];
+        this.observer.set('scene.representations.list', JSON.stringify(entries));
+        let manager: TileManager | null = null;
+        let provider: (TileResourceProvider & { tilesetUrl: string }) | undefined;
+        try {
+            let file: File = { url: entry.url, filename: entry.url };
+            if (geoscan) file = await prepareGeoscanFile(file, this.observer.get('ui.language'), request.signal);
+            request.signal.throwIfAborted();
+            provider = await this.openTileResource(file);
+            const loadingOptions = await this.getTileLoadingOptions(file);
+            request.signal.throwIfAborted();
+            const lighting = this.observer.get('camera.tilesetLighting');
+            manager = new TileManager({
+                app: this.app,
+                camera: this.camera,
+                parent: this.sceneContentRoot,
+                onChange: (changed) => {
+                    if (this.tileManager === manager) this.handleTileChange(changed);
+                },
+                resourceProvider: provider,
+                ...loadingOptions,
+                minimumRenderableDepth: entry.minimumRenderableDepth,
+                frameRootContent: geoscan,
+                sourceFrame: geoscan && this.tilesetIsGeoscan ? previous.getSourceFrame() : undefined,
+                forceUnlit: lighting === 'unlit' || lighting === 'auto' && (geoscan || entry.unlit === true),
+                forceLit: lighting === 'lit'
+            });
+            this.representationCandidate = manager;
+            manager.root.enabled = false;
+            await manager.load(provider?.tilesetUrl ?? file.url);
+            request.signal.throwIfAborted();
+            await manager.prepareReplacement(request.signal, file.geoscanType === 'CESIUM_TILES' ? 300000 : 30000);
+            request.signal.throwIfAborted();
+            if (this.tileManager !== previous) throw new DOMException('Scene changed', 'AbortError');
+
+            // Keep navigation and an ongoing POI flight intact, including walking state and roll.
+            this.clearTileLodColors();
+            this.fragmentClipMaterials.clear();
+            // A tile-debug recording/replay belongs to one dataset only.
+            for (const key of ['tileFreeze', 'tilePaused', 'tileLodLock', 'tilePick', 'tileIsolatePick']) {
+                this.observer.set(`debug.${key}`, false);
+            }
+            this.observer.set('debug.tileReplay', -1);
+            this.tileManager = manager;
+            this.representationCandidate = null;
+            this.representationRequest = null;
+            this.tilesetLoadAbortController = request;
+            this.tilesetIsGeoscan = geoscan;
+            if (entry.sceneTransform) this.applySceneTransform(entry.sceneTransform);
+            manager.syncTransform();
+            this.syncFragmentClipping();
+            manager.setClayMode(this.observer.get('debug.renderMode') === 'clay');
+            manager.root.enabled = true;
+            previousAbort?.abort();
+            previous.destroy();
+            this.lastModelFile = file;
+            this.loadTimestamp = Date.now();
+            this.observer.set('scene.urls', [file.url]);
+            this.observer.set('scene.filenames', [entry.label]);
+            this.observer.set('scene.nodes', JSON.stringify([{ name: entry.label, path: '', children: [] }]));
+            this.observer.set('scene.tilesetLit', null);
+            this.observer.set('scene.tilesetMaxDepth', manager.getTreeDepth());
+            this.observer.set('scene.tilesetLoadCount', 0);
+            this.observer.set('scene.tilesetStats', '{"loading":0,"queued":0,"failed":0,"depthCounts":[]}');
+            this.observer.set('scene.representations.selected', id);
+            this.observer.set('scene.representations.loading', '');
+            this.dirtyBounds = true;
+            this.calcSceneBounds(this.sceneBounds);
+            this.calcSceneBounds(this.dynamicSceneBounds);
+            this.fitCameraClipPlanes();
+            this.updateViewCubeVisibility();
+            if (geoscan) this.importGeoscanTour(file.url, manager, request.signal);
+            this.renderNextFrame();
+        } catch (error) {
+            manager?.destroy();
+            if (!manager) await provider?.close?.();
+            if (this.representationRequest !== request) return;
+            this.representationCandidate = null;
+            this.representationRequest = null;
+            this.observer.set('scene.representations.loading', '');
+            if (!request.signal.aborted) this.observer.set('scene.representations.error', t('Could not switch model. The previous model is still open.', this.observer.get('ui.language')));
+            request.abort();
+        }
+    }
+
     /**
      * Загрузить тайлсет 3D Tiles.
      *
@@ -7835,8 +8156,10 @@ class Viewer {
      *
      * @param file - Файл tileset.json.
      * @param resetScene - Очистить сцену перед загрузкой.
+     * @param representation - Authored placement in a project manifest.
+     * @returns True when the requested model became active.
      */
-    private async loadTileset(file: File, resetScene: boolean) {
+    private async loadTileset(file: File, resetScene: boolean, representation?: SceneRepresentation) {
         if (resetScene) {
             this.resetScene();
         }
@@ -7857,7 +8180,7 @@ class Viewer {
         this.observer.set('ui.error', null);
         this.observer.set('ui.warnings', []);
         this.clearCta();
-        if (!geoscan) this.preloadLoadingBackgroundFromSettings(url, [file]).catch(() => {});
+        if (!geoscan && !this.representationSettings) this.preloadLoadingBackgroundFromSettings(url, [file]).catch(() => {});
 
         // Ловитель теней — горизонтальная плоскость по низу габаритов сцены. Под одиночной
         // моделью он на месте, а тайлсет приносит собственный рельеф: плоскость режет его
@@ -7887,19 +8210,30 @@ class Viewer {
         this.observer.set('debug.gsplatPaused', false);
         this.observer.set('scene.tilesetMaxDepth', 0);
         this.observer.set('scene.tilesetLoadCount', 0);
+        this.observer.set('scene.tilesetStats', '{"loading":0,"queued":0,"failed":0,"depthCounts":[]}');
 
-        let archiveProvider: ThreeTzResourceProvider | undefined;
+        let archiveProvider: (TileResourceProvider & { tilesetUrl: string }) | undefined;
+        let loadingOptions = {};
         try {
             if (geoscan) {
-                file = await prepareGeoscanFile(file, this.observer.get('ui.language'), loadAbortController.signal);
+                file = await prepareGeoscanFile(file, this.observer.get('ui.language'), loadAbortController.signal, (datasets, selected, source) => {
+                    if (loadAbortController.signal.aborted) return;
+                    const entries: SceneRepresentation[] = datasets.map((dataset) => {
+                        const model = new URL(source);
+                        model.searchParams.set('dataset', dataset.id);
+                        return { id: dataset.id, label: dataset.name, url: model.href };
+                    });
+                    this.observer.set('scene.representations', {
+                        list: JSON.stringify(entries), selected: selected.id, loading: '', error: '', manifestUrl: '', geoscanSource: source
+                    });
+                });
                 url = file.url;
                 loadAbortController.signal.throwIfAborted();
             }
-            if (this.isThreeTzFilename(file.filename ?? url)) {
-                archiveProvider = await ThreeTzResourceProvider.open(file);
-            }
+            archiveProvider = await this.openTileResource(file);
+            loadingOptions = await this.getTileLoadingOptions(file);
             if (loadGeneration !== this.tilesetLoadGeneration) {
-                await archiveProvider?.close();
+                await archiveProvider?.close?.();
                 return;
             }
         } catch (err) {
@@ -7925,17 +8259,22 @@ class Viewer {
             onChange: transformChanged => this.handleTileChange(transformChanged),
             onWarning: message => warnings.push(message),
             resourceProvider: archiveProvider,
+            ...loadingOptions,
+            minimumRenderableDepth: representation?.minimumRenderableDepth,
             frameRootContent: geoscan,
-            forceUnlit: this.useUnlitTileMaterials(),
+            sourceFrame: geoscan ? this.initialEmbedSceneView?.sourceFrame : undefined,
+            forceUnlit: this.useUnlitTileMaterials() || this.observer.get('camera.tilesetLighting') === 'auto' && representation?.unlit === true,
             forceLit: this.getModelLightingMode() === 'lit'
         });
         this.tileManager = manager;
 
         try {
             await manager.load(archiveProvider?.tilesetUrl ?? url);
+            if (this.isCopcFilename(file.filename ?? file.url)) await manager.prepareReplacement(loadAbortController.signal, 120000);
 
             // Пока грузился тайлсет, сцену могли сменить.
             if (this.tileManager !== manager) {
+                manager.destroy();
                 return;
             }
 
@@ -7967,7 +8306,14 @@ class Viewer {
 
             // 3D Tiles use the same sidecar convention as regular models:
             // `tileset.model-viewer-settings.json` beside `tileset.json`.
-            const settingsApplied = !geoscan && await this.tryFetchAndApplySettings(url, [file]);
+            let settingsApplied = false;
+            if (this.representationSettings) {
+                this.applyViewerSettings(this.representationSettings);
+                settingsApplied = true;
+            } else if (!geoscan) {
+                settingsApplied = await this.tryFetchAndApplySettings(url, [file]);
+            }
+            if (representation?.sceneTransform) this.applySceneTransform(representation.sceneTransform);
             if (this.tileManager !== manager) {
                 return;
             }
@@ -7987,28 +8333,14 @@ class Viewer {
             this.fitCameraClipPlanes();
 
             if (geoscan) {
-                // A tour is optional: it must neither delay the first tiles nor invalidate a model.
-                loadGeoscanTour(url, this.observer.get('ui.language'), loadAbortController.signal)
-                .then((points) => {
-                    if (this.tileManager !== manager || loadAbortController.signal.aborted) return;
-                    const imported = convertGeoscanTour(points, manager.getSourceToWorldTransform());
-                    const existing = JSON.parse(String(this.observer.get('poi.list') ?? '[]'));
-                    const ids = new Set(existing.map((point: { id: string }) => point.id));
-                    const combined = [...existing, ...imported.filter(point => !ids.has(point.id))];
-                    this.observer.set('poi.list', JSON.stringify(combined.map((point, i) => ({ ...point, number: i + 1 }))));
-                    this.renderNextFrame();
-                })
-                .catch((error) => {
-                    if (this.tileManager !== manager || loadAbortController.signal.aborted) return;
-                    console.warn('[Geoscan] Tour could not be loaded:', error);
-                    this.observer.set('ui.warnings', [...this.observer.get('ui.warnings'), t('Could not load the Geoscan tour.', this.observer.get('ui.language'))]);
-                });
+                this.importGeoscanTour(url, manager, loadAbortController.signal);
             }
 
             if (warnings.length > 0) {
                 warnings.forEach(w => console.warn(`3D Tiles: ${w}`));
                 this.observer.set('ui.warnings', warnings);
             }
+            return true;
         } catch (err) {
             console.error(err);
             this.observer.set('ui.error', err?.toString() ?? String(err));
@@ -8374,20 +8706,23 @@ class Viewer {
 
     /**
      * Closest exact triangle hit for walking. The cheap AABB slab test keeps the per-frame ground
-     * ray practical even for a streamed tileset: only visible meshes crossed by the short probe
+     * ray practical even for a streamed tileset: only nearby support meshes crossed by the short probe
      * reach the triangle loop.
      *
      * @param origin - World-space start of the ray.
      * @param direction - Normalized world-space direction.
      * @param maxDistance - Furthest accepted hit in scene units.
-     * @returns Closest visible triangle hit, or null when the ray crosses no geometry.
+     * @returns Closest loaded support hit, or null when the ray crosses no geometry.
      */
     private probeWalkSurface(origin: Vec3, direction: Vec3, maxDistance: number): WalkSurfaceHit | null {
         let bestDistance = maxDistance;
         let bestHit: WalkSurfaceHit | null = null;
 
-        for (const meshInstance of this.getPickableMeshInstances()) {
-            if (!meshInstance.visible || meshInstance.node?.enabled === false) continue;
+        const tileSupport = this.cameraControls.mode === 'walk' && this.tileManager;
+        const meshes = tileSupport ? [...this.renderedMeshInstances(this.meshInstances), ...tileSupport.getWalkMeshInstances()] : this.getPickableMeshInstances();
+        for (const meshInstance of meshes) {
+            // Offscreen support entities are deliberately disabled for rendering.
+            if (!meshInstance.visible || !tileSupport && meshInstance.node?.enabled === false) continue;
             const aabb = meshInstance.aabb;
             if (!aabb) continue;
             const min = aabb.getMin();
@@ -8458,6 +8793,7 @@ class Viewer {
     }
 
     private destroyTileManager() {
+        this.cancelRepresentationSwitch();
         this.tilesetLoadGeneration++;
         this.tilesetLoadAbortController?.abort();
         this.tilesetLoadAbortController = null;
@@ -8473,7 +8809,12 @@ class Viewer {
     private getModelLightingMode(): 'source' | 'lit' | 'unlit' {
         const mode = this.observer.get('camera.tilesetLighting') ?? 'auto';
         if (mode === 'lit' || mode === 'unlit') return mode;
-        return mode === 'auto' && this.tilesetIsGeoscan ? 'unlit' : 'source';
+        if (mode === 'auto') {
+            const entries = JSON.parse(this.observer.get('scene.representations.list') ?? '[]') as SceneRepresentation[];
+            const entry = entries.find(item => item.id === this.observer.get('scene.representations.selected'));
+            if (this.tilesetIsGeoscan || entry?.unlit) return 'unlit';
+        }
+        return 'source';
     }
 
     private useUnlitTileMaterials() {
@@ -9740,7 +10081,14 @@ class Viewer {
         // Обход дерева тайлов идёт каждый кадр, даже когда рендера не будет: он дешёвый, а
         // решение «нужен ли кадр» принимает сам менеджер — по изменению набора видимых
         // тайлов (у приложения `autoRender === false`).
-        this.tileManager?.update();
+        const walking = this.observer.get('camera.tilePriority') === 'walk';
+        this.tileManager?.update(walking ? {
+            metersPerSceneUnit: Number(this.observer.get('measure.unitScale')) || 1,
+            eyeHeight: this.cameraControls.walkEyeHeight,
+            deltaTime
+        } : undefined);
+        this.publishTileUiStats();
+        this.prefetchAlternativeRepresentationRoots();
 
         const maxdiff = (a: Mat4, b: Mat4) => {
             let result = 0;

@@ -25,6 +25,7 @@ import {
 
 import { StreamedClayMaterials } from '../clay-material';
 import type { DebugLines, DebugSolid } from '../debug-lines';
+import type { SourceFrame } from '../embed-scene-view';
 import { lodColorAbgr } from '../lod-palette';
 import { expandSubtree, loadSubtreeAt, readImplicitTiling } from './implicit-tiling';
 import { destroyTileContent, gltfUpAxisTransform, loadTileContent, type TileContentResult } from './tile-content';
@@ -35,9 +36,10 @@ import { TileRequestQueue, compareTilePriority } from './tile-request-queue';
 import { networkTileResourceProvider, type TileResourceProvider } from './tile-resource';
 import {
     TILE_FAILED, TILE_LOADING, TILE_QUEUED, TILE_READY, TILE_UNLOADED,
-    type Tile, type TileStats
+    type Tile, type TileStats, type TileRefinementMode
 } from './tile-types';
 import { buildTileTree, fetchTilesetJson, findTightBoundingBox, forEachTile, recomputeWorldVolumes } from './tileset-loader';
+import { WalkTileStreaming, type WalkTileView } from './walk-tile-streaming';
 
 /** Режим раскраски отладочных OBB тайлов. */
 // Режима «по состоянию» здесь нет намеренно: рисуются только выбранные тайлы, и красить их
@@ -186,6 +188,31 @@ function withAlpha(clr: number, alpha: number): number {
     return (((alpha & 0xff) << 24) | (clr & 0x00ffffff)) >>> 0;
 }
 
+/**
+ * Временный регулятор нагрузки: пока камера движется, детализация не наращивается, а после
+ * остановки уточнение идёт малыми порциями. Качество не ограничивается — обход по-прежнему
+ * стремится к тому же порогу экранной ошибки, меняется только темп.
+ *
+ * Обход дерева бюджетом не обрывается: он за один проход строит набор показанных тайлов, и
+ * оборванный обход дал бы мигание. Ограничиваются только раскрытие иерархии и заявки.
+ */
+export type InteractiveLoadingOptions = {
+    /** Сколько камера должна простоять, прежде чем уточнение возобновится, мс. */
+    settleMs?: number;
+    /** Сдвиг картинки за кадр, с которого камера считается движущейся, пиксели. */
+    motionThresholdPx?: number;
+    /** Верхняя отметка очереди контента: дойдя до неё, новые заявки не ставятся. */
+    queueHighWater?: number;
+    /** Нижняя отметка: постановка возобновляется, когда в очереди осталось столько. */
+    queueLowWater?: number;
+    /** Бюджет раскрытия иерархии на кадр, мс. Перерасход вычитается из следующих кадров. */
+    hierarchyBudgetMs?: number;
+    /** Через сколько непрерывного движения пропустить малую порцию, мс. */
+    starvationMs?: number;
+    /** Размер этой порции: заявок на контент и раскрытий иерархии. */
+    starvationRequests?: number;
+};
+
 export type TileManagerOptions = {
     app: AppBase;
     /** Камера, по которой считаются расстояния и фрустум. */
@@ -198,6 +225,10 @@ export type TileManagerOptions = {
     errorTarget?: number;
     /** Одновременных загрузок. */
     maxConcurrent?: number;
+    /** Optional bound for slower point-cloud decoding; other sources retain their existing queue. */
+    maxPendingRequests?: number;
+    interactiveLoading?: InteractiveLoadingOptions;
+    minimumRenderableDepth?: number;
     /** Сколько готовых, но невидимых тайлов держать в памяти. */
     maxCachedTiles?: number;
     /**
@@ -214,6 +245,7 @@ export type TileManagerOptions = {
     /** Display baked photogrammetry colours even when the source GLB omits KHR_materials_unlit. */
     forceUnlit?: boolean;
     forceLit?: boolean;
+    sourceFrame?: SourceFrame;
 };
 
 const UP_AXIS_ROTATION = -90;
@@ -411,6 +443,60 @@ export class TileManager {
     /** Во сколько раз порог экранной ошибки сейчас загрублен под нехватку памяти. */
     private errorTargetScale = 1;
 
+    private readonly interactive: Required<InteractiveLoadingOptions> | null;
+
+    /** Режим уточнения текущего кадра, см. `TileStats.refinement`. */
+    private refinement: TileRefinementMode = 'full';
+
+    /** Положение и направление камеры прошлого кадра — для оценки движения. */
+    private readonly lastCameraPos = new Vec3();
+
+    private readonly lastCameraForward = new Vec3();
+
+    private hasLastCamera = false;
+
+    /** Когда камера двигалась в последний раз и когда уточнение в последний раз шло. */
+    private lastMotionMs = Number.NEGATIVE_INFINITY;
+
+    private lastRefineMs = Number.NEGATIVE_INFINITY;
+
+    /** Гистерезис очереди контента: ставим ли заявки сейчас. */
+    private admitting = true;
+
+    /** Сколько заявок можно поставить в этом кадре и лучшие кандидаты на эти места. */
+    private admitRoom = 0;
+
+    private readonly admitCandidates: Tile[] = [];
+
+    /** Bounded visible metadata candidates, selected after the complete traversal. */
+    private readonly hierarchyCandidates: Tile[] = [];
+
+    /** Остаток бюджета раскрытия иерархии, мс; уходит в минус при перерасходе. */
+    private hierarchyCreditMs = 0;
+
+    /** Сколько раскрытий ещё можно начать в этом кадре (ограничено только в `trickle`). */
+    private hierarchyStartsLeft = Number.POSITIVE_INFINITY;
+
+    private hierarchyRunning = 0;
+
+    /** Счётчики кадра для статистики. */
+    private frameHierarchyDeferred = 0;
+
+    private frameContentDeferred = 0;
+
+    private frameNodesVisited = 0;
+
+    private frameTraversalMs = 0;
+
+    /** Накопленное с прошлого кадра время: привязка контента и раскрытие иерархии. */
+    private attachMsAccum = 0;
+
+    private hierarchyMsAccum = 0;
+
+    private readonly minimumRenderableDepth: number;
+
+    private nearClipHint = Infinity;
+
     private onChange: (transformChanged?: boolean) => void;
 
     private onWarning: (message: string) => void;
@@ -418,6 +504,8 @@ export class TileManager {
     private readonly resourceProvider: TileResourceProvider;
 
     private readonly frameRootContent: boolean;
+
+    private readonly sourceFrame?: SourceFrame;
 
     private readonly materialLighting: TileMaterialLighting;
 
@@ -435,6 +523,17 @@ export class TileManager {
     private baseUrl = '';
 
     private queue: TileRequestQueue;
+
+    private readonly maxPendingRequests: number;
+
+    private readonly walking = new WalkTileStreaming();
+
+    private walkingActive = false;
+
+    private walkingLoadSeconds = 1.5;
+
+    private readonly walkingImplicitQueued = new Set<Tile>();
+
 
     private frustum = new Frustum();
 
@@ -686,7 +785,17 @@ export class TileManager {
         errorTarget: 0,
         errorTargetScale: 1,
         maxSelectedDepth: 0,
-        depthCounts: []
+        depthCounts: [],
+        hierarchyPending: 0,
+        hierarchyRunning: 0,
+        contentPending: 0,
+        contentRunning: 0,
+        contentDeferred: 0,
+        traversalMs: 0,
+        nodesVisited: 0,
+        hierarchyMs: 0,
+        attachMs: 0,
+        refinement: 'full'
     };
 
     /** Габариты всего тайлсета в мировых координатах — стабильные, не зависят от LOD. */
@@ -708,6 +817,7 @@ export class TileManager {
         this.onWarning = options.onWarning ?? (() => {});
         this.resourceProvider = options.resourceProvider ?? networkTileResourceProvider;
         this.frameRootContent = options.frameRootContent ?? false;
+        this.sourceFrame = options.sourceFrame;
         this.materialLighting = new TileMaterialLighting(options.forceUnlit ?? false, options.forceLit ?? false);
         this.options = {
             errorTarget: options.errorTarget ?? 16,
@@ -720,6 +830,20 @@ export class TileManager {
         options.parent.addChild(this.root);
 
         this.queue = new TileRequestQueue(this.options.maxConcurrent);
+        this.maxPendingRequests = options.maxPendingRequests ?? Infinity;
+        this.minimumRenderableDepth = Math.max(0, Math.floor(options.minimumRenderableDepth ?? 0));
+        const interactive = options.interactiveLoading;
+        this.interactive = interactive ? {
+            settleMs: interactive.settleMs ?? 220,
+            motionThresholdPx: interactive.motionThresholdPx ?? 1,
+            queueHighWater: Math.max(1, interactive.queueHighWater ?? 12),
+            queueLowWater: Math.max(0, Math.min(interactive.queueLowWater ?? 4,
+                (interactive.queueHighWater ?? 12) - 1)),
+            hierarchyBudgetMs: interactive.hierarchyBudgetMs ?? 3,
+            starvationMs: interactive.starvationMs ?? 1500,
+            starvationRequests: interactive.starvationRequests ?? 2
+        } : null;
+
     }
 
     /**
@@ -761,7 +885,7 @@ export class TileManager {
             // Шаблон контента корня — это шаблон, а не готовый URI: до масок неизвестно,
             // есть ли у корневого тайла контент вообще.
             this.rootTile.contentUris = [];
-            await this.expandImplicit(this.rootTile);
+            await this.expandImplicit(this.rootTile, true);
         }
 
         this.tightRootBox = findTightBoundingBox(json, json.root);
@@ -799,6 +923,12 @@ export class TileManager {
      * @param sphere - `boundingVolume.sphere` корневого тайла.
      */
     private setupRootTransform(rootTransform: number[] | undefined, box?: number[], sphere?: number[]) {
+        if (this.sourceFrame) {
+            this.root.setLocalPosition(...this.sourceFrame.position);
+            this.root.setLocalRotation(...this.sourceFrame.rotation);
+            this.root.setLocalScale(...this.sourceFrame.scale);
+            return;
+        }
         const transform = new Mat4();
         if (rootTransform?.length === 16) {
             transform.set(rootTransform);
@@ -829,6 +959,73 @@ export class TileManager {
         return this.root.getWorldTransform().clone();
     }
 
+    /**
+     * Snapshot the local frame without decomposing a float32 ECEF matrix again.
+     * @returns Stable source-to-local transform.
+     */
+    getSourceFrame(): SourceFrame {
+        return {
+            position: this.root.getLocalPosition().toArray() as SourceFrame['position'],
+            rotation: this.root.getLocalRotation().toArray() as SourceFrame['rotation'],
+            scale: this.root.getLocalScale().toArray() as SourceFrame['scale']
+        };
+    }
+
+    /**
+     * Warm a replacement while its predecessor remains visible. Require coverage from
+     * every first content branch, rather than replacing a complete model with one tile.
+     * @param signal - Cancels an obsolete project selection.
+     * @param timeout - Maximum wait for the overview, in milliseconds.
+     */
+    async prepareReplacement(signal: AbortSignal, timeout = 30000): Promise<void> {
+        const started = Date.now();
+        await new Promise<void>((resolve, reject) => {
+            let timer: ReturnType<typeof setTimeout>;
+            const finish = (error?: Error) => {
+                clearTimeout(timer);
+                signal.removeEventListener('abort', aborted);
+                if (error) reject(error); else resolve();
+            };
+            function aborted() {
+                finish(new DOMException('Selection cancelled', 'AbortError'));
+            }
+            const check = () => {
+                if (signal.aborted || this.disposed) return aborted();
+                const cover: Tile[] = [];
+                let pending = false;
+                let failed = false;
+                let visited = 0;
+                const visit = (tile: Tile) => {
+                    if (++visited > 4096 || cover.length > 256) {
+                        failed = true; return;
+                    }
+                    if (tile.externalTilesetUri) {
+                        if (tile.state === TILE_UNLOADED) this.requestExternalTileset(tile);
+                        if (tile.state === TILE_FAILED) failed = true;
+                        else if (tile.externalRoot) visit(tile.externalRoot);
+                        else pending = true;
+                    } else if (tile.contentUris.length && tile.depth >= this.minimumRenderableDepth) {
+                        cover.push(tile);
+                        this.requestContent(tile, true);
+                    } else if (tile.implicit && !tile.implicit.expanded) {
+                        this.expandImplicit(tile, true);
+                        pending = true;
+                    } else {
+                        tile.children.forEach(visit);
+                    }
+                };
+                if (this.rootTile) visit(this.rootTile);
+                if (failed || cover.some(tile => tile.state === TILE_FAILED)) return finish(new Error('Could not load the model overview.'));
+                if (!pending && !cover.length) return finish(new Error('No supported overview tiles for this model.'));
+                if (!pending && cover.every(tile => tile.state === TILE_READY)) return finish();
+                if (Date.now() - started > timeout) return finish(new Error('The model did not load in time.'));
+                timer = setTimeout(check, 50);
+            };
+            signal.addEventListener('abort', aborted, { once: true });
+            check();
+        });
+    }
+
     /** Пересчитать матрицу «тайлсет → мир» из текущих трансформаций сцены. */
     private updateTilesetToWorld() {
         this.tilesetToWorld.copy(this.root.getWorldTransform());
@@ -849,6 +1046,7 @@ export class TileManager {
         }
         this.parentWorld.copy(rootWorld);
         this.updateTilesetToWorld();
+        this.walking.invalidate();
         recomputeWorldVolumes(this.rootTile, this.tilesetToWorld);
         this.computeBounds();
         this.onChange(true);
@@ -884,9 +1082,10 @@ export class TileManager {
      *
      * Вызывается вьюером каждый кадр (в том числе когда рендера не будет — обход дешёвый,
      * а решение «нужен ли кадр» принимается по изменению набора видимых тайлов).
+     * @param walkView - Enables regional loading only for the live walking camera.
      */
-    update() {
-        if (!this.rootTile || this.disposed) {
+    update(walkView?: WalkTileView) {
+        if (!this.rootTile || this.disposed || !this.root.enabled) {
             return;
         }
 
@@ -919,6 +1118,24 @@ export class TileManager {
         const byteBudget = this.cacheByteBudget();
         this.updateErrorTargetScale(cachedBytes, byteBudget);
 
+        this.walkingActive = !!walkView && !this.frozen && !this.queue.isPaused;
+        this.queue.setWalking(this.walkingActive);
+        if (!this.walkingActive) {
+            this.walking.clear();
+            this.queue.remove((tile, entry) => {
+                if (entry.walkMetadata) {
+                    this.walkingImplicitQueued.delete(tile);
+                    return true;
+                }
+                if (!tile.loadToken?.walkOnly) return false;
+                tile.loadToken.cancelled = true;
+                tile.loadToken.controller?.abort();
+                tile.loadToken = null;
+                tile.state = TILE_UNLOADED;
+                return true;
+            });
+        }
+
         // Replay the exact set that was rendered at this instant. Re-running traversal from
         // camera/load timestamps is only an approximation and loses cached selection changes.
         if (this.frozen && this.replayLimit >= 0) {
@@ -931,8 +1148,65 @@ export class TileManager {
             }
         }
 
+        this.beginRefinementFrame();
+        this.queue.setCollecting(this.walkingActive || !!this.interactive);
         const selection: Tile[] = [];
+        const traversalStart = performance.now();
         this.visit(this.rootTile, selection);
+        this.frameTraversalMs = performance.now() - traversalStart;
+        if (this.walkingActive) {
+            const scale = this.root.getWorldTransform().getScale();
+            this.walking.update(this.rootTile, this.view.cameraPos, { ...walkView, loadSeconds: this.walkingLoadSeconds, memoryScale: this.errorTargetScale }, this.frame, byteBudget, cachedBytes,
+                Math.max(Math.abs(scale.x), Math.abs(scale.y), Math.abs(scale.z)), {
+                    content: tile => this.requestContent(tile),
+                    metadata: (tile) => {
+                        if (tile.externalTilesetUri && !tile.externalRoot && tile.state === TILE_UNLOADED) this.requestExternalTileset(tile);
+                        if (tile.implicit && !tile.implicit.expanded && !tile.implicit.pending && !this.walkingImplicitQueued.has(tile)) {
+                            this.walkingImplicitQueued.add(tile);
+                            this.queue.push({ tile,
+                                walkMetadata: true,
+                                run: async () => {
+                                    this.walkingImplicitQueued.delete(tile);
+                                    if (this.disposed || !this.walkingActive || !this.walking.hasTarget(tile)) return;
+                                    await this.expandImplicit(tile, tile.walkPriority === 'support');
+                                } });
+                        }
+                    },
+                    intersectsClip: tile => this.intersectsClipBox(tile)
+                });
+        } else {
+            this.walking.clear();
+        }
+        // Drop only obsolete walking requests. Ordinary visible traversal remains unchanged.
+        this.queue.remove((tile, entry) => {
+            if (entry.walkMetadata && (tile.implicit?.expanded || !this.walking.hasTarget(tile) && tile.lastUsedFrame !== this.frame)) {
+                this.walkingImplicitQueued.delete(tile);
+                return true;
+            }
+            if (tile.loadToken?.walkOnly && tile.lastUsedFrame !== this.frame && !this.walking.hasTarget(tile)) {
+                tile.loadToken?.controller?.abort();
+                if (tile.loadToken) tile.loadToken.cancelled = true;
+                tile.loadToken = null;
+                tile.state = TILE_UNLOADED;
+                return true;
+            }
+            return false;
+        });
+        this.admitHierarchyOfFrame();
+        this.admitCandidatesOfFrame();
+        if (Number.isFinite(this.maxPendingRequests)) {
+            this.queue.remove((tile, entry) => {
+                if (tile.lastUsedFrame === this.frame || this.walking.hasTarget(tile)) return false;
+                if (entry.walkMetadata) this.walkingImplicitQueued.delete(tile);
+                else this.resetQueuedTile(tile);
+                return true;
+            });
+            this.queue.trim(this.maxPendingRequests).forEach((entry) => {
+                if (entry.walkMetadata) this.walkingImplicitQueued.delete(entry.tile);
+                else this.resetQueuedTile(entry.tile);
+            });
+        }
+        this.queue.setCollecting(false);
 
         this.applySelection(selection);
         this.evictStale(cachedBytes, byteBudget);
@@ -948,6 +1222,7 @@ export class TileManager {
      * @returns `true`, если поддерево закрывает свою область (нечего показывать поверх).
      */
     private visit(tile: Tile, selection: Tile[]): boolean {
+        this.frameNodesVisited++;
         // Exact pixels are clipped in the material shader. This conservative tree test
         // only avoids requesting branches that are definitely outside the kept volume.
         if (!this.intersectsClipBox(tile)) {
@@ -968,11 +1243,9 @@ export class TileManager {
         // его экранной ошибке. До масок про узел не известно вообще ничего: ни есть ли у
         // него контент, ни есть ли дети. При этом лишнего не качается: сюда попадают
         // только узлы, в которые родитель решил углубиться.
-        if (tile.implicit && !tile.implicit.expanded) {
+        if (!this.interactive && tile.implicit && !tile.implicit.expanded) {
             this.expandImplicit(tile);
         }
-
-        this.requestContent(tile);
 
         const children = tile.externalRoot ? [tile.externalRoot] : tile.children;
         // A JSON leaf with renderable content is the final available LOD even when the exporter
@@ -987,6 +1260,12 @@ export class TileManager {
         tile.error = terminal ? 0 : (tile.obb ?
             screenSpaceError(tile.geometricError, tile.distance, this.view.sseDenominator, this.view.viewportHeight) :
             Infinity);
+
+        if (this.interactive && tile.implicit && !tile.implicit.expanded && !tile.implicit.pending) {
+            this.offerHierarchyCandidate(tile);
+        }
+
+        this.requestContent(tile);
 
         if (terminal) {
             tile.wasRefined = false;
@@ -1004,7 +1283,7 @@ export class TileManager {
         // выбранного уровня. Так на больших сценах далёкие/мелкие фрагменты не грузятся
         // (SSE их не требует), а показываются только те тайлы уровня D, до которых обход
         // реально дошёл — то есть видимые вблизи фрагменты, а не весь уровень целиком.
-        const refine = children.length > 0 && needsDetail &&
+        const refine = children.length > 0 && (tile.depth < this.minimumRenderableDepth || needsDetail) &&
             (this.lodIsolate === null || tile.depth < this.lodIsolate);
         tile.wasRefined = refine;
 
@@ -1099,6 +1378,7 @@ export class TileManager {
      * @returns `true`, если область покрыта готовым контентом либо заведомо пуста.
      */
     private selectSelf(tile: Tile, selection: Tile[]): boolean {
+        if (tile.depth < this.minimumRenderableDepth) return false;
         // Изоляция уровня: тайлы не своей глубины не выбираем и не считаем «закрывающими»
         // (false), чтобы уже готовые тайлы целевого уровня из `sub` не отбрасывались.
         if (this.lodIsolate !== null && tile.depth !== this.lodIsolate) {
@@ -1134,14 +1414,25 @@ export class TileManager {
      * Поставить контент тайла в очередь загрузки.
      *
      * @param tile - Тайл.
+     * @param force - Bypass the motion regulator for mandatory overview content.
      */
-    private requestContent(tile: Tile) {
-        if (tile.contentUris.length === 0 || tile.state !== TILE_UNLOADED) {
+    private requestContent(tile: Tile, force = false) {
+        if (tile.contentUris.length === 0 || tile.state !== TILE_UNLOADED) return;
+        // Walking support is mandatory even while visual refinement is held.
+        if (this.interactive && !force && tile.walkPriority !== 'support') {
+            this.offerCandidate(tile);
             return;
         }
+        if (force && this.queue.pending >= this.maxPendingRequests) return;
+        if (!this.queue.accepts(tile, this.maxPendingRequests)) return;
+        this.enqueueContent(tile);
+    }
 
+    private enqueueContent(tile: Tile) {
         tile.state = TILE_QUEUED;
-        const token = { cancelled: false, controller: new AbortController() };
+        const token = { cancelled: false,
+            controller: new AbortController(),
+            walkOnly: !!tile.walkPriority && tile.lastUsedFrame !== this.frame };
         tile.loadToken = token;
 
         this.queue.push({
@@ -1153,7 +1444,9 @@ export class TileManager {
                 }
                 tile.state = TILE_LOADING;
                 try {
+                    const started = performance.now();
                     const content = await loadTileContent(this.app, tile.contentUris, token, this.resourceProvider);
+                    if (content) this.walkingLoadSeconds += (Math.min(8, (performance.now() - started) / 1000) - this.walkingLoadSeconds) * 0.2;
                     this.attachContent(tile, content);
                 } catch (err) {
                     // Отменённая загрузка — не ошибка: тайл просто снова «не загружен» и
@@ -1167,6 +1460,16 @@ export class TileManager {
         });
     }
 
+    private resetQueuedTile(tile: Tile) {
+        if (tile.state !== TILE_QUEUED) return;
+        if (tile.loadToken) {
+            tile.loadToken.cancelled = true;
+            tile.loadToken.controller?.abort();
+        }
+        tile.loadToken = null;
+        tile.state = TILE_UNLOADED;
+    }
+
     /**
      * Привязать загруженный контент к сцене.
      *
@@ -1178,6 +1481,7 @@ export class TileManager {
      * @param content - Результат загрузки или `null`, если её отменили.
      */
     private attachContent(tile: Tile, content: TileContentResult | null) {
+        const attachStart = performance.now();
         if (!content || this.disposed) {
             tile.state = TILE_UNLOADED;
             return;
@@ -1203,6 +1507,8 @@ export class TileManager {
         tile.state = TILE_READY;
         this.markLoadOrder(tile);
         this.loaded.add(tile);
+        this.attachMsAccum += performance.now() - attachStart;
+        this.walking.invalidate();
         this.onChange();
     }
 
@@ -1213,20 +1519,35 @@ export class TileManager {
      * тайла, и грузить их разом значило бы 185 запросов до первой картинки.
      *
      * @param tile - Тайл, за которым стоит неявное поддерево.
+     * @param force - Bypass the motion regulator for mandatory overview content.
      */
-    private async expandImplicit(tile: Tile) {
+    private async expandImplicit(tile: Tile, force = false) {
         const implicit = tile.implicit;
         if (!implicit || implicit.expanded || implicit.pending) {
             return;
         }
+        // Раскрытие иерархии — тоже работа главного потока: у COPC маски собираются из уже
+        // разобранной иерархии без сети, поэтому ограничивать число одновременных загрузок
+        // бессмысленно, ограничивается время.
+        if (!force && !this.admitHierarchy()) {
+            this.frameHierarchyDeferred++;
+            return;
+        }
         implicit.pending = true;
+        this.hierarchyRunning++;
 
         try {
-            const subtree = await loadSubtreeAt(implicit.info, implicit.coord, undefined, this.resourceProvider);
+            // Синхронная часть запроса (до первого `await` внутри) идёт прямо здесь, в обходе.
+            const requestStart = performance.now();
+            const request = loadSubtreeAt(implicit.info, implicit.coord, undefined, this.resourceProvider);
+            this.chargeHierarchy(performance.now() - requestStart);
+            const subtree = await request;
             if (this.disposed || this.rootTile === null) {
+                this.hierarchyRunning--;
                 return;
             }
 
+            const expandStart = performance.now();
             const warnings: string[] = [];
             const deferred = expandSubtree(tile, implicit.coord, subtree, implicit.info, {
                 tilesetToWorld: this.tilesetToWorld,
@@ -1244,13 +1565,214 @@ export class TileManager {
             implicit.expanded = true;
             [...new Set(warnings)].forEach(w => this.onWarning(w));
             this.onChange();
+            this.chargeHierarchy(performance.now() - expandStart);
         } catch (err) {
             console.warn('Не удалось развернуть неявное поддерево', implicit.coord, err);
             // Больше не пробуем: иначе обход будет долбить один и тот же битый файл.
+            this.hierarchyRunning--;
             this.finishImplicit(implicit, true);
             return;
         }
+        this.hierarchyRunning--;
         this.finishImplicit(implicit, false);
+    }
+
+    /**
+     * Можно ли начать ещё одно раскрытие иерархии в этом кадре.
+     *
+     * @returns `false`, если регулятор держит уточнение или бюджет кадра исчерпан.
+     */
+    private admitHierarchy(): boolean {
+        if (!this.interactive) {
+            return this.queue.pending < this.maxPendingRequests;
+        }
+        // Очередь контента не принимает заявки — значит, новые узлы всё равно некому
+        // грузить, а дерево и обход от них только растут.
+        if (this.refinement === 'hold' || !this.admitting ||
+            this.hierarchyCreditMs <= 0 || this.hierarchyStartsLeft <= 0 || this.hierarchyRunning >= this.options.maxConcurrent) {
+            return false;
+        }
+        this.hierarchyStartsLeft--;
+        return true;
+    }
+
+    /**
+     * Списать время раскрытия иерархии с бюджета. Продолжение после `await` выполняется уже
+     * вне обхода, поэтому перерасход уходит в долг следующим кадрам.
+     *
+     * @param ms - Затраченное время, мс.
+     */
+    private chargeHierarchy(ms: number) {
+        this.hierarchyMsAccum += ms;
+        this.hierarchyCreditMs -= ms;
+    }
+
+    /** Определить режим уточнения кадра и выставить его бюджеты. */
+    private beginRefinementFrame() {
+        this.frameHierarchyDeferred = 0;
+        this.frameContentDeferred = 0;
+        this.frameNodesVisited = 0;
+        this.admitCandidates.length = 0;
+        this.hierarchyCandidates.length = 0;
+
+        const interactive = this.interactive;
+        if (!interactive) {
+            this.refinement = 'full';
+            return;
+        }
+
+        const now = performance.now();
+        if (this.cameraMovedPx() >= interactive.motionThresholdPx) {
+            this.lastMotionMs = now;
+        }
+
+        if (this.loaded.size === 0 || now - this.lastMotionMs >= interactive.settleMs) {
+            // Пока на экране пусто, держать нечего: грубый уровень важнее плавности.
+            this.refinement = 'full';
+        } else if (now - this.lastRefineMs >= interactive.starvationMs) {
+            // Камера движется давно (ходьба, медленный зум): без малой порции облако не
+            // уточнилось бы никогда.
+            this.refinement = 'trickle';
+        } else {
+            this.refinement = 'hold';
+        }
+        if (this.refinement !== 'hold') {
+            this.lastRefineMs = now;
+        }
+
+        // Гистерезис: дойдя до верхней отметки, ждём нижней. Иначе очередь каждый кадр
+        // доливается по одной заявке и постоянно стоит на границе лимита.
+        const pending = this.queue.pending;
+        if (pending >= interactive.queueHighWater) {
+            this.admitting = false;
+        } else if (pending <= interactive.queueLowWater) {
+            this.admitting = true;
+        }
+
+        const trickle = this.refinement === 'trickle';
+        this.admitRoom = this.refinement === 'hold' || !this.admitting ? 0 :
+            Math.min(interactive.queueHighWater - pending,
+                trickle ? interactive.starvationRequests : Number.POSITIVE_INFINITY);
+        this.hierarchyStartsLeft = trickle ? interactive.starvationRequests : Number.POSITIVE_INFINITY;
+        if (this.refinement !== 'hold') {
+            this.hierarchyCreditMs = Math.min(interactive.hierarchyBudgetMs,
+                this.hierarchyCreditMs + interactive.hierarchyBudgetMs);
+        }
+    }
+
+    /**
+     * На сколько пикселей сдвинулась картинка с прошлого кадра — грубая оценка по повороту
+     * и смещению камеры. Изменение поля зрения и размера окна движением не считается.
+     *
+     * @returns Оценка сдвига в пикселях; 0 на заморозке и в первом кадре.
+     */
+    private cameraMovedPx(): number {
+        const position = this.camera.getPosition();
+        const forward = this.camera.forward;
+        let moved = 0;
+        if (this.hasLastCamera && !this.frozen) {
+            // Пикселей на радиан в центре кадра.
+            const pixelsPerRadian = this.view.viewportHeight / Math.max(this.view.sseDenominator, 1e-6);
+            const cos = Math.min(1, Math.max(-1, forward.dot(this.lastCameraForward)));
+            const turn = Math.acos(cos);
+
+            // Смещение переводится в угол через расстояние до ближайшего показанного.
+            const obb = this.rootTile?.obb;
+            const radius = obb ? obb.sphere.radius : 1;
+            const toRoot = obb ? distanceToObb(obb, position) : 0;
+            const reference = Math.max(toRoot, Number.isFinite(this.nearClipHint) ? 2 * this.nearClipHint : 0, radius * 0.005, 1e-4);
+            const shift = position.distance(this.lastCameraPos) / reference;
+
+            moved = (turn + shift) * pixelsPerRadian;
+        }
+        this.lastCameraPos.copy(position);
+        this.lastCameraForward.copy(forward);
+        this.hasLastCamera = true;
+        return moved;
+    }
+
+    /**
+     * Предложить тайл в заявки этого кадра. Держатся только лучшие по приоритету — столько,
+     * сколько очередь готова принять.
+     *
+     * @param tile - Тайл в состоянии «не загружен»; метрики кадра уже посчитаны.
+     */
+    private offerCandidate(tile: Tile) {
+        const candidates = this.admitCandidates;
+        if (candidates.includes(tile)) return;
+        if (this.admitRoom <= 0) {
+            this.frameContentDeferred++;
+            return;
+        }
+        if (candidates.length < this.admitRoom) {
+            candidates.push(tile);
+            return;
+        }
+        // Мест нет: кандидат вытесняет худшего, если сам лучше него.
+        this.frameContentDeferred++;
+        let worst = 0;
+        for (let i = 1; i < candidates.length; i++) {
+            if (compareTilePriority(candidates[i], candidates[worst], this.frame) > 0) worst = i;
+        }
+        if (compareTilePriority(tile, candidates[worst], this.frame) < 0) {
+            candidates[worst] = tile;
+        }
+    }
+
+    private compareHierarchyPriority(a: Tile, b: Tile): number {
+        const supportA = a.walkPriority === 'support', supportB = b.walkPriority === 'support';
+        if (supportA !== supportB) return supportA ? -1 : 1;
+        // Establish the coarse footprint before spending the hierarchy budget in one deep
+        // octant. Within that footprint, use the same camera/focus priority as content.
+        if (a.depth !== b.depth) return a.depth - b.depth;
+        return compareTilePriority(a, b, this.frame);
+    }
+
+    private offerHierarchyCandidate(tile: Tile) {
+        if (this.refinement === 'hold' || !this.admitting || this.hierarchyCreditMs <= 0 ||
+            this.hierarchyRunning >= this.options.maxConcurrent) {
+            this.frameHierarchyDeferred++;
+            return;
+        }
+        const candidates = this.hierarchyCandidates;
+        if (candidates.length < this.options.maxConcurrent) {
+            candidates.push(tile);
+            return;
+        }
+        this.frameHierarchyDeferred++;
+        let worst = 0;
+        for (let i = 1; i < candidates.length; i++) {
+            if (this.compareHierarchyPriority(candidates[i], candidates[worst]) > 0) worst = i;
+        }
+        if (this.compareHierarchyPriority(tile, candidates[worst]) < 0) candidates[worst] = tile;
+    }
+
+    private admitHierarchyOfFrame() {
+        const candidates = this.hierarchyCandidates;
+        if (candidates.length === 0) return;
+        candidates.sort((a, b) => this.compareHierarchyPriority(a, b));
+        candidates.forEach(tile => this.expandImplicit(tile));
+        candidates.length = 0;
+    }
+
+    /**
+     * Поставить в очередь кандидатов, отобранных обходом. Порядок обхода — в глубину, и без
+     * отбора по приоритету детализация шла бы одним октантом, а не от центра кадра.
+     */
+    private admitCandidatesOfFrame() {
+        const interactive = this.interactive;
+        const candidates = this.admitCandidates;
+        if (!interactive || candidates.length === 0) {
+            return;
+        }
+        candidates.sort((a, b) => compareTilePriority(a, b, this.frame));
+        candidates.forEach((tile) => {
+            if (tile.state === TILE_UNLOADED) this.enqueueContent(tile);
+        });
+        candidates.length = 0;
+        if (this.queue.pending >= interactive.queueHighWater) {
+            this.admitting = false;
+        }
     }
 
     /**
@@ -1264,6 +1786,7 @@ export class TileManager {
      */
     private finishImplicit(implicit: NonNullable<Tile['implicit']>, failed: boolean) {
         implicit.pending = false;
+        this.walking.invalidate();
         if (failed) {
             implicit.expanded = true;
         }
@@ -1277,7 +1800,9 @@ export class TileManager {
     private requestExternalTileset(tile: Tile) {
         const uri = tile.externalTilesetUri;
         tile.state = TILE_QUEUED;
-        const token = { cancelled: false, controller: new AbortController() };
+        const token = { cancelled: false,
+            controller: new AbortController(),
+            walkOnly: !!tile.walkPriority && tile.lastUsedFrame !== this.frame };
         tile.loadToken = token;
         // External JSON can fan out into hundreds of archive reads. Share the geometry
         // queue so metadata cannot flood the connection and delay the visible model.
@@ -1299,6 +1824,7 @@ export class TileManager {
                         provider: this.resourceProvider
                     });
                     tile.state = TILE_READY;
+                    this.walking.invalidate();
                     this.markLoadOrder(tile);
                     [...new Set(warnings)].forEach(w => this.onWarning(w));
                     this.onChange();
@@ -1513,7 +2039,7 @@ export class TileManager {
         }
 
         const candidates = [...this.loaded].filter(tile => tile !== this.debugPickedTile &&
-            !this.recordedTiles.has(tile) && !tile.selected && tile.lastUsedFrame !== this.frame);
+            !this.recordedTiles.has(tile) && !this.walking.protectedTiles.has(tile) && !tile.selected && tile.lastUsedFrame !== this.frame);
         candidates.sort((a, b) => compareTilePriority(b, a, this.frame));
 
         for (const tile of candidates) {
@@ -1564,8 +2090,20 @@ export class TileManager {
             errorTarget: this.errorTarget(),
             errorTargetScale: this.errorTargetScale,
             maxSelectedDepth: 0,
-            depthCounts: []
+            depthCounts: [],
+            hierarchyPending: this.frameHierarchyDeferred,
+            hierarchyRunning: this.hierarchyRunning,
+            contentPending: this.queue.pending,
+            contentRunning: this.queue.running,
+            contentDeferred: this.frameContentDeferred,
+            traversalMs: this.frameTraversalMs,
+            nodesVisited: this.frameNodesVisited,
+            hierarchyMs: this.hierarchyMsAccum,
+            attachMs: this.attachMsAccum,
+            refinement: this.refinement
         };
+        this.hierarchyMsAccum = 0;
+        this.attachMsAccum = 0;
 
         if (this.rootTile) {
             forEachTile(this.rootTile, (tile) => {
@@ -1582,6 +2120,7 @@ export class TileManager {
             stats.depthCounts[tile.depth] = (stats.depthCounts[tile.depth] ?? 0) + 1;
         });
 
+        if (this.walkingActive) stats.walk = this.walking.getStats();
         this.stats = stats;
     }
 
@@ -1605,6 +2144,23 @@ export class TileManager {
             result.push(...this.getTileMeshInstances(tile));
         });
         return result;
+    }
+
+    /**
+     * Offscreen support is available to walking collision probes without drawing it.
+     * @returns One covered support LOD, or visible meshes while regional support is unavailable.
+     */
+    getWalkMeshInstances(): MeshInstance[] {
+        if (!this.walkingActive || !this.root.enabled || this.walking.support.size === 0) return this.getVisibleMeshInstances();
+        // Use one regional coverage LOD, avoiding overlapping cached/visual ancestors.
+        const meshes = new Set<MeshInstance>();
+        this.walking.support.forEach(tile => this.getTileMeshInstances(tile).forEach(mesh => meshes.add(mesh)));
+        return [...meshes];
+    }
+
+    /** @returns Walking-region diagnostics, or null outside walking mode. */
+    getWalkStreamingStats() {
+        return this.walkingActive ? this.walking.getStats() : null;
     }
 
     /**
@@ -1799,7 +2355,7 @@ export class TileManager {
      * @returns Копия статистики; счётчик очереди дополняется ещё не выданными заявками.
      */
     getStats(): TileStats {
-        return { ...this.stats, queued: this.stats.queued + this.queue.pending };
+        return { ...this.stats, queued: this.stats.queued };
     }
 
     /**
@@ -2224,10 +2780,13 @@ export class TileManager {
 
     /** Снять тайлсет со сцены и освободить всё, что он занимал. */
     destroy() {
+        if (this.disposed) return;
         this.disposed = true;
         this.debugPickedTile = null;
         this.debugIsolatePicked = false;
         this.queue.clear();
+        this.walkingImplicitQueued.clear();
+        this.walking.clear();
         if (this.rootTile) {
             forEachTile(this.rootTile, (tile) => {
                 if (tile.state !== TILE_UNLOADED) {

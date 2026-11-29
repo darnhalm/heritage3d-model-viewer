@@ -70,6 +70,7 @@ console.log(`${BLUE_OUT}${title}${RESET_OUT}\n`);
 
 const TARGETS = [
     { src: 'LICENSE' },
+    { src: 'node_modules/laz-perf/lib/worker/laz-perf.wasm', dest: 'static/lib/laz-perf' },
     {
         src: 'src/index.html',
         transform: (contents) => {
@@ -84,7 +85,7 @@ const TARGETS = [
 ];
 
 export default {
-    input: 'src/index.tsx',
+    input: { index: 'src/index.tsx', 'copc-worker': 'src/tiles/copc-worker.ts' },
     output: {
         dir: 'dist',
         format: 'esm',
@@ -118,6 +119,9 @@ export default {
         image({ dom: true }),
         alias({
             entries: {
+                'cross-fetch': path.resolve('src/tiles/cross-fetch-browser.ts'),
+                'fs': path.resolve('src/tiles/node-module-empty.ts'),
+                'path': path.resolve('src/tiles/node-module-empty.ts'),
                 'playcanvas': ENGINE_DIR
             }
         }),

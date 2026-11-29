@@ -1,0 +1,5 @@
+laz-perf 0.0.7
+Copyright Hobu, Inc. and laz-perf contributors.
+https://github.com/hobuinc/laz-perf
+Licensed under the Apache License, Version 2.0.
+Browser WebAssembly decoder supplied by the laz-perf npm package.

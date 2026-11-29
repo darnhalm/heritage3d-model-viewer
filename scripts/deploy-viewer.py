@@ -27,7 +27,7 @@ mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("application/wasm", ".wasm")
 
 # Файлы вьюера без хэша в имени → не кэшировать, чтобы правки были видны сразу.
-NO_CACHE = {"index.html", "index.js", "style.css", "fonts.css", "manifest.json"}
+NO_CACHE = {"index.html", "index.js", "copc-worker.js", "style.css", "fonts.css", "manifest.json"}
 
 # Object Storage отдаёт объект ровно таким, каким он залит: сжимать на лету оно не умеет,
 # заголовка Content-Encoding в ответах не было вовсе. Поэтому текстовые файлы кладём уже

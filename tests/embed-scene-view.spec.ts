@@ -38,3 +38,13 @@ test('ordinary model view applies after a sidecar and remains stable after first
     } });
     expect(actual.background).toBe('rgb(51, 102, 153)');
 });
+
+test('embed camera accepts a finite shared source frame and rejects invalid transforms', () => {
+    const camera = { position: [1, 2, 3], focus: [0, 0, 0] };
+    const sourceFrame = { position: [-6300000, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1] };
+    expect(parseEmbedSceneView(JSON.stringify({ version: 1, camera, sourceFrame }))).toEqual({ version: 1, camera, sourceFrame });
+    for (const frame of [ { ...sourceFrame, scale: [0, 1, 1] }, { ...sourceFrame, rotation: [0, 0, 0, 0] },
+        { ...sourceFrame, position: [1e30, 0, 0] } ]) {
+        expect(parseEmbedSceneView(JSON.stringify({ version: 1, camera, sourceFrame: frame }))).toEqual({ version: 1, camera });
+    }
+});
