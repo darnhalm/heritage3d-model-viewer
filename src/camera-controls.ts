@@ -315,6 +315,18 @@ class CameraControls {
 
     walkGravity = 9.81;
 
+    walkJumpHeight = 0.28;
+
+    private walkSupportEyeY = 0;
+
+    /** Start a single jump from the current walking surface. */
+    jump() {
+        if (!this.enabled || this._mode !== 'walk' || !this._walkGrounded) return;
+        this.walkSupportEyeY = this._pose.position.y;
+        this._walkGrounded = false;
+        this._walkVerticalVelocity = Math.sqrt(2 * this.walkGravity * this.walkJumpHeight);
+    }
+
     /** Initial floor search needs to reach the scene even when walk starts from an orbit view. */
     walkProbeDistance = 1000;
 
@@ -781,8 +793,9 @@ class CameraControls {
         // architectural GLBs whose entire building can be one large mesh.
         if (distance <= 1e-6 && this._walkGrounded) return;
 
-        // Probe from just above the previous eye level so a stair up to walkStepHeight is reachable.
-        walkProbeOrigin.set(this._pose.position.x, previous.y + this.walkStepHeight, this._pose.position.z);
+        // Once placed, probe from step height above the feet so low ceilings cannot count as floors.
+        const probeY = previous.y + this.walkStepHeight - (this._walkPlaced ? this.walkEyeHeight : 0);
+        walkProbeOrigin.set(this._pose.position.x, probeY, this._pose.position.z);
         const maxDistance = this._walkGrounded ?
             this.walkEyeHeight + this.walkStepHeight + Math.max(this.walkEyeHeight, 2) :
             this.walkProbeDistance;
@@ -817,16 +830,34 @@ class CameraControls {
             return;
         }
 
-        if (canStepUp && floorEyeY >= previous.y - this.walkStepHeight) {
+        if (canStepUp) {
+            this.walkSupportEyeY = floorEyeY;
+        } else if (!walkable) {
+            // A streamed floor can disappear mid-jump. Land over the last supported location.
+            this._pose.position.x = previous.x;
+            this._pose.position.z = previous.z;
+        }
+
+        if (this._walkGrounded && canStepUp && floorEyeY >= previous.y - this.walkStepHeight) {
             this._pose.position.y = floorEyeY;
             this._walkGrounded = true;
             this._walkVerticalVelocity = 0;
         } else {
             this._walkGrounded = false;
+            const rise = (this._walkVerticalVelocity - this.walkGravity * dt * 0.5) * dt;
+            this._pose.position.y = previous.y + rise;
             this._walkVerticalVelocity -= this.walkGravity * dt;
-            this._pose.position.y = previous.y + this._walkVerticalVelocity * dt;
-            if (canStepUp && this._pose.position.y <= floorEyeY) {
-                this._pose.position.y = floorEyeY;
+            if (rise > 0) {
+                walkProbeOrigin.set(this._pose.position.x, previous.y, this._pose.position.z);
+                const ceiling = this._walkSurfaceProbe(walkProbeOrigin, Vec3.UP, rise);
+                if (ceiling) {
+                    this._pose.position.y = previous.y + ceiling.distance;
+                    this._walkVerticalVelocity = 0;
+                }
+            }
+            const landingY = walkable ? floorEyeY : this.walkSupportEyeY;
+            if (this._walkVerticalVelocity <= 0 && (canStepUp || !walkable) && this._pose.position.y <= landingY) {
+                this._pose.position.y = landingY;
                 this._walkGrounded = true;
                 this._walkVerticalVelocity = 0;
             }

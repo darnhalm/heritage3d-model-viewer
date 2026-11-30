@@ -6,6 +6,7 @@ import { addEventListenerOnClickOnly, extract, isMobileLayout } from '../../help
 import { t } from '../../i18n/translations';
 import { SetProperty, ObserverData, HierarchyNode } from '../../types';
 import { Detail, Slider, Toggle, Select, ColorPickerControl, ToggleColor, Numeric, Vector } from '../components';
+import { CloseUpBlurControls } from '../components/close-up-blur-controls';
 import MorphTargetPanel from '../left-panel/morph-target-panel';
 
 type MouseButton = 'left' | 'right' | 'wheel';
@@ -114,6 +115,7 @@ const NavigationGuide = ({ camera, lang, setProperty }: {
                 ) : (
                     <>
                         <ControlDetail label={t('Move', lang)} value={['W', 'A', 'S', 'D']} />
+                        {walk && <ControlDetail label={t('Jump', lang)} value={[t('Space', lang)]} />}
                         {!walk && <ControlDetail label={t('Descend / ascend', lang)} value={['Q', 'E']} />}
                     </>
                 )
@@ -706,6 +708,7 @@ class InfoPanel extends React.Component <{
                                         value={mouseButtonsInverted}
                                         setProperty={(value: boolean) => setProperty('camera.mouseButtonsInverted', value)}
                                     />
+                                    <CloseUpBlurControls camera={observerData.camera} lang={lang} setProperty={setProperty} />
                                     <Toggle
                                         label={t('Show performance stats', lang)}
                                         value={observerData?.debug?.stats ?? false}

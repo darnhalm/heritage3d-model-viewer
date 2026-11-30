@@ -106,6 +106,7 @@ export interface ObserverData {
         /** Autofocus blur for close surface inspection, disabled during walking. */
         autoDof?: boolean,
         dofStrength?: number,
+        dofDistance?: number,
         /** Имя загруженной LUT; сама локальная текстура в settings JSON не сохраняется. */
         colorLutName?: string,
         /** Сила применения LUT. */
@@ -205,7 +206,7 @@ export interface ObserverData {
         /** Отладочный оверлей тайлов: OBB активных тайлов + живой HUD. */
         tileDebug?: boolean,
         /** Раскраска OBB: по состоянию загрузки или по глубине LOD. */
-        tileDebugMode?: 'lod' | 'resolution',
+        tileDebugMode?: 'lod' | 'resolution' | 'quality',
         /** Отметка на истории загрузки: показывать первые N доехавших тайлов; -1 — выключено. */
         tileReplay?: number,
         /** Толщина контурных лент тайлов; 2 соответствует исходному размеру. */

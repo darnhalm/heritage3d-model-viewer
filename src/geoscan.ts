@@ -60,60 +60,6 @@ const retryDelay = (milliseconds: number, signal: AbortSignal): Promise<void> =>
 });
 
 /**
- * Select one dataset without downloading an archive.
- *
- * @param datasets - Ready model datasets.
- * @param lang - Interface language.
- * @param signal - Cancels the picker when another scene is loaded.
- * @returns Selected dataset.
- */
-const chooseDataset = (datasets: Dataset[], lang: string, signal: AbortSignal): Promise<Dataset> => new Promise((resolve, reject) => {
-    const dialog = document.createElement('dialog');
-    dialog.className = 'geoscan-model-picker';
-    const label = document.createElement('label');
-    label.textContent = t('Choose a Geoscan model', lang);
-    const select = document.createElement('select');
-    select.setAttribute('aria-label', label.textContent);
-    for (const dataset of datasets) {
-        const option = document.createElement('option');
-        option.value = dataset.id;
-        option.textContent = dataset.name;
-        select.appendChild(option);
-    }
-    label.appendChild(select);
-    const actions = document.createElement('div');
-    const open = document.createElement('button');
-    open.textContent = t('Open model', lang);
-    const cancel = document.createElement('button');
-    cancel.textContent = t('Cancel', lang);
-    actions.append(cancel, open);
-    dialog.append(label, actions);
-    const aborted = () => {
-        signal.removeEventListener('abort', aborted);
-        dialog.remove();
-        reject(new DOMException('Cancelled', 'AbortError'));
-    };
-    const cleanup = () => {
-        signal.removeEventListener('abort', aborted); dialog.remove();
-    };
-    open.addEventListener('click', () => {
-        const selected = datasets.find(dataset => dataset.id === select.value);
-        cleanup();
-        resolve(selected);
-    });
-    cancel.addEventListener('click', aborted);
-    dialog.addEventListener('cancel', (event) => {
-        event.preventDefault(); aborted();
-    });
-    signal.addEventListener('abort', aborted, { once: true });
-    if (signal.aborted) {
-        aborted(); return;
-    }
-    document.body.appendChild(dialog);
-    dialog.showModal();
-});
-
-/**
  * Preserve the public project URL; signed storage URLs remain on the server.
  *
  * @param file - Public Geoscan project.
@@ -150,8 +96,7 @@ export async function prepareGeoscanFile(file: ViewerFile, lang: string, signal:
     }
     signal.throwIfAborted();
     const requested = new URL(file.url).searchParams.get('dataset');
-    const dataset = requested ? datasets.find(item => item.id === requested) :
-        datasets.length === 1 ? datasets[0] : await chooseDataset(datasets, lang, signal);
+    const dataset = requested ? datasets.find(item => item.id === requested) : datasets[0];
     if (!dataset) throw new Error(t('The selected Geoscan model is no longer available.', lang));
     const source = new URL(file.url);
     source.search = '';

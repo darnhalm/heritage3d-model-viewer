@@ -117,7 +117,7 @@ test('opens a public Geoscan project through bounded archive ranges and retains 
     expect(bounds.traversal).toBeGreaterThan(1000);
 });
 
-test('URL input offers a dataset choice and opens the selected model', async ({ page }) => {
+test('URL input opens the first project layer and the player switches to another', async ({ page }) => {
     test.setTimeout(budget(120000));
     const { requestedDatasets } = await mockGeoscan(page, true);
     await page.goto('/?webgl&lang=ru');
@@ -125,13 +125,13 @@ test('URL input offers a dataset choice and opens the selected model', async ({ 
     await input.fill(source);
     await input.press('End');
     await page.locator('#glb-url-button').click();
-    const picker = page.locator('.geoscan-model-picker');
-    await expect(picker).toBeVisible();
-    await picker.locator('select').selectOption(second);
-    await picker.getByRole('button', { name: 'Открыть модель', exact: true }).click();
     await waitForTile(page);
-    expect(requestedDatasets.every(value => value === second)).toBe(true);
-    expect(await page.evaluate(() => (window as any).viewer.observer.get('scene.filenames'))).toEqual(['Church interior.3tz']);
+    await expect(page.locator('.geoscan-model-picker')).toHaveCount(0);
+    expect(requestedDatasets[0]).toBe(dataset);
+    await page.locator('.viewport-representation-select .pcui-select-input-value').click();
+    await page.locator('.viewport-representation-select').locator(`[id="${second}"]`).click();
+    await page.waitForFunction(id => (window as any).viewer.observer.get('scene.representations.selected') === id, second);
+    expect(requestedDatasets).toContain(second);
 });
 
 test('temporary archive failures retry the same range and recover without reloading the scene', async ({ page }) => {
@@ -284,13 +284,20 @@ test('closed access produces a localized error and stops the loading indicator',
     expect(state.spinner).toBe(false);
 });
 
-test('switching scenes dismisses a pending dataset choice without loading the old archive', async ({ page }) => {
+test('switching scenes cancels a pending project lookup without loading the old archive', async ({ page }) => {
     test.setTimeout(budget(90000));
     const { requestedDatasets } = await mockGeoscan(page, true);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    await page.route(url => url.searchParams.get('action') === 'resolve', async route => {
+        await gate;
+        await route.fallback();
+    });
+    const resolving = page.waitForRequest(req => new URL(req.url()).searchParams.get('action') === 'resolve');
     await page.goto(`/?webgl&lang=ru&load=${encodeURIComponent(source)}`);
-    await expect(page.locator('.geoscan-model-picker')).toBeVisible();
+    await resolving;
     await page.evaluate(() => (window as any).viewer.loadFiles([{ url: new URL('static/test-assets/BoxTextured.glb', location.href).href, filename: 'BoxTextured.glb' }], true));
-    await expect(page.locator('.geoscan-model-picker')).toHaveCount(0);
+    release();
     await page.waitForFunction(() => (window as any).viewer.meshInstances.length > 0 && !(window as any).viewer.observer.get('ui.spinner'));
     expect(requestedDatasets).toEqual([]);
     expect(await page.evaluate(() => (window as any).viewer.observer.get('ui.error'))).toBeFalsy();
@@ -563,9 +570,6 @@ test('lists mixed Geoscan layers and opens an unpacked large model through bound
         } });
     });
     await page.goto(`/?webgl&lang=ru&load=${encodeURIComponent(source)}`);
-    await expect(page.locator('.geoscan-model-picker option')).toHaveCount(4);
-    await page.locator('.geoscan-model-picker select').selectOption(dataset);
-    await page.locator('.geoscan-model-picker').getByRole('button', { name: 'Открыть модель', exact: true }).click();
     await waitForTile(page);
     await expect(page.locator('.viewport-representation-switcher')).toBeVisible();
     const state = await page.evaluate(() => {
@@ -587,13 +591,14 @@ test('project model widget appears with the central toolbar after the first scen
     let release: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
     await mockGeoscan(page, true, undefined, 0, [], { beforeArchive: () => gate });
-    const selected = `${source}?dataset=${dataset}`;
+    const selected = `${source}?dataset=${second}`;
     await page.goto(`/?webgl&load=${encodeURIComponent(selected)}`);
     await page.waitForFunction(() => JSON.parse((window as any).viewer?.observer.get('scene.representations.list') ?? '[]').length === 2);
     await expect(page.locator('.viewport-representation-switcher')).toBeHidden();
     await expect(page.locator('#popup-buttons-parent')).toBeHidden();
     release!();
     await waitForTile(page);
+    expect(await page.evaluate(() => (window as any).viewer.observer.get('scene.representations.selected'))).toBe(second);
     await expect(page.locator('#popup-buttons-parent')).toBeVisible();
     await expect(page.locator('.viewport-representation-switcher')).toBeVisible();
     await page.evaluate(() => (window as any).viewer.resetScene());

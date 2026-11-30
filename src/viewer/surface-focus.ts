@@ -42,9 +42,10 @@ export class SurfaceFocus {
      * @param dt - Elapsed seconds.
      * @param metersPerUnit - Physical calibration of scene units.
      * @param enabled - Whether this mode and model support surface autofocus.
+     * @param distanceLimit - Camera-to-surface distance in metres where blur fades to zero.
      * @returns Whether another rendered frame is needed.
      */
-    update(camera: CameraComponent, dt: number, metersPerUnit: number, enabled: boolean): boolean {
+    update(camera: CameraComponent, dt: number, metersPerUnit: number, enabled: boolean, distanceLimit = 1): boolean {
         const previous = this.strength;
         if (!enabled) {
             this.strength = 0;
@@ -66,7 +67,8 @@ export class SurfaceFocus {
             if (visible) {
                 depth = forwardDepth;
                 const metres = this.delta.length() * metersPerUnit;
-                const t = Math.min(1, Math.max(0, (metres - 0.25) / 0.75));
+                const limit = Number.isFinite(distanceLimit) ? Math.max(0.05, Math.min(5, distanceLimit)) : 1;
+                const t = Math.min(1, Math.max(0, (metres / limit - 0.25) / 0.75));
                 target = 1 - t * t * (3 - 2 * t);
             }
         }

@@ -1181,6 +1181,8 @@ class Viewer {
      */
     private tileLodTinted = new Map<MeshInstance, number>();
 
+    private tileTintQualityDepth?: number;
+
     /**
      * Слепок содержимого легенды: DOM пересобирается только когда состав уровней изменился.
      * `null` — легенда скрыта и не отрисована, поэтому отличается от пустого состава.
@@ -1765,7 +1767,12 @@ class Viewer {
                 case KEY_SPACE: {
                     // Let focused controls keep their native Space behavior and ignore key
                     // repeat so one long press cannot rapidly flip playback several times.
-                    if (el && (el.tagName === 'BUTTON' || el.tagName === 'A')) break;
+                    if (el && (el.tagName === 'BUTTON' || el.tagName === 'A' || el.tagName === 'SUMMARY')) break;
+                    if (this.cameraControls.mode === 'walk') {
+                        event.event?.preventDefault();
+                        if (!event.event?.repeat) this.cameraControls.jump();
+                        break;
+                    }
                     if (event.event?.repeat) break;
                     if (this.toggleActiveTimelinePlayback()) {
                         event.event?.preventDefault();
@@ -3306,6 +3313,7 @@ class Viewer {
             },
             'camera.autoDof': () => this.renderNextFrame(),
             'camera.dofStrength': () => this.renderNextFrame(),
+            'camera.dofDistance': () => this.renderNextFrame(),
             'camera.ssaoIntensity': () => {
                 this.renderNextFrame();
             },
@@ -7649,7 +7657,7 @@ class Viewer {
             return true;
         }
 
-        // A new model cancels a pending project lookup/picker. Loading an environment or
+        // A new model cancels a pending project lookup. Loading an environment or
         // settings must not abort range reads of the currently displayed Geoscan archive.
         if (this.tilesetLoadAbortController && !this.tileManager && files.some((file) => {
             const name = file.filename ?? file.url ?? '';
@@ -8568,7 +8576,13 @@ class Viewer {
             }
             return;
         }
-        const byResolution = this.observer.get('debug.tileDebugMode') === 'resolution';
+        const mode = this.observer.get('debug.tileDebugMode');
+        const byResolution = mode === 'resolution';
+        const qualityDepth = mode === 'quality' ? this.tileManager.maxLodDepth : undefined;
+        if (this.tileTintQualityDepth !== qualityDepth) {
+            this.clearTileLodColors();
+            this.tileTintQualityDepth = qualityDepth;
+        }
         // Две раскраски не смешиваем: у каждой свой способ, и остатки предыдущей были бы видны
         // как умножение цвета дважды.
         if (byResolution) {
@@ -8597,7 +8611,7 @@ class Viewer {
                 if (!material) {
                     return;
                 }
-                const [r, g, b] = lodColorRgb(depth);
+                const [r, g, b] = lodColorRgb(depth, qualityDepth);
                 // Цветовые униформы движок передаёт в линейном пространстве (`Color.linear`).
                 const tint = (color: Color | undefined) => (color ? [
                     Math.pow(color.r, 2.2) * r,
@@ -8792,6 +8806,7 @@ class Viewer {
         this.cameraControls.walkRadius = 0.3 / metersPerSceneUnit;
         this.cameraControls.walkSpeed = 1.8 / metersPerSceneUnit;
         this.cameraControls.walkGravity = 9.81 / metersPerSceneUnit;
+        this.cameraControls.walkJumpHeight = 0.28 / metersPerSceneUnit;
         this.cameraControls.walkProbeDistance = Math.max(sceneSize * 4, this.cameraControls.walkEyeHeight * 4);
     }
 
@@ -10211,7 +10226,7 @@ class Viewer {
                 this.camera.camera.projection === 0 && !this.activeSceneCamera &&
                 (!!this.tileManager || this.meshInstances.length > 0);
             const focusChanged = this.surfaceFocus.update(this.camera.camera, deltaTime,
-                Number.isFinite(unitScale) && unitScale > 0 ? unitScale : 1, dofEnabled);
+                Number.isFinite(unitScale) && unitScale > 0 ? unitScale : 1, dofEnabled, this.observer.get('camera.dofDistance'));
             if (hadDof !== this.surfaceFocus.active) this.destroyRenderTargets();
             if (focusChanged) this.renderNextFrame();
         }
@@ -11247,8 +11262,8 @@ class Viewer {
                 (this.observer.get('debug.tileFreeze') ? 'TIMELINE' : ''),
             this.observer.get('debug.tilePaused') ? 'PAUSED' : ''
         ].filter(Boolean).join(' ');
-        if (mode === 'resolution') {
-            this.renderResolutionLegend(true);
+        if (mode === 'resolution' || mode === 'quality') {
+            this.renderTileScaleLegend(mode, this.tileManager.maxLodDepth);
         } else {
             this.renderLodLegend(s.depthCounts, mode === 'lod' || tileLodColor);
         }
@@ -11390,18 +11405,19 @@ class Viewer {
         ctx.font = '600 12px ui-monospace, Menlo, monospace';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
+        const qualityDepth = this.observer.get('debug.tileDebugMode') === 'quality' ? this.tileManager.maxLodDepth : undefined;
         for (const label of screen) {
             const text = label.text;
             const w = ctx.measureText(text).width + 10;
             const h = 16;
             // Подложка в цвете уровня — та же палитра, что у легенды и полоски долей: номер
             // сразу говорит и «когда доехал», и «какого уровня».
-            ctx.fillStyle = lodColorCss(label.lod);
+            ctx.fillStyle = lodColorCss(label.lod, qualityDepth);
             ctx.beginPath();
             ctx.roundRect(label.x - w / 2, label.y - h / 2, w, h, 4);
             ctx.fill();
             // Цвет цифры выбираем по яркости подложки: на жёлтом и голубом белый не читается.
-            const [r, g, b] = lodColorRgb(label.lod);
+            const [r, g, b] = lodColorRgb(label.lod, qualityDepth);
             ctx.fillStyle = (0.299 * r + 0.587 * g + 0.114 * b) > 0.55 ? '#101010' : '#ffffff';
             ctx.fillText(text, label.x, label.y);
         }
@@ -11518,7 +11534,8 @@ class Viewer {
             speed: this.tileReplaySpeed,
             displayUnit: this.tileReplayDisplayUnit,
             fps: this.tileReplayFps,
-            scheme: this.observer.get('debug.tileDebugMode') === 'resolution' ? 'resolution' : 'lod',
+            scheme: this.observer.get('debug.tileDebugMode') ?? 'lod',
+            maxLodDepth: manager.maxLodDepth,
             milestones: manager.getLoadOrderMilestones(),
             surfaceEvents: this.surfaceNavigationEvents.map(event => ({ type: event.type, time: event.time }))
         };
@@ -11553,23 +11570,14 @@ class Viewer {
         this.renderNextFrame();
     }
 
-    /**
-     * Легенда для раскраски по разрешению: градиент вместо перечня уровней.
-     *
-     * Величина непрерывная, и перечислять её нечем — вместо квадратов уровней показываем саму
-     * шкалу и три подписи: детальнее цели, попадание, грубее цели.
-     *
-     * @param visible - Показывать ли легенду.
-     */
-    private renderResolutionLegend(visible: boolean) {
+    private renderTileScaleLegend(mode: 'resolution' | 'quality', maxDepth: number) {
         const legend = this.tileHudLegend;
         if (!legend) return;
         const bar = this.tileHudBar;
-        if (!visible) return;
-
         legend.style.display = 'flex';
         if (bar) bar.style.display = 'flex';
-        const key = 'resolution';
+        const quality = mode === 'quality';
+        const key = quality ? `quality-${maxDepth}` : mode;
         if (key === this.tileHudLegendKey) return;
         this.tileHudLegendKey = key;
         legend.replaceChildren();
@@ -11582,7 +11590,8 @@ class Viewer {
                 // Полоску размечаем по той же логарифмической оси, что и раскраску: слева
                 // вчетверо детальнее цели, справа вчетверо грубее.
                 const octaves = ((i / steps) * 2 - 1) * RESOLUTION_LOG_RANGE;
-                stops.push(`${resolutionColorCss(Math.pow(2, octaves))} ${(i / steps) * 100}%`);
+                const color = quality ? lodColorCss(maxDepth * i / steps, maxDepth) : resolutionColorCss(Math.pow(2, octaves));
+                stops.push(`${color} ${(i / steps) * 100}%`);
             }
             const strip = document.createElement('div');
             strip.style.cssText = `height:100%;width:100%;background:linear-gradient(90deg,${stops.join(',')});`;
@@ -11593,8 +11602,11 @@ class Viewer {
         // середину, потому что красный набирается к двукратному превышению.
         // Подписи держим короткими: HUD узкий, и длинные переносились на вторую строку.
         // Что краснее — детальнее, а синее — грубее, читается по самому градиенту.
-        [['1/4', 'flex-start'], ['цель', 'center'], ['x4', 'flex-end']]
-        .forEach(([text, align]) => {
+        const labels = quality ?
+            [maxDepth ? 'LOD 0' : '', maxDepth % 2 === 0 ? `LOD ${maxDepth / 2}` : '', maxDepth ? `LOD ${maxDepth}` : ''] :
+            ['1/4', 'цель', 'x4'];
+        labels.forEach((text, index) => {
+            const align = ['flex-start', 'center', 'flex-end'][index];
             const item = document.createElement('span');
             item.style.cssText = `flex:1;display:flex;justify-content:${align};color:#cfcfcf;`;
             item.textContent = text;

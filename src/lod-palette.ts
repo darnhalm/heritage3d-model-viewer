@@ -24,9 +24,16 @@ const LOD_PALETTE_SIZE = LOD_PALETTE.length;
  * Цвет уровня в палитре.
  *
  * @param lod - Номер уровня детализации; отрицательные значения приводятся к нулю.
+ * @param qualityMaxDepth - Deepest known level for the continuous tile-quality scale.
  * @returns Компоненты RGB в диапазоне 0..1.
  */
-const lodColorRgb = (lod: number): [number, number, number] => {
+const lodColorRgb = (lod: number, qualityMaxDepth?: number): [number, number, number] => {
+    if (qualityMaxDepth !== undefined) {
+        // Blue, cyan, green, yellow, red. A single-level tileset has no relative detail.
+        const t = qualityMaxDepth > 0 ? 4 * Math.max(0, Math.min(1, lod / qualityMaxDepth)) : 2;
+        const clamp = (value: number) => Math.max(0, Math.min(1, value));
+        return [clamp(t - 2), clamp(Math.min(t, 4 - t)), clamp(2 - t)];
+    }
     const index = Math.max(0, Math.floor(lod)) % LOD_PALETTE_SIZE;
     return LOD_PALETTE[index];
 };
@@ -36,10 +43,11 @@ const lodColorRgb = (lod: number): [number, number, number] => {
  *
  * @param lod - Номер уровня детализации.
  * @param alpha - Альфа 0..1; у DebugSolid задаёт интенсивность заливки.
+ * @param qualityMaxDepth - Deepest level of the optional tile-quality scale.
  * @returns Упакованный цвет 0xAABBGGRR (порядок байт little-endian RGBA).
  */
-const lodColorAbgr = (lod: number, alpha = 1): number => {
-    const [r, g, b] = lodColorRgb(lod);
+const lodColorAbgr = (lod: number, alpha = 1, qualityMaxDepth?: number): number => {
+    const [r, g, b] = lodColorRgb(lod, qualityMaxDepth);
     const byte = (value: number) => Math.max(0, Math.min(255, Math.round(value * 255)));
     return (((byte(alpha) << 24) | (byte(b) << 16) | (byte(g) << 8) | byte(r)) >>> 0);
 };
@@ -48,10 +56,11 @@ const lodColorAbgr = (lod: number, alpha = 1): number => {
  * Цвет уровня для DOM-легенды.
  *
  * @param lod - Номер уровня детализации.
+ * @param qualityMaxDepth - Deepest level of the optional tile-quality scale.
  * @returns Цвет в формате `#rrggbb`.
  */
-const lodColorCss = (lod: number): string => {
-    const [r, g, b] = lodColorRgb(lod);
+const lodColorCss = (lod: number, qualityMaxDepth?: number): string => {
+    const [r, g, b] = lodColorRgb(lod, qualityMaxDepth);
     const hex = (value: number) => Math.max(0, Math.min(255, Math.round(value * 255))).toString(16).padStart(2, '0');
     return `#${hex(r)}${hex(g)}${hex(b)}`;
 };

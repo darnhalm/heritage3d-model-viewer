@@ -70,7 +70,8 @@ npm run serve:geoscan
 
 Open `http://127.0.0.1:43498/` and paste a public link into the model URL field, or use
 `?load=` with the URL encoded as one query parameter. A project with several models
-shows a model selector. `dataset=<dataset UUID>` in the public link preserves a choice.
+opens its first ready layer automatically. Use the layer selector in the player to switch models.
+A public link with `dataset=<dataset UUID>` opens that layer directly.
 
 The viewer opts into `resolve&view=1` to read the project's saved initial camera. The
 adapter reads `/structures` with the same public access link, extracts only the project

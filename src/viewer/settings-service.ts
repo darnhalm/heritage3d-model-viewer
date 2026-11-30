@@ -56,6 +56,9 @@ class SettingsService {
         'camera.surfacePivot',
         'camera.mouseButtonsInverted',
         'camera.pointerDevice',
+        'camera.autoDof',
+        'camera.dofStrength',
+        'camera.dofDistance',
         // A local LUT file cannot be reconstructed from a settings sidecar by filename alone.
         'camera.colorLutName'
     ];
@@ -317,6 +320,9 @@ class SettingsService {
             delete (camera as Record<string, unknown>).ortho;
             delete (camera as Record<string, unknown>).viewCube;
             delete (camera as Record<string, unknown>).colorLutName;
+            delete (camera as Record<string, unknown>).autoDof;
+            delete (camera as Record<string, unknown>).dofStrength;
+            delete (camera as Record<string, unknown>).dofDistance;
         }
         const data: Record<string, unknown> = {
             modelViewerSettingsVersion: 1,
@@ -453,8 +459,6 @@ class SettingsService {
         o.set('camera.ssao', false);
         o.set('camera.ssaoIntensity', 0.5);
         o.set('camera.ssaoRadius', 30);
-        o.set('camera.autoDof', false);
-        o.set('camera.dofStrength', 0.7);
         o.set('camera.colorLutName', '');
         o.set('camera.colorLutIntensity', 1);
         o.set('camera.hq', hq);
@@ -566,7 +570,7 @@ class SettingsService {
             SettingsService.SETTINGS_FILTER_PATHS;
         const blockedKeys = new Set(['__proto__', 'constructor', 'prototype']);
         const colorPaths = ['skybox.backgroundColor', 'light.color', 'theme.primaryColor', 'debug.wireframeColor'];
-        const numericPaths = new Set(['measure.unitScale', 'measure.knownDistance', 'camera.fov', 'camera.flySpeed', 'camera.walkLookSpeed', 'camera.dofStrength', 'skybox.exposure', 'camera.hdrExposure', 'debug.selectedUvSet']);
+        const numericPaths = new Set(['measure.unitScale', 'measure.knownDistance', 'camera.fov', 'camera.flySpeed', 'camera.walkLookSpeed', 'skybox.exposure', 'camera.hdrExposure', 'debug.selectedUvSet']);
         const clampFinite = (value: unknown, min: number, max: number): number | null => {
             const n = Number(value);
             if (!Number.isFinite(n)) return null;
@@ -584,8 +588,6 @@ class SettingsService {
                     return clampFinite(value, 0.1, 5);
                 case 'camera.walkLookSpeed':
                     return clampFinite(value, 0.01, 3);
-                case 'camera.dofStrength':
-                    return clampFinite(value, 0, 1);
                 case 'camera.tilesetLighting':
                     return value === 'source' || value === 'unlit' || value === 'lit' ? value : 'auto';
                 case 'camera.walkHeight':

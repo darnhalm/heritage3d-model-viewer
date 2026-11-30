@@ -428,6 +428,39 @@ test('camera mode button cycles orbit, fly and grounded walk', async ({ page }) 
     expect(Math.abs(grounded.y - grounded.expectedY)).toBeLessThan(0.02);
 });
 
+test('Space jumps once from the walking surface at calibrated height', async ({ page }) => {
+    await page.goto('/?webgl&load=static%2Ftest-assets%2FBoxTextured.glb');
+    await page.waitForFunction(() => (window as any).viewer?.meshInstances.length && !(window as any).viewer.observer.get('ui.spinner'));
+    const result = await page.evaluate(() => {
+        const v = (window as any).viewer;
+        const c = v.cameraControls;
+        v.observer.set('measure.unitScale', 2);
+        v.observer.set('camera.mode', 'walk');
+        const floor = v.dynamicSceneBounds.center.clone();
+        floor.y = v.dynamicSceneBounds.getMax().y;
+        c.placeOnWalkSurface(floor);
+        const start = c.getPosition().y;
+        const space = (repeat = false) => window.dispatchEvent(new KeyboardEvent('keydown', {
+            code: 'Space', key: ' ', keyCode: 32, bubbles: true, cancelable: true, repeat
+        }));
+        space();
+        let peak = start;
+        for (let i = 0; i < 60; i++) {
+            if (i === 6) space(); // A fresh press during flight cannot add an impulse.
+            if (i > 20) space(true);
+            c.update(1 / 60);
+            peak = Math.max(peak, c.getPosition().y);
+        }
+        const landing = c.getPosition().y - start;
+        space();
+        c.update(1 / 60);
+        return { metres: (peak - start) * 2, landing, next: c.getPosition().y - start };
+    });
+    expect(result.metres).toBeCloseTo(0.28, 2);
+    expect(result.landing).toBeCloseTo(0, 5);
+    expect(result.next).toBeGreaterThan(0);
+});
+
 test('walking entry keeps orbit navigation and selects a floor point only on a click', async ({ page }) => {
     test.setTimeout(budget(120000));
     await page.goto('/?webgl&load=static%2Ftest-assets%2FBoxTextured.glb&lang=ru');
@@ -1521,6 +1554,8 @@ test('poi tab stays stable and edits persist to observer state', async ({ page }
 
     // `.poi-list-description` — обёртка pcui, само поле лежит внутри неё.
     const poiDescription = page.locator('.poi-list-description textarea').first();
+    await expect(poiDescription).toBeHidden();
+    await page.locator('.poi-description-field summary').first().click();
     await poiDescription.click();
     await poiDescription.pressSequentially('Smoke description');
     await poiDescription.blur();
