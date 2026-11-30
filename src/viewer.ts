@@ -116,7 +116,7 @@ import { CreateDropBlocker, CreateDropHandler } from './drop-handler';
 import { isTrustedViewerMessage, postToViewerParent, replyToViewerMessage } from './embed-messaging';
 import { parseEmbedSceneView, type EmbedSceneView } from './embed-scene-view';
 import { isGeoscanUrl, loadGeoscanTour, prepareGeoscanFile } from './geoscan';
-import { convertGeoscanTour } from './geoscan-tour';
+import { convertGeoscanTour, convertGeoscanCamera } from './geoscan-tour';
 import { cubeLutToStrip, floatsToHalf, parseCubeLut } from './hdr/cube-lut';
 import { HdrDisplay } from './hdr/display';
 import { EmbeddedHdrDocument, EmbeddedHdrSurface, readEmbeddedHdr } from './hdr/embedded';
@@ -142,6 +142,7 @@ import { normalizeThemeColor } from './theme';
 import { TileResolutionTint } from './tile-resolution-tint';
 import { GeoscanResourceProvider } from './tiles/geoscan-resource';
 import { ThreeTzResourceProvider } from './tiles/three-tz';
+import { debugResourceName, type TileDebugContext } from './tiles/tile-debug-trace';
 import { dimColor, EDGE_WIDTH_UNIT, gridIndex, TileManager, type TileDebugInfo, type TileDebugMode, type TileDebugStyle } from './tiles/tile-manager';
 import { TileMaterialLighting } from './tiles/tile-material-lighting';
 import type { TileResourceProvider } from './tiles/tile-resource';
@@ -842,6 +843,8 @@ class Viewer {
     initialCameraPosition: Vec3 | null;
 
     initialCameraFocus: Vec3 | null;
+
+    private geoscanInitialView: ReturnType<typeof convertGeoscanCamera> = null;
 
     initialEmbedSceneView: EmbedSceneView | null = null;
 
@@ -3877,8 +3880,14 @@ class Viewer {
     }
 
     private focus(init: boolean, forceAspectRatio?: number, initialForward = Vec3.FORWARD) {
+        let initialRoll = 0;
         // restore saved orbit camera position when loading
         if (init) {
+            if (this.tilesetIsGeoscan && this.geoscanInitialView) {
+                this.initialCameraPosition = this.geoscanInitialView.position.clone();
+                this.initialCameraFocus = this.geoscanInitialView.focus.clone();
+                initialRoll = this.geoscanInitialView.roll;
+            }
             const toVec3 = (v: unknown): Vec3 | null => {
                 if (!v || typeof v !== 'object') return null;
                 const obj = v as Record<string, unknown>;
@@ -3891,6 +3900,7 @@ class Viewer {
             if (pos && f) {
                 this.initialCameraPosition = pos;
                 this.initialCameraFocus = f;
+                initialRoll = 0;
             }
             // Apply after defaults/sidecars and before framing computes zoom from FOV.
             const view = this.initialEmbedSceneView;
@@ -3900,6 +3910,7 @@ class Viewer {
                 if (view.camera) {
                     this.initialCameraPosition = new Vec3(view.camera.position);
                     this.initialCameraFocus = new Vec3(view.camera.focus);
+                    initialRoll = 0;
                 }
             }
         }
@@ -3932,7 +3943,7 @@ class Viewer {
             const start = this.initialCameraPosition.clone();
             this.initialCameraPosition = null;
 
-            this.cameraControls.reset(focus, start);
+            this.cameraControls.reset(focus, start, initialRoll);
             return;
         }
 
@@ -8329,6 +8340,8 @@ class Viewer {
             this.dirtyBounds = true;
             this.calcSceneBounds(this.sceneBounds);
             this.calcSceneBounds(this.dynamicSceneBounds);
+            this.geoscanInitialView = geoscan && file.geoscanInitialCamera ?
+                convertGeoscanCamera(file.geoscanInitialCamera, manager.getSourceToWorldTransform(), manager.bounds.center, file.geoscanLocalCoordinates) : null;
             this.focus(true, undefined, geoscan ? new Vec3(-1, -1, -1).normalize() : Vec3.FORWARD);
             this.fitCameraClipPlanes();
 
@@ -8793,6 +8806,7 @@ class Viewer {
     }
 
     private destroyTileManager() {
+        this.geoscanInitialView = null;
         this.cancelRepresentationSwitch();
         this.tilesetLoadGeneration++;
         this.tilesetLoadAbortController?.abort();
@@ -8864,6 +8878,45 @@ class Viewer {
         this.renderNextFrame();
     }
 
+    private tileDiagnosticContext(): TileDebugContext {
+        return {
+            loadingOrder: String(this.observer.get('camera.tilePriority') ?? 'default'),
+            navigationMode: this.cameraControls.mode,
+            fov: this.camera.camera?.fov ?? 0,
+            moveSpeed: this.cameraControls.flySpeed,
+            lookSpeed: this.cameraControls.walkLookSpeed,
+            eyeHeight: this.cameraControls.walkEyeHeight,
+            pointerDevice: String(this.observer.get('camera.pointerDevice') ?? 'auto'),
+            unitScale: Number(this.observer.get('measure.unitScale')) || 1,
+            coloringMode: String(this.observer.get('debug.tileDebugMode') ?? 'lod')
+        };
+    }
+
+    /** Save a local, versioned trace after Stop. No model payloads or signed URLs are exported. */
+    downloadTileDebugTrace() {
+        if (this.observer.get('debug.tileRecording')) return;
+        const recording = this.tileManager?.getDiagnosticRecording();
+        if (!recording) return;
+        const source = this.observer.get('scene.representations.geoscanSource') ||
+            new URLSearchParams(window.location.search).get('load') || '';
+        const data = { ...recording,
+            source: { url: debugResourceName(source),
+                representation: this.observer.get('scene.representations.selected') || null,
+                sourceFrame: this.tileManager.getSourceFrame() },
+            environmentAtExport: { userAgent: navigator.userAgent,
+                hardwareConcurrency: navigator.hardwareConcurrency,
+                deviceMemory: (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? null,
+                backend: this.app.graphicsDevice.deviceType,
+                viewport: { width: this.app.graphicsDevice.width, height: this.app.graphicsDevice.height, dpr: window.devicePixelRatio } },
+            surfaceEvents: this.surfaceNavigationEvents.map(event => ({ type: event.type, tMs: event.time * 1000, point: event.point.toArray() })) };
+        const url = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `h3d-tile-debug-${recording.startedAt.replace(/[:.]/g, '-')}.json`;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
     /** Начать новый эпизод: выйти из таймлайна, очистить историю и пустить загрузку. */
     private startTileReplayRecording() {
         if (!this.tileManager) return;
@@ -8879,7 +8932,7 @@ class Viewer {
             this.applyTileReplay();
         }
 
-        this.tileManager?.resetLoadHistory();
+        this.tileManager?.resetLoadHistory(this.tileDiagnosticContext());
         this.surfaceNavigationEvents.length = 0;
         this.tileReplayPlaying = false;
         this.tileReplayCursorValue = 0;
@@ -10064,6 +10117,7 @@ class Viewer {
         // Letting them accumulate until the final frame causes a jump on handover.
         this.cameraControls.update(deltaTime);
         if (this.observer.get('debug.tileRecording')) {
+            this.tileManager?.setDiagnosticContext(this.tileDiagnosticContext());
             this.tileManager?.recordFrame();
         }
 
@@ -11006,7 +11060,8 @@ class Viewer {
         // Раскраска блоков по LOD включает HUD сама по себе: цвета на экране есть, значит
         // нужна и легенда, даже если контуры OBB выключены.
         const tileLodColor = !!this.observer.get('debug.tileLodColor');
-        const tileEnabled = !!this.tileManager && (!!this.observer.get('debug.tileDebug') || tileLodColor);
+        const tileEnabled = !!this.tileManager && (!!this.observer.get('debug.tileDebug') || tileLodColor ||
+            !!this.observer.get('debug.tileRecording') || !!this.observer.get('debug.tileFreeze'));
         const gsplatEnabled = !!this.gsplatDebugStats;
         const enabled = tileEnabled || gsplatEnabled;
         if (!enabled) {
@@ -11077,6 +11132,17 @@ class Viewer {
         const sse = s.errorTargetScale > 1.01 ?
             `   SSE ${s.errorTarget.toFixed(1)}px x${s.errorTargetScale.toFixed(2)} (memory)` : '';
         const mode = (this.observer.get('debug.tileDebugMode') as TileDebugMode) ?? 'lod';
+        const replay = Number(this.observer.get('debug.tileReplay') ?? -1);
+        const context = this.observer.get('debug.tileFreeze') ? this.tileManager.getRecordedContext(replay < 0 ? undefined : replay) : null;
+        const order = context?.loadingOrder ?? String(this.observer.get('camera.tilePriority') ?? 'default');
+        const navigation = context?.navigationMode ?? this.cameraControls.mode;
+        const lang = this.observer.get('ui.language');
+        const orderKey = ({ default: 'By error and distance',
+            foveated: 'Center of view first',
+            cursor: 'Under the cursor first',
+            surface: 'Around the grab point first',
+            walk: 'Walk mode' } as Record<string, string>)[order] ?? order;
+        const navigationKey = ({ orbit: 'Orbit mode', fly: 'Fly mode', walk: 'Walk mode' } as Record<string, string>)[navigation] ?? navigation;
         const flags = [
             this.observer.get('debug.tileRecording') ? 'RECORDING' :
                 (this.observer.get('debug.tileFreeze') ? 'TIMELINE' : ''),
@@ -11089,6 +11155,7 @@ class Viewer {
         }
         this.setHudText(
             `TILES ${s.tiles}   mode: ${mode}${flags ? `   ${flags}` : ''}\n` +
+            `${t('Tile loading order', lang)}: ${t(orderKey, lang)}\n${t('Navigation', lang)}: ${t(navigationKey, lang)}\n` +
             `ready ${s.ready}  loading ${s.loading}  queued ${s.queued}  failed ${s.failed}\n` +
             `selected ${s.selected}   depth ${s.maxSelectedDepth}   ${mb} / ${budgetMb} MB${sse}`
         );
@@ -11287,6 +11354,7 @@ class Viewer {
                     stepForward: t('Step forward', lang),
                     loop: t('Loop', lang),
                     recordAgain: t('Record again', lang),
+                    exportTrace: t('Save tile debug JSON', lang),
                     milestoneTitle: t('LOD {level} first appeared · frame {frame}', lang),
                     lastMilestoneTitle: t('LOD {level} last load in recording · frame {frame}', lang),
                     now: lang === 'ru' ? 'сейчас' : (lang === 'zh' ? '当前' : 'now'),
@@ -11327,6 +11395,7 @@ class Viewer {
                         this.renderNextFrame();
                     },
                     onRecordAgain: () => this.observer.set('debug.tileRecording', true),
+                    onExport: () => this.downloadTileDebugTrace(),
                     onScrub: (value) => {
                         const total = this.tileManager?.getRecordingDuration() ?? 0;
                         this.observer.set('debug.tileReplay', value >= total ? -1 : value);
@@ -11424,7 +11493,7 @@ class Viewer {
         // Подписи ставим под теми же долями, что и переломы шкалы: цель приходится ровно на
         // середину, потому что красный набирается к двукратному превышению.
         // Подписи держим короткими: HUD узкий, и длинные переносились на вторую строку.
-        // Что синее — детальнее, а красное — грубее, читается по самому градиенту.
+        // Что краснее — детальнее, а синее — грубее, читается по самому градиенту.
         [['1/4', 'flex-start'], ['цель', 'center'], ['x4', 'flex-end']]
         .forEach(([text, align]) => {
             const item = document.createElement('span');

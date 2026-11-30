@@ -91,6 +91,7 @@ export function createGeoscanHandler({
         return url.origin;
     }));
     const projects = new Map();
+    const initialViews = new Map();
     const signatures = new Map();
     const inFlight = new Map();
     const byteCache = new Map();
@@ -106,7 +107,7 @@ export function createGeoscanHandler({
     const cached = async (cache, key, load) => {
         const item = cache.get(key);
         if (item && item.expires > now()) return item.value;
-        const pendingKey = `${cache === projects ? 'project' : 'signature'}:${key}`;
+        const pendingKey = `${cache === projects ? 'project' : cache === initialViews ? 'view' : 'signature'}:${key}`;
         if (!inFlight.has(pendingKey)) {
             const pending = load().then(({ value, expires }) => {
                 if (cache.size >= 256) cache.delete(cache.keys().next().value);
@@ -150,6 +151,8 @@ export function createGeoscanHandler({
             name: dataset.properties?.name || dataset.name || 'Geoscan',
             dataId: dataset.visualData.dataUid,
             type: dataset.visualData.type,
+            localCoordinates: (project.projectInfo?.coordinateSystemInfo ?? []).some(crs =>
+                crs.uid === dataset.coordinateSystemUid && crs.type === 'LOCALCS'),
             size: Number(dataset.visualData.sizeInBytes) || 0
         }));
         if (!datasets.length) throw new GeoscanError('no_models', 422);
@@ -162,6 +165,32 @@ export function createGeoscanHandler({
                 crs.uid === layer.coordinateSystemUid && Number(crs.epsgCode) !== 4326)
         ).slice(0, 4).map(layer => ({ id: layer.datasetUid, dataId: layer.visualData.dataUid, color: layer.properties?.color }));
         return { value: { base, name: project.projectInfo?.name || 'Geoscan', version: project.projectInfo?.version ?? '', datasets, tours }, expires: now() + 60000 };
+    });
+
+    const initialViewFor = (source, project) => cached(initialViews, source.access, async () => {
+        let camera = null;
+        try {
+            const response = await request(`${API}${project.base}/structures?access=${source.access}`, {
+                redirect: 'manual', signal: AbortSignal.timeout(5000), headers: { accept: 'application/stream+json' }
+            });
+            if (!response.ok || response.status >= 300) {
+                await response.body?.cancel();
+            } else {
+                const text = new TextDecoder().decode(await readBounded(response, MAX_JSON));
+                let rows;
+                try { const json = JSON.parse(text); rows = Array.isArray(json) ? json : [json]; }
+                catch { rows = text.split('\n').filter(line => line.trim()).slice(0, 10000).map(line => JSON.parse(line)); }
+                const root = rows.find(row => row.uid === project.base.split('/').at(-1));
+                const value = root?.properties?.defaultPointOfView;
+                const view = typeof value === 'string' && value.length <= 4096 ? JSON.parse(value) : null;
+                const triple = a => Array.isArray(a) && a.length === 3 && a.every(Number.isFinite);
+                if (triple(view?.destination) && triple(view.orientation?.direction) && triple(view.orientation?.up) &&
+                    Math.hypot(...view.destination) < 1e8 && Math.hypot(...view.orientation.direction) > 1e-8 && Math.hypot(...view.orientation.up) > 1e-8) {
+                    camera = { position: view.destination, direction: view.orientation.direction, up: view.orientation.up };
+                }
+            }
+        } catch { /* The optional view must never prevent the public model from opening. */ }
+        return { value: camera, expires: now() + 60000 };
     });
 
     const signatureFor = (source, project, dataset) => cached(signatures, `${source.access}:${dataset.id}:${dataset.dataId}`, async () => {
@@ -195,7 +224,8 @@ export function createGeoscanHandler({
             const project = await projectFor(source);
             if (source.project && !project.base.endsWith(`/${source.project}`)) throw new GeoscanError('invalid_link', 400);
             if (action === 'resolve') {
-                return json({ name: project.name, source: source.source, datasets: project.datasets.map(({ id, name, type, dataId }) => ({ id, name, ...(query.get('versions') === '1' ? { version: dataId } : {}), ...(type !== 'CESIUM_TILES_3TZ' ? { type } : {}) })) });
+                const initialCamera = query.get('view') === '1' ? await initialViewFor(source, project) : null;
+                return json({ name: project.name, source: source.source, ...(initialCamera ? { initialCamera } : {}), datasets: project.datasets.map(({ id, name, type, dataId, localCoordinates }) => ({ id, name, ...(query.get('view') === '1' && localCoordinates ? { localCoordinates: true } : {}), ...(query.get('versions') === '1' ? { version: dataId } : {}), ...(type !== 'CESIUM_TILES_3TZ' ? { type } : {}) })) });
             }
             const datasetId = query.get('dataset');
             const dataset = project.datasets.find(item => item.id === datasetId);

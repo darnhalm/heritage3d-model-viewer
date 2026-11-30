@@ -10,6 +10,7 @@ export interface Dataset {
     id: string;
     name: string;
     version?: string;
+    localCoordinates?: boolean;
     type?: 'CESIUM_TILES_3TZ' | 'CESIUM_TILES' | 'COPC_LAZ';
 }
 
@@ -26,7 +27,10 @@ export const isGeoscanUrl = (value: string): boolean => {
 const endpoint = (source: string, action: string, dataset?: string): URL => {
     const url = new URL(__GEOSCAN_PROXY_URL__ || '/api/geoscan', window.location.href);
     url.searchParams.set('action', action);
-    if (action === 'resolve') url.searchParams.set('versions', '1');
+    if (action === 'resolve') {
+        url.searchParams.set('versions', '1');
+        url.searchParams.set('view', '1');
+    }
     url.searchParams.set('source', source);
     if (dataset) url.searchParams.set('dataset', dataset);
     return url;
@@ -129,12 +133,17 @@ export async function prepareGeoscanFile(file: ViewerFile, lang: string, signal:
     }
     if (!response.ok) throw await responseError(response, lang);
     let datasets: Dataset[];
+    let initialCamera: ViewerFile['geoscanInitialCamera'];
     try {
         const data = await response.json();
         datasets = data.datasets;
+        const camera = data.initialCamera;
+        const triple = (a: unknown) => Array.isArray(a) && a.length === 3 && a.every(n => typeof n === 'number' && Number.isFinite(n));
+        if (triple(camera?.position) && triple(camera.direction) && triple(camera.up) && Math.hypot(...camera.position) < 1e8) initialCamera = camera;
         if (!Array.isArray(datasets) || !datasets.length || datasets.some(item => !item || !new RegExp(`^${UUID}$`, 'i').test(item.id) || typeof item.name !== 'string' ||
             item.type !== undefined && !['CESIUM_TILES_3TZ', 'CESIUM_TILES', 'COPC_LAZ'].includes(item.type) ||
-            item.version !== undefined && !new RegExp(`^${UUID}$`, 'i').test(item.version)
+            item.version !== undefined && !new RegExp(`^${UUID}$`, 'i').test(item.version) ||
+            item.localCoordinates !== undefined && typeof item.localCoordinates !== 'boolean'
         )) throw new Error();
     } catch {
         throw new Error(t('Could not connect to Geoscan. Please try again later.', lang));
@@ -156,6 +165,8 @@ export async function prepareGeoscanFile(file: ViewerFile, lang: string, signal:
         url: source.href,
         filename: `${dataset.name.replace(/[\\/]/g, '_').replace(/\.(3tz|glb|json|copc\.laz)$/i, '')}${suffix}`,
         geoscanType: dataset.type ?? 'CESIUM_TILES_3TZ',
+        geoscanInitialCamera: initialCamera,
+        geoscanLocalCoordinates: dataset.localCoordinates === true,
         resourceUrl: archive.href,
         resourceVersion: dataset.version,
         loadSignal: signal,

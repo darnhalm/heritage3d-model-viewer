@@ -32,6 +32,7 @@ import { destroyTileContent, gltfUpAxisTransform, loadTileContent, type TileCont
 import { TileMaterialLighting } from './tile-material-lighting';
 import { distanceToObb, makeWorldObb, screenSpaceError } from './tile-math';
 import { resolutionColorAbgr } from '../resolution-palette';
+import { TileDebugTrace, type TileDebugContext } from './tile-debug-trace';
 import { TileRequestQueue, compareTilePriority } from './tile-request-queue';
 import { networkTileResourceProvider, type TileResourceProvider } from './tile-resource';
 import {
@@ -614,6 +615,8 @@ export class TileManager {
     /** Real duration of the last/current recording in seconds. */
     private recordingDuration = 0;
 
+    private diagnosticTrace: TileDebugTrace | null = null;
+
     /**
      * Exact rendered tile sets captured whenever selection changes during recording.
      *
@@ -707,6 +710,7 @@ export class TileManager {
 
     /** Capture the camera continuously, so replay is one time-based keyframe animation. */
     recordFrame() {
+        if (this.recordingStartMs !== null) this.diagnosticTrace?.frame();
         if (this.recordingStartMs === null || this.loadViews.length >= LOAD_VIEW_HISTORY_LIMIT) return;
         const cameraComponent = this.camera.camera;
         if (!cameraComponent) return;
@@ -737,6 +741,7 @@ export class TileManager {
             selection.every((tile, index) => last.tiles[index] === tile)) return;
 
         const tiles = selection.slice();
+        if (this.diagnosticTrace) tiles.forEach(tile => this.diagnosticTrace.register(tile));
         tiles.forEach(tile => this.recordedTiles.add(tile));
         this.recordedSelections.push({ time: this.recordingElapsed(), tiles });
     }
@@ -1128,6 +1133,7 @@ export class TileManager {
                     return true;
                 }
                 if (!tile.loadToken?.walkOnly) return false;
+                this.diagnosticTrace?.event('content-discarded', tile);
                 tile.loadToken.cancelled = true;
                 tile.loadToken.controller?.abort();
                 tile.loadToken = null;
@@ -1184,6 +1190,7 @@ export class TileManager {
                 return true;
             }
             if (tile.loadToken?.walkOnly && tile.lastUsedFrame !== this.frame && !this.walking.hasTarget(tile)) {
+                this.diagnosticTrace?.event('content-discarded', tile);
                 tile.loadToken?.controller?.abort();
                 if (tile.loadToken) tile.loadToken.cancelled = true;
                 tile.loadToken = null;
@@ -1435,6 +1442,7 @@ export class TileManager {
             walkOnly: !!tile.walkPriority && tile.lastUsedFrame !== this.frame };
         tile.loadToken = token;
 
+        this.diagnosticTrace?.event('content-queued', tile);
         this.queue.push({
             tile,
             run: async () => {
@@ -1443,15 +1451,18 @@ export class TileManager {
                     return;
                 }
                 tile.state = TILE_LOADING;
+                this.diagnosticTrace?.event('content-start', tile);
                 try {
                     const started = performance.now();
                     const content = await loadTileContent(this.app, tile.contentUris, token, this.resourceProvider);
                     if (content) this.walkingLoadSeconds += (Math.min(8, (performance.now() - started) / 1000) - this.walkingLoadSeconds) * 0.2;
                     this.attachContent(tile, content);
+                    this.diagnosticTrace?.event(content ? 'content-ready' : 'content-cancelled', tile);
                 } catch (err) {
                     // Отменённая загрузка — не ошибка: тайл просто снова «не загружен» и
                     // будет заказан заново, если понадобится.
                     tile.state = token.cancelled ? TILE_UNLOADED : TILE_FAILED;
+                    this.diagnosticTrace?.event(token.cancelled ? 'content-cancelled' : 'content-failed', tile, err);
                     if (!token.cancelled) {
                         console.warn(`Тайл не загрузился: ${tile.contentUris.join(', ')}`, err);
                     }
@@ -1462,6 +1473,7 @@ export class TileManager {
 
     private resetQueuedTile(tile: Tile) {
         if (tile.state !== TILE_QUEUED) return;
+        this.diagnosticTrace?.event('content-discarded', tile);
         if (tile.loadToken) {
             tile.loadToken.cancelled = true;
             tile.loadToken.controller?.abort();
@@ -1535,6 +1547,7 @@ export class TileManager {
         }
         implicit.pending = true;
         this.hierarchyRunning++;
+        this.diagnosticTrace?.event('hierarchy-start', tile);
 
         try {
             // Синхронная часть запроса (до первого `await` внутри) идёт прямо здесь, в обходе.
@@ -1563,10 +1576,12 @@ export class TileManager {
             });
 
             implicit.expanded = true;
+            this.diagnosticTrace?.event('hierarchy-ready', tile);
             [...new Set(warnings)].forEach(w => this.onWarning(w));
             this.onChange();
             this.chargeHierarchy(performance.now() - expandStart);
         } catch (err) {
+            this.diagnosticTrace?.event('hierarchy-failed', tile, err);
             console.warn('Не удалось развернуть неявное поддерево', implicit.coord, err);
             // Больше не пробуем: иначе обход будет долбить один и тот же битый файл.
             this.hierarchyRunning--;
@@ -1804,6 +1819,7 @@ export class TileManager {
             controller: new AbortController(),
             walkOnly: !!tile.walkPriority && tile.lastUsedFrame !== this.frame };
         tile.loadToken = token;
+        this.diagnosticTrace?.event('external-queued', tile);
         // External JSON can fan out into hundreds of archive reads. Share the geometry
         // queue so metadata cannot flood the connection and delay the visible model.
         this.queue.push({
@@ -1811,6 +1827,7 @@ export class TileManager {
             run: async () => {
                 if (token.cancelled || this.disposed) return;
                 tile.state = TILE_LOADING;
+                this.diagnosticTrace?.event('external-start', tile);
                 try {
                     const json = await fetchTilesetJson(uri, this.resourceProvider, token.controller.signal);
                     if (token.cancelled || this.disposed) return;
@@ -1824,12 +1841,14 @@ export class TileManager {
                         provider: this.resourceProvider
                     });
                     tile.state = TILE_READY;
+                    this.diagnosticTrace?.event('external-ready', tile);
                     this.walking.invalidate();
                     this.markLoadOrder(tile);
                     [...new Set(warnings)].forEach(w => this.onWarning(w));
                     this.onChange();
                 } catch (err) {
                     tile.state = token.cancelled ? TILE_UNLOADED : TILE_FAILED;
+                    this.diagnosticTrace?.event(token.cancelled ? 'external-cancelled' : 'external-failed', tile, err);
                     if (!token.cancelled) console.warn(`Внешний тайлсет не загрузился: ${uri}`, err);
                 }
             }
@@ -2055,6 +2074,7 @@ export class TileManager {
     }
 
     private unloadTile(tile: Tile) {
+        this.diagnosticTrace?.event('content-evicted', tile);
         if (tile.loadToken) {
             tile.loadToken.cancelled = true;
             tile.loadToken.controller?.abort();
@@ -2122,6 +2142,7 @@ export class TileManager {
 
         if (this.walkingActive) stats.walk = this.walking.getStats();
         this.stats = stats;
+        this.diagnosticTrace?.sample(stats, this.root.getWorldTransform().data, this.focusDirection);
     }
 
     /**
@@ -2517,8 +2538,13 @@ export class TileManager {
      * Номера снимаем и с самих тайлов, включая внешние тайлсеты, — иначе подписи на сцене
      * остались бы от прошлого эпизода и соврали бы. Уже доехавшие тайлы становятся фоном
      * нового эпизода: с нулевым номером они не считаются поздними и никуда не пропадают.
+     * @param context - Effective navigation and loading settings at the recording start.
      */
-    resetLoadHistory() {
+    resetLoadHistory(context?: TileDebugContext) {
+        this.recordingStartMs = performance.now();
+        this.diagnosticTrace = new TileDebugTrace(this.recordingStartMs);
+        this.diagnosticTrace.event('recording-start');
+        if (context) this.diagnosticTrace.context(context);
         this.loadCounter = 0;
         this.loadViews.length = 0;
         this.recordedSelections.length = 0;
@@ -2528,6 +2554,8 @@ export class TileManager {
         this.lodCounters.clear();
         this.replayLimit = -1;
         const walk = (tile: Tile) => {
+            if (tile.state !== TILE_UNLOADED) this.diagnosticTrace?.event(`baseline-${tile.state}`, tile);
+            if (tile.implicit?.pending) this.diagnosticTrace?.event('baseline-hierarchy-loading', tile);
             tile.loadSequence = 0;
             tile.loadTime = 0;
             tile.lodSequence = 0;
@@ -2539,7 +2567,6 @@ export class TileManager {
         if (this.rootTile) {
             walk(this.rootTile);
         }
-        this.recordingStartMs = performance.now();
         // Only the currently visible cached tiles belong to the initial state. Other cached
         // tiles are stamped later, when camera movement selects them for the first time.
         this.prevSelection.forEach((tile) => {
@@ -2553,6 +2580,7 @@ export class TileManager {
     releaseRecordedSelections() {
         this.recordedSelections.length = 0;
         this.recordedTiles.clear();
+        this.diagnosticTrace = null;
     }
 
     /** Finish the real-time episode at the exact Stop instant. */
@@ -2560,8 +2588,60 @@ export class TileManager {
         if (this.recordingStartMs === null) return;
         this.recordFrame();
         this.recordingDuration = this.recordingElapsed();
+        this.diagnosticTrace?.stop();
         this.recordingStartMs = null;
         this.replayEndWorld = this.camera.getWorldTransform().clone();
+    }
+
+    /**
+     * Capture effective settings during recording, without using the UI observer here.
+     * @param context - Effective navigation and loading settings for this update.
+     */
+    setDiagnosticContext(context: TileDebugContext) {
+        this.diagnosticTrace?.context(context);
+    }
+
+    /**
+     * @param timeSeconds - Replay time in seconds; omitted to use the final context.
+     * @returns Effective recorded settings at the replay cursor, or the final settings.
+     */
+    getRecordedContext(timeSeconds = Number.POSITIVE_INFINITY) {
+        return this.diagnosticTrace?.contextAt(timeSeconds * 1000) ?? null;
+    }
+
+    /** @returns A portable diagnostic snapshot; timestamps share a millisecond origin. */
+    getDiagnosticRecording() {
+        if (!this.diagnosticTrace) return null;
+        return {
+            format: 'h3d-tile-debug',
+            version: 1,
+            timeUnit: 'ms',
+            durationMs: this.recordingElapsed() * 1000,
+            coordinateSystem: 'viewer-world-y-up',
+            matrixLayout: 'column-major',
+            metrics: { cameraHzMax: 60,
+                statsIntervalMs: 100,
+                frameTiming: 'application update intervals, not GPU timings',
+                requestTiming: 'queue/start/ready includes transfer, decode and attachment',
+                residentBytes: 'decoded resident content; not transferred bytes' },
+            options: { ...this.options,
+                interactiveLoading: this.interactive,
+                maxPendingRequests: Number.isFinite(this.maxPendingRequests) ? this.maxPendingRequests : null,
+                maxCachedBytes: this.maxCachedBytes,
+                minimumRenderableDepth: this.minimumRenderableDepth },
+            ...this.diagnosticTrace.snapshot(),
+            cameras: this.loadViews.map(view => ({ tMs: view.time * 1000,
+                world: Array.from(view.world.data),
+                viewProjection: Array.from(view.viewProj.data),
+                position: view.cameraPos.toArray(),
+                viewportHeight: view.viewportHeight,
+                sseDenominator: view.sseDenominator })),
+            selections: this.recordedSelections.map(slice => ({ tMs: slice.time * 1000, tileIds: slice.tiles.map(tile => tile.id) })),
+            replayLimits: { cameras: LOAD_VIEW_HISTORY_LIMIT,
+                selections: LOAD_VIEW_HISTORY_LIMIT,
+                cameraLimitReached: this.loadViews.length >= LOAD_VIEW_HISTORY_LIMIT,
+                selectionLimitReached: this.recordedSelections.length >= LOAD_VIEW_HISTORY_LIMIT }
+        };
     }
 
     /**

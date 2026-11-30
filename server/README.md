@@ -72,6 +72,18 @@ Open `http://127.0.0.1:43498/` and paste a public link into the model URL field,
 `?load=` with the URL encoded as one query parameter. A project with several models
 shows a model selector. `dataset=<dataset UUID>` in the public link preserves a choice.
 
+The viewer opts into `resolve&view=1` to read the project's saved initial camera. The
+adapter reads `/structures` with the same public access link, extracts only the project
+root's `defaultPointOfView`, validates its ECEF position/direction/up vectors and caches
+the result for 60 seconds. Missing or inaccessible camera data does not fail the model.
+The viewer converts this pose with the model's source frame; explicit embed camera
+settings take priority. Importing a tour does not automatically replace this initial view.
+For a dataset explicitly declared `LOCALCS`, `resolve&view=1` also returns
+`localCoordinates: true`. Geoscan renders those source coordinates in ENU at WGS84
+longitude 0, latitude 0, height 0 while saving the camera in ECEF. The viewer inverts
+that frame first: `(ECEF y, ECEF z, ECEF x - 6378137)` for positions, and the same
+axis permutation without translation for direction/up. It does not guess from size.
+
 Run server tests with `node --test server/geoscan.test.mjs`.
 
 ## Production

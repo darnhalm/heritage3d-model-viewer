@@ -289,7 +289,8 @@ class App extends React.Component<{ observer: Observer }> {
         // иначе на хосте текст сам прокручивается к «точке интереса 1» при открытии.
         const embed = this.state?.ui?.embed;
         const tourPlayerShown = !(embed?.enabled && !embed?.tour);
-        if (tourPlayerShown && poiList !== prevPoiList && poiList !== '[]' && !activeId) {
+        const preserveProjectView = !!this.state?.scene?.representations?.geoscanSource && !playing;
+        if (tourPlayerShown && !preserveProjectView && poiList !== prevPoiList && poiList !== '[]' && !activeId) {
             const firstPoi = this.getPoiList()[0];
             if (firstPoi?.id) {
                 window.viewer?.focusPoi?.(String(firstPoi.id));

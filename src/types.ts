@@ -16,6 +16,8 @@ export interface File {
     resourceVersion?: string,
     loadSignal?: AbortSignal,
     geoscanType?: 'CESIUM_TILES_3TZ' | 'CESIUM_TILES' | 'COPC_LAZ',
+    geoscanInitialCamera?: { position: [number, number, number]; direction: [number, number, number]; up: [number, number, number] },
+    geoscanLocalCoordinates?: boolean,
     archiveFetch?: (input: string, init?: Parameters<typeof fetch>[1]) => Promise<Response>
 }
 

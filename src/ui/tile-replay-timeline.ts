@@ -44,6 +44,7 @@ type TimelineLabels = {
     stepForward: string;
     loop: string;
     recordAgain: string;
+    exportTrace: string;
     milestoneTitle: string;
     lastMilestoneTitle: string;
     now: string;
@@ -63,6 +64,7 @@ type TimelineCallbacks = {
     onFps: (fps: number) => void;
     onToggleLoop: () => void;
     onRecordAgain: () => void;
+    onExport: () => void;
     onScrub: (value: number) => void;
     onRequestRender: () => void;
 };
@@ -253,6 +255,19 @@ class TileReplayTimeline {
         zoomInIcon.setAttribute('aria-hidden', 'true');
         zoomIn.appendChild(zoomInIcon);
         settings.appendChild(zoomIn);
+        const exportButton = document.createElement('button');
+        exportButton.type = 'button';
+        exportButton.id = 'tile-debug-export';
+        exportButton.className = 'measure-export-button';
+        exportButton.style.flex = '0 0 24px';
+        exportButton.title = labels.exportTrace;
+        exportButton.setAttribute('aria-label', labels.exportTrace);
+        const exportIcon = document.createElement('span');
+        exportIcon.className = 'measure-export-icon';
+        exportIcon.setAttribute('aria-hidden', 'true');
+        exportButton.appendChild(exportIcon);
+        exportButton.addEventListener('click', callbacks.onExport);
+        settings.appendChild(exportButton);
         spacer.appendChild(settings);
         controls.appendChild(spacer);
         panel.appendChild(controls);

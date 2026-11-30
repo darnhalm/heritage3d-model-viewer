@@ -36,6 +36,10 @@ const fixture = (options = {}) => {
                 return Response.json({ teamUid: team, projectUid: project });
             }
             assert.equal(url.searchParams.get('access'), access);
+            if (url.pathname.endsWith('/structures')) {
+                if (options.viewDenied) return new Response(null, { status: 403 });
+                return new Response(options.viewText ?? '', { headers: { 'content-type': 'application/stream+json' } });
+            }
             if (/\/download\/presign\/tileset\.(3tz|copc\.laz)$/.test(url.pathname)) {
                 signatures++;
                 const date = new Date(time).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
@@ -54,8 +58,8 @@ const fixture = (options = {}) => {
                 const start = Number(startText), end = Math.min(Number(endText), bytes.length - 1);
                 return new Response(bytes.slice(start, end + 1), { status: 206, headers: { 'content-range': `bytes ${start}-${end}/${bytes.length}` } });
             }
-            return Response.json({ projectInfo: { name: 'Kizhi' }, structure: { datasets: options.empty ? [] : options.datasets ?? [
-                { datasetUid: dataset, name: 'Kizhi.3tz', visualData: { dataUid: data, type: 'CESIUM_TILES_3TZ', status: 'COMPLETED', sizeInBytes: bytes.length } },
+            return Response.json({ projectInfo: { name: 'Kizhi', coordinateSystemInfo: options.localCoordinates ? [{ uid: team, type: 'LOCALCS' }] : [] }, structure: { datasets: options.empty ? [] : options.datasets ?? [
+                { datasetUid: dataset, coordinateSystemUid: team, name: 'Kizhi.3tz', visualData: { dataUid: data, type: 'CESIUM_TILES_3TZ', status: 'COMPLETED', sizeInBytes: bytes.length } },
                 { datasetUid: team, name: 'Tour', properties: { isPresentation: options.tour ? 'true' : 'false', color: '#e0a642' }, sourceData: { type: 'GEOJSON' }, visualData: { dataUid: project, type: null, status: 'COMPLETED' } }
             ] } });
         }
@@ -340,4 +344,40 @@ test('versioned catalogs expose only public generation IDs and reject changed by
     assert.equal(f.assets(), 0);
     wrong.searchParams.set('version', data);
     assert.equal((await f.handle(new Request(wrong, { headers: { origin, range: 'bytes=0-9' } }))).status, 206);
+});
+
+test('optional scene view reads only the project root and coalesces cached structure requests', async () => {
+    const view = { destination: [6378147, 5, 10], orientation: { direction: [-1, 0, 0], up: [0, 0, 1] } };
+    const body = [{ uid: dataset, properties: { defaultPointOfView: JSON.stringify({ ...view, destination: [1, 2, 3] }) } },
+        { uid: project, properties: { defaultPointOfView: JSON.stringify(view), unrelated: 'do not expose' } }].map(row => JSON.stringify(row)).join('\n');
+    const f = fixture({ viewText: body });
+    const url = new URL(requestFor().url); url.searchParams.set('view', '1');
+    const responses = await Promise.all([f.handle(new Request(url, { headers: { origin } })), f.handle(new Request(url, { headers: { origin } }))]);
+    for (const response of responses) {
+        assert.equal(response.status, 200);
+        const result = await response.json();
+        assert.deepEqual(result.initialCamera, { position: view.destination, ...view.orientation });
+        assert.equal(JSON.stringify(result).includes('unrelated'), false);
+    }
+    assert.equal(f.calls.filter(call => call.url.pathname.endsWith('/structures')).length, 1);
+});
+
+test('absent, invalid and denied default views never prevent loading the project', async () => {
+    for (const options of [{}, { viewDenied: true }, { viewText: 'not json' },
+        { viewText: JSON.stringify({ uid: project, properties: { defaultPointOfView: JSON.stringify({ destination: [1, 2, 3], orientation: { direction: [0, 0, 0], up: [0, 0, 1] } }) } }) }]) {
+        const f = fixture(options), url = new URL(requestFor().url); url.searchParams.set('view', '1');
+        const response = await f.handle(new Request(url, { headers: { origin } }));
+        assert.equal(response.status, 200);
+        const data = await response.json();
+        assert.equal(data.initialCamera, undefined); assert.equal(data.datasets.length, 1);
+    }
+});
+
+test('local camera coordinates are selected from the dataset CRS and do not change the legacy resolve schema', async () => {
+    const f = fixture({ localCoordinates: true });
+    const url = new URL(requestFor().url); url.searchParams.set('view', '1');
+    const data = await (await f.handle(new Request(url, { headers: { origin } }))).json();
+    assert.equal(data.datasets[0].localCoordinates, true);
+    const legacy = await (await f.handle(requestFor())).json();
+    assert.equal(legacy.datasets[0].localCoordinates, undefined);
 });

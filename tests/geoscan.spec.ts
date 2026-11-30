@@ -32,7 +32,8 @@ test.beforeAll(async () => {
 });
 
 const mockGeoscan = async (page: Page, multiple = false, error?: string, transientFailures = 0, tourPoints: unknown[] = [], options: {
-    alternate?: Uint8Array; beforeArchive?: (id: string) => Promise<void>; failDataset?: string
+    alternate?: Uint8Array; beforeArchive?: (id: string) => Promise<void>; failDataset?: string;
+    initialCamera?: { position: number[]; direction: number[]; up: number[] }; localCoordinates?: boolean
 } = {}) => {
     const ranges: string[] = [];
     const failedRanges: string[] = [];
@@ -45,8 +46,8 @@ const mockGeoscan = async (page: Page, multiple = false, error?: string, transie
         expect(url.searchParams.get('source')).toContain(source);
         if (url.searchParams.get('action') === 'resolve') {
             if (error) { await route.fulfill({ status: 403, json: { error } }); return; }
-            await route.fulfill({ json: { name: 'Kizhi', source, datasets: [
-                { id: dataset, name: 'Kizhi' }, ...(multiple ? [{ id: second, name: 'Church interior' }] : [])
+            await route.fulfill({ json: { name: 'Kizhi', source, initialCamera: options.initialCamera, datasets: [
+                { id: dataset, name: 'Kizhi', localCoordinates: options.localCoordinates }, ...(multiple ? [{ id: second, name: 'Church interior' }] : [])
             ] } });
             return;
         }
@@ -598,4 +599,61 @@ test('project model widget appears with the central toolbar after the first scen
     await page.evaluate(() => (window as any).viewer.resetScene());
     await expect(page.locator('#popup-buttons-parent')).toBeHidden();
     await expect(page.locator('.viewport-representation-switcher')).toBeHidden();
+});
+
+test('saved Geoscan camera preserves direction and roll and is not replaced by the imported tour', async ({ page }) => {
+    const camera = { position: [8, -12, 20], direction: [0, 1, -1], up: [1, 1, 1] };
+    await page.addInitScript(() => localStorage.setItem('h3d.tour.v1.seen', '1'));
+    await mockGeoscan(page, false, undefined, 0, [{
+        id: 'tour:first', title: 'First tour point', color: '#e0a642', coordinates: [0, 0, 0],
+        camera: { position: [6378147, 5, 0], direction: [-1, 0, 0], up: [0, 0, 1] }
+    }], { initialCamera: camera });
+    await page.goto(`/?webgl&load=${encodeURIComponent(source)}`);
+    await page.waitForFunction(() => JSON.parse((window as any).viewer?.observer.get('poi.list') ?? '[]').length === 1);
+    await page.waitForTimeout(200);
+    const result = await page.evaluate((camera) => {
+        const v = (window as any).viewer, V = v.camera.getPosition().constructor, m = v.tileManager.getSourceToWorldTransform();
+        const position = m.transformPoint(new V(camera.position));
+        const direction = m.transformVector(new V(camera.direction)).normalize();
+        const up = m.transformVector(new V(camera.up)).normalize();
+        return { positionError: v.cameraControls.getPosition().distance(position), directionError: v.camera.forward.distance(direction),
+            upError: v.camera.up.distance(up), activeId: v.observer.get('poi.activeId'), roll: v.cameraControls.getRoll(), error: v.observer.get('ui.error') };
+    }, camera);
+    expect(result.positionError).toBeLessThan(0.0001);
+    expect(result.directionError).toBeLessThan(0.0001);
+    expect(result.upError).toBeLessThan(0.0001);
+    expect(Math.abs(result.roll)).toBeGreaterThan(1);
+    expect(result.activeId || '').toBe('');
+    expect(result.error).toBeNull();
+});
+
+test('an explicit embed camera takes priority over the saved Geoscan camera', async ({ page }) => {
+    const saved = { position: [8, -12, 20], direction: [0, 1, -1], up: [1, 1, 1] };
+    const embedded = { version: 1, camera: { position: [-990, -980, 990], focus: [-1000, -1000, 1000] } };
+    await page.addInitScript(() => localStorage.setItem('h3d.tour.v1.seen', '1'));
+    await mockGeoscan(page, false, undefined, 0, [], { initialCamera: saved });
+    await page.goto(`/?webgl&embed=1&load=${encodeURIComponent(source)}&sceneView=${encodeURIComponent(JSON.stringify(embedded))}`);
+    await waitForTile(page);
+    const pose = await page.evaluate(() => {
+        const v = (window as any).viewer;
+        return { position: v.cameraControls.getPosition().toArray(), focus: v.cameraControls.getFocus().toArray() };
+    });
+    expect(pose).toEqual(embedded.camera);
+});
+
+test('LOCALCS scenes invert Geoscan virtual ENU framing before applying the model transform', async ({ page }) => {
+    const camera = { position: [6378157, 8, -12], direction: [-1, 0, 1], up: [1, 1, 1] };
+    await page.addInitScript(() => localStorage.setItem('h3d.tour.v1.seen', '1'));
+    await mockGeoscan(page, false, undefined, 0, [], { initialCamera: camera, localCoordinates: true });
+    await page.goto(`/?webgl&load=${encodeURIComponent(source)}`);
+    await waitForTile(page);
+    const errors = await page.evaluate(() => {
+        const v = (window as any).viewer, V = v.camera.getPosition().constructor, m = v.tileManager.getSourceToWorldTransform();
+        return { position: v.cameraControls.getPosition().distance(m.transformPoint(new V(8, -12, 20))),
+            direction: v.camera.forward.distance(m.transformVector(new V(0, 1, -1)).normalize()),
+            up: v.camera.up.distance(m.transformVector(new V(1, 1, 1)).normalize()) };
+    });
+    expect(errors.position).toBeLessThan(0.0001);
+    expect(errors.direction).toBeLessThan(0.0001);
+    expect(errors.up).toBeLessThan(0.0001);
 });
