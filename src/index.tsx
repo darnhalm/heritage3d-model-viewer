@@ -184,6 +184,8 @@ const observerData: ObserverData = {
         ssao: false,
         ssaoIntensity: 0.5,
         ssaoRadius: 30,
+        autoDof: false,
+        dofStrength: 0.7,
         colorLutName: '',
         colorLutIntensity: 1,
         colorLutKind: 'strip',

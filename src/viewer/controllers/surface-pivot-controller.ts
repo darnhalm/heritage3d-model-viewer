@@ -49,6 +49,8 @@ type SurfacePivotControllerArgs = {
     pickSurfaceSync: (x: number, y: number) => Vec3 | null;
     /** Notify the tile-debug recorder only after a drag has resolved to a real surface point. */
     onSurfaceGesture?: (gesture: SurfaceGesture, point: Vec3) => void;
+    /** Reuse the wheel's existing surface hit for autofocus; no additional pick. */
+    onZoomFocus?: (point: Vec3 | null) => void;
 };
 
 /** Как долго точка под курсором считается свежей внутри одной серии прокруток, мс. */
@@ -82,6 +84,8 @@ class SurfacePivotController {
     private readonly pickSurfaceSync: (x: number, y: number) => Vec3 | null;
 
     private readonly onSurfaceGesture?: (gesture: SurfaceGesture, point: Vec3) => void;
+
+    private readonly onZoomFocus?: (point: Vec3 | null) => void;
 
     private state: SurfacePivotState = { state: 'idle' };
 
@@ -188,6 +192,7 @@ class SurfacePivotController {
         this.picker = args.picker;
         this.pickSurfaceSync = args.pickSurfaceSync;
         this.onSurfaceGesture = args.onSurfaceGesture;
+        this.onZoomFocus = args.onZoomFocus;
         this.cameraControls = args.cameraControls;
         this.canStart = args.canStart;
         this.mouseButtonsInverted = args.mouseButtonsInverted;
@@ -215,6 +220,7 @@ class SurfacePivotController {
     private onWheel = (event: WheelEvent) => {
         if (!this.canStart()) {
             this.cameraControls.setSurfaceZoomTarget(null);
+            this.onZoomFocus?.(null);
             return;
         }
         const rect = this.canvas.getBoundingClientRect();
@@ -230,6 +236,7 @@ class SurfacePivotController {
             return;
         }
         const point = this.pickSurfaceSync(x, y);
+        this.onZoomFocus?.(point);
         this.cameraControls.setSurfaceZoomTarget(point);
         this.zoomTarget = point ? { x, y, at: now } : null;
     };

@@ -153,6 +153,7 @@ import { MeasurementController, PoiController, SelectionController, MicrophoneCo
 import { CachedMeshGeometry, getCachedMeshGeometry, intersectMeshTriangles, intersectMeshTrianglesDetailed } from './viewer/controllers/mesh-raycast';
 import { WalkPlacementController } from './viewer/controllers/walk-placement-controller';
 import { SettingsService } from './viewer/settings-service';
+import { SurfaceFocus } from './viewer/surface-focus';
 import { TileClipBounds } from './viewer/tile-clip-bounds';
 /**
  * Во сколько раз мельче рисуется сцена, пока камера движется.
@@ -865,6 +866,8 @@ class Viewer {
     private tileClipMeshCache: { manager: TileManager; meshes: MeshInstance[] } | null = null;
 
     private tileClipBounds = new TileClipBounds();
+
+    private readonly surfaceFocus = new SurfaceFocus();
 
     /** Invalidates an archive that is still opening when the user selects another scene. */
     private tilesetLoadGeneration = 0;
@@ -2240,7 +2243,8 @@ class Viewer {
             renderNextFrame: this.renderNextFrame.bind(this),
             // Ленивая ссылка: контроллер измерений создаётся следом, а зовётся это уже в рантайме.
             pickSurfaceSync: (x, y) => this.measurementController?.pickSurfacePoint(x, y) ?? null,
-            onSurfaceGesture: (gesture, point) => this.recordSurfaceNavigationEvent(gesture, point)
+            onSurfaceGesture: (gesture, point) => this.recordSurfaceNavigationEvent(gesture, point),
+            onZoomFocus: point => this.surfaceFocus.setPoint(point)
         });
         this.measurementController = new MeasurementController({
             canvas: this.canvas,
@@ -2720,6 +2724,7 @@ class Viewer {
      * @param point - Resolved world-space point on the visible surface.
      */
     private recordSurfaceNavigationEvent(type: SurfaceNavigationEvent['type'], point: Vec3) {
+        this.surfaceFocus.setPoint(point);
         // Навигация по поверхности уже нашла точку под курсором — полоса масштаба берёт её
         // даром вместо собственного рейкаста. На тяжёлой сцене это разница между «после
         // каждой остановки камеры считаем треугольники» и «не считаем вовсе».
@@ -2730,6 +2735,12 @@ class Viewer {
         this.surfaceNavigationEvents.push({ type, time, point: point.clone() });
         this.tileReplayTimeline?.invalidate();
         this.renderNextFrame();
+    }
+
+    private resetSurfaceFocus() {
+        const active = this.surfaceFocus.active;
+        this.surfaceFocus.clear();
+        if (active) this.destroyRenderTargets();
     }
 
     private activeSurfaceNavigationEvent(): SurfaceNavigationEvent | null {
@@ -2883,10 +2894,11 @@ class Viewer {
     private isPostProcessingRequested(): boolean {
         if (this.hdrSurface) {
             return this.observer.get('camera.taa') === true ||
-            this.observer.get('camera.ssao') === true || this.observer.get('camera.multisample') === true;
+                this.observer.get('camera.ssao') === true || this.observer.get('camera.multisample') === true || this.surfaceFocus.active;
         }
         return this.observer.get('camera.taa') === true ||
             this.observer.get('camera.ssao') === true ||
+            this.surfaceFocus.active ||
             this.colorLutTexture !== null;
     }
 
@@ -2940,6 +2952,14 @@ class Viewer {
         // RCAS remains our final, existing sharpening pass. Running both sharpeners would create halos.
         frame.rendering.sharpness = 0;
         frame.taa.enabled = taa;
+        frame.dof.enabled = this.surfaceFocus.active && !this.isCapturingCoverImage && !this.isCapturingTopDown;
+        frame.dof.nearBlur = false;
+        frame.dof.focusDistance = this.surfaceFocus.distance;
+        frame.dof.focusRange = this.surfaceFocus.range;
+        frame.dof.blurRadius = 6 * this.surfaceFocus.strength * Math.max(0, Math.min(1, Number(this.observer.get('camera.dofStrength')) || 0));
+        frame.dof.highQuality = false;
+        frame.dof.blurRings = 3;
+        frame.dof.blurRingPoints = 4;
         if (this.observer.get('camera.ssao') !== true) {
             frame.ssao.type = SSAOTYPE_NONE;
         } else if (this.hdrSurface || this.observer.get('scene.isTileset') === true) {
@@ -3284,6 +3304,8 @@ class Viewer {
                 this.destroyRenderTargets();
                 this.renderNextFrame();
             },
+            'camera.autoDof': () => this.renderNextFrame(),
+            'camera.dofStrength': () => this.renderNextFrame(),
             'camera.ssaoIntensity': () => {
                 this.renderNextFrame();
             },
@@ -4242,6 +4264,7 @@ class Viewer {
 
     // reset the viewer, unloading resources
     resetScene() {
+        this.resetSurfaceFocus();
         this.stopCameraFlyTransition();
         this.clearHdrSurface();
         const app = this.app;
@@ -8164,6 +8187,7 @@ class Viewer {
                 this.observer.set(`debug.${key}`, false);
             }
             this.observer.set('debug.tileReplay', -1);
+            this.resetSurfaceFocus();
             this.tileManager = manager;
             this.representationCandidate = null;
             this.representationRequest = null;
@@ -8837,6 +8861,7 @@ class Viewer {
     private handleTileChange(transformChanged = false) {
         this.tileClipMeshCache = null;
         if (transformChanged && this.tileManager) {
+            this.resetSurfaceFocus();
             this.sceneBounds.copy(this.tileManager.bounds);
             this.dynamicSceneBounds.copy(this.tileManager.bounds);
             this.dirtyBounds = true;
@@ -8861,6 +8886,7 @@ class Viewer {
     }
 
     private destroyTileManager() {
+        this.resetSurfaceFocus();
         this.tileClipMeshCache = null;
         this.tileClipBounds = new TileClipBounds();
         this.geoscanInitialView = null;
@@ -9608,6 +9634,7 @@ class Viewer {
     }
 
     setCenterScene(value: boolean) {
+        this.resetSurfaceFocus();
         const positionOffset = this.sceneTransform.position;
         this.sceneRoot.setLocalPosition(positionOffset[0], positionOffset[1], positionOffset[2]);
         this.sceneRoot.setLocalEulerAngles(this.sceneTransform.rotation[0], this.sceneTransform.rotation[1], this.sceneTransform.rotation[2]);
@@ -10174,6 +10201,20 @@ class Viewer {
         // Disabled controls still consume pointer/key deltas during a programmed flight.
         // Letting them accumulate until the final frame causes a jump on handover.
         this.cameraControls.update(deltaTime);
+        // Export cameras temporarily leave the view; keep its focus until the view is restored.
+        if (!this.isCapturingCoverImage && !this.isCapturingTopDown) {
+            if (this.cameraControls.mode === 'walk') this.surfaceFocus.setPoint(null);
+            const hadDof = this.surfaceFocus.active;
+            const unitScale = Number(this.observer.get('measure.unitScale'));
+            const dofEnabled = this.observer.get('camera.autoDof') === true &&
+                Number(this.observer.get('camera.dofStrength')) > 0 && this.cameraControls.mode !== 'walk' &&
+                this.camera.camera.projection === 0 && !this.activeSceneCamera &&
+                (!!this.tileManager || this.meshInstances.length > 0);
+            const focusChanged = this.surfaceFocus.update(this.camera.camera, deltaTime,
+                Number.isFinite(unitScale) && unitScale > 0 ? unitScale : 1, dofEnabled);
+            if (hadDof !== this.surfaceFocus.active) this.destroyRenderTargets();
+            if (focusChanged) this.renderNextFrame();
+        }
         if (this.observer.get('debug.tileRecording')) {
             this.tileManager?.setDiagnosticContext(this.tileDiagnosticContext());
             this.tileManager?.recordFrame();

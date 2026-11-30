@@ -1,0 +1,169 @@
+import { expect, test } from '@playwright/test';
+
+test('surface autofocus follows axial depth and calibration, eases out and releases invisible targets', async ({ page }) => {
+    await page.goto('/?webgl&load=static%2Ftest-assets%2FBoxTextured.glb');
+    await page.waitForFunction(() => (window as any).viewer?.meshInstances.length > 0);
+    const result = await page.evaluate(() => {
+        const v = (window as any).viewer, V = v.camera.getPosition().constructor;
+        v.cameraControls.enabled = false;
+        v.cameraControls.reset(new V(0, 0, -1), new V());
+        const focus = new v.surfaceFocus.constructor(), camera = v.camera.camera;
+        focus.setPoint(new V(0.02, 0, -0.2));
+        focus.update(camera, 1 / 60, 1, true);
+        const first = focus.strength;
+        for (let i = 0; i < 60; i++) focus.update(camera, 1 / 60, 1, true);
+        const close = { strength: focus.strength, distance: focus.distance, range: focus.range };
+        focus.setPoint(new V(0, 0, -3));
+        for (let i = 0; i < 60; i++) focus.update(camera, 1 / 60, 1, true);
+        const far = focus.active;
+        focus.setPoint(new V(0, 0, 0.2));
+        focus.update(camera, 1 / 60, 1, true);
+        const behind = focus.active;
+        focus.setPoint(new V(10, 0, -0.2));
+        focus.update(camera, 1 / 60, 1, true);
+        const offscreen = focus.active;
+        focus.setPoint(new V(0, 0, -0.0002));
+        for (let i = 0; i < 60; i++) focus.update(camera, 1 / 60, 1000, true);
+        const calibrated = { strength: focus.strength, distance: focus.distance, range: focus.range };
+        focus.update(camera, 1 / 60, 1000, false);
+        return { first, close, far, behind, offscreen, calibrated, disabled: focus.active };
+    });
+    expect(result.first).toBeGreaterThan(0);
+    expect(result.first).toBeLessThan(1);
+    expect(result.close.strength).toBe(1);
+    expect(result.close.distance).toBeCloseTo(0.2, 6);
+    expect(result.far).toBe(false);
+    expect(result.behind).toBe(false);
+    expect(result.offscreen).toBe(false);
+    expect(result.calibrated.strength).toBe(1);
+    expect(result.calibrated.distance).toBeCloseTo(0.0002, 7);
+    expect(result.disabled).toBe(false);
+});
+
+for (const backend of ['webgl', 'webgpu']) {
+    test(`close surface stays sharp while the background blurs; walking and retreat release the effect (${backend})`, async ({ page }) => {
+        await page.addInitScript(() => localStorage.setItem('h3d.tour.v1.seen', '1'));
+        if (backend === 'webgpu') {
+            await page.goto('/');
+            const available = await page.evaluate(async () => !!(navigator as any).gpu && !!await (navigator as any).gpu.requestAdapter().catch(() => null));
+            test.skip(!available, 'No WebGPU adapter on this machine');
+        }
+        const errors: string[] = [];
+        page.on('pageerror', error => errors.push(error.message));
+        await page.goto(`/?${backend}&load=static%2Ftest-assets%2FBoxTextured.glb`);
+        await page.waitForFunction(() => (window as any).viewer?.meshInstances.length > 0 && !(window as any).viewer.observer.get('ui.spinner'));
+        await page.evaluate(() => {
+            const v = (window as any).viewer, V = v.camera.getPosition().constructor;
+            const entity = v.entities[0];
+            const sourceMaterial = v.meshInstances[0].material;
+            const back = entity.clone();
+            entity.setLocalScale(0.1, 0.1, 0.1);
+            back.setLocalScale(8, 8, 8);
+            back.setLocalPosition(0, 0, -6);
+            const checker = document.createElement('canvas');
+            checker.width = checker.height = 1024;
+            const ctx = checker.getContext('2d')!;
+            const image = ctx.createImageData(1024, 1024);
+            for (let y = 0; y < 1024; y++) for (let x = 0; x < 1024; x++) {
+                const i = (y * 1024 + x) * 4, c = (x + y) % 2 ? 255 : 0;
+                image.data[i] = image.data[i + 1] = image.data[i + 2] = c;
+                image.data[i + 3] = 255;
+            }
+            ctx.putImageData(image, 0, 0);
+            const texture = new sourceMaterial.diffuseMap.constructor(v.app.graphicsDevice, {
+                width: 1024, height: 1024, mipmaps: false, minFilter: 0, magFilter: 0
+            });
+            texture.setSource(checker);
+            const material = sourceMaterial.clone();
+            material.useLighting = false;
+            material.useSkybox = false;
+            material.emissive.set(1, 1, 1);
+            material.emissiveMap = texture;
+            material.diffuseMap = null;
+            material.update();
+            const backMeshes = back.findComponents('render').flatMap((r: any) => r.meshInstances);
+            backMeshes.forEach((mi: any) => { mi.material = material; });
+            v.sceneContentRoot.addChild(back);
+            v.entities.push(back);
+            v.meshInstances.push(...backMeshes);
+            v.dirtyBounds = true;
+            v.observer.set('shadowCatcher.enabled', false);
+            v.observer.set('camera.hq', false);
+            v.observer.set('camera.fov', 40);
+            v.observer.set('measure.unitScale', 1);
+            v.observer.set('skybox.exposure', 0);
+            v.observer.set('debug.grid', false);
+            const frontMaterial = sourceMaterial.clone();
+            frontMaterial.useLighting = false;
+            frontMaterial.emissive.set(1, 1, 1);
+            frontMaterial.emissiveMap = sourceMaterial.diffuseMap;
+            frontMaterial.diffuseMap = null;
+            frontMaterial.update();
+            v.meshInstances[0].material = frontMaterial;
+            v.observer.set('camera.sharpness', 0);
+            v.observer.set('camera.dofStrength', 1);
+            v.cameraControls.reset(new V(0, 0, 0.05), new V(0, 0, 0.6));
+            v.cameraControls.enabled = false;
+            v.renderNextFrame();
+        });
+        const image = async () => {
+            const png = await page.screenshot();
+            return page.evaluate(async bytes => {
+                const bitmap = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: 'image/png' }));
+                const c = document.createElement('canvas'); c.width = bitmap.width; c.height = bitmap.height;
+                const ctx = c.getContext('2d')!; ctx.drawImage(bitmap, 0, 0); bitmap.close();
+                const p = ctx.getImageData(40, 180, 150, 250).data;
+                let sum = 0, squared = 0;
+                for (let i = 0; i < p.length; i += 4) { sum += p[i]; squared += p[i] ** 2; }
+                const n = p.length / 4, mean = sum / n;
+                return { contrast: Math.sqrt(squared / n - mean * mean),
+                    foreground: Array.from(ctx.getImageData(c.width / 2 - 45, c.height / 2 - 45, 90, 90).data) };
+            }, Array.from(png));
+        };
+        await page.waitForTimeout(200);
+        const before = await image();
+        expect(await page.evaluate(() => (window as any).viewer.postProcessingFrame)).toBeNull();
+        await page.evaluate(() => {
+            const v = (window as any).viewer, V = v.camera.getPosition().constructor;
+            v.observer.set('camera.autoDof', true);
+            v.recordSurfaceNavigationEvent('zoom', new V(0, 0, 0.05));
+            v.renderNextFrame();
+        });
+        await expect.poll(() => page.evaluate(() => (window as any).viewer.surfaceFocus.strength)).toBeGreaterThan(0.6);
+        const blurred = await image();
+        expect(blurred.contrast).toBeLessThan(before.contrast * 0.85);
+        let error = 0;
+        for (let i = 0; i < before.foreground.length; i++) error += (before.foreground[i] - blurred.foreground[i]) ** 2;
+        expect(Math.sqrt(error / before.foreground.length)).toBeLessThan(12);
+        expect(await page.evaluate(() => (window as any).viewer.postProcessingFrame.dof.nearBlur)).toBe(false);
+        const cover = await page.evaluate(async () => {
+            const png = await (window as any).viewer.captureCoverImage();
+            return png ? { size: png.length, signature: Array.from(png.slice(0, 8)) } : null;
+        });
+        expect(cover?.size).toBeGreaterThan(100);
+        expect(cover?.signature).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+        await expect.poll(() => page.evaluate(() => (window as any).viewer.postProcessingFrame?.dof.enabled)).toBe(true);
+        await page.evaluate(() => (window as any).viewer.observer.set('camera.taa', true));
+        await expect.poll(() => page.evaluate(() => {
+            const frame = (window as any).viewer.postProcessingFrame;
+            return frame?.dof.enabled && frame?.taa.enabled;
+        })).toBe(true);
+        await page.evaluate(() => (window as any).viewer.observer.set('camera.taa', false));
+        await page.evaluate(() => {
+            const v = (window as any).viewer, V = v.camera.getPosition().constructor;
+            v.cameraControls.reset(new V(0, 0, 0.05), new V(0, 0, 3));
+            v.renderNextFrame();
+        });
+        await expect.poll(() => page.evaluate(() => (window as any).viewer.postProcessingFrame === null)).toBe(true);
+        await page.evaluate(() => {
+            const v = (window as any).viewer, V = v.camera.getPosition().constructor;
+            v.cameraControls.reset(new V(0, 0, 0.05), new V(0, 0, 0.6));
+            v.recordSurfaceNavigationEvent('zoom', new V(0, 0, 0.05));
+            v.renderNextFrame();
+        });
+        await expect.poll(() => page.evaluate(() => (window as any).viewer.surfaceFocus.active)).toBe(true);
+        await page.evaluate(() => { (window as any).viewer.cameraControls.mode = 'walk'; (window as any).viewer.renderNextFrame(); });
+        await expect.poll(() => page.evaluate(() => (window as any).viewer.postProcessingFrame === null && !(window as any).viewer.surfaceFocus.active)).toBe(true);
+        expect(errors).toEqual([]);
+    });
+}

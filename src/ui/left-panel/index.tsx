@@ -716,6 +716,20 @@ class PostProcessingPanel extends React.Component <{ observerData: ObserverData,
                             value={camera.sharpness ?? 1}
                             setProperty={(value: number) => setProperty('camera.sharpness', value)} />
                     </span>
+                    <span title={t('Focus on a surface and move closer to softly blur the background. Walking stays sharp.', lang)} style={{ display: 'contents' }}>
+                        <Toggle
+                            label={t('Close-up background blur', lang)}
+                            value={camera.autoDof === true}
+                            setProperty={(value: boolean) => setProperty('camera.autoDof', value)} />
+                    </span>
+                    {camera.autoDof === true && <Slider
+                        label={t('Blur strength', lang)}
+                        precision={2}
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={camera.dofStrength ?? 0.7}
+                        setProperty={(value: number) => setProperty('camera.dofStrength', value)} />}
                     <ColorLutControl
                         name={lutName}
                         loadText={t('Load LUT', lang)}

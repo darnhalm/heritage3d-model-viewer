@@ -26,6 +26,10 @@ export const translations: Record<Lang, Record<string, string>> = {
         'simulation profile suffix': 'sim.',
         'The list contains author simulations and experimental compensation profiles; the profile purpose is shown after its name.':
             'The list contains author simulations and experimental compensation profiles; the profile purpose is shown after its name.',
+        'Close-up background blur': 'Close-up blur',
+        'Blur strength': 'Blur strength',
+        'Focus on a surface and move closer to softly blur the background. Walking stays sharp.':
+            'Focus on a surface and move closer to softly blur the background. Walking stays sharp.',
         'SSAO intensity': 'SSAO intensity',
         'SSAO radius': 'SSAO radius',
         'Color LUT must be a horizontal strip, for example 256 x 16 pixels.': 'Color LUT must be a horizontal strip, for example 256 x 16 pixels.',
@@ -575,6 +579,10 @@ export const translations: Record<Lang, Record<string, string>> = {
         'simulation profile suffix': 'сим.',
         'The list contains author simulations and experimental compensation profiles; the profile purpose is shown after its name.':
             'Список содержит предпросмотр для автора и экспериментальную компенсацию; назначение указано после названия профиля.',
+        'Close-up background blur': 'Размытие вблизи',
+        'Blur strength': 'Сила размытия',
+        'Focus on a surface and move closer to softly blur the background. Walking stays sharp.':
+            'Сфокусируйтесь на поверхности и приблизьтесь: задний план плавно размоется. При ходьбе всё остаётся резким.',
         'SSAO intensity': 'Сила SSAO',
         'SSAO radius': 'Радиус SSAO',
         'Color LUT must be a horizontal strip, for example 256 x 16 pixels.': 'Color LUT должна быть горизонтальной полосой, например 256 × 16 пикселей.',
@@ -1124,6 +1132,10 @@ export const translations: Record<Lang, Record<string, string>> = {
         'simulation profile suffix': '作者预览',
         'The list contains author simulations and experimental compensation profiles; the profile purpose is shown after its name.':
             '列表包含作者预览和实验性补偿，配置用途显示在名称之后。',
+        'Close-up background blur': '近景背景虚化',
+        'Blur strength': '虚化强度',
+        'Focus on a surface and move closer to softly blur the background. Walking stays sharp.':
+            '聚焦表面并靠近，背景将平滑虚化。步行模式保持清晰。',
         'SSAO intensity': 'SSAO 强度',
         'SSAO radius': 'SSAO 半径',
         'Color LUT must be a horizontal strip, for example 256 x 16 pixels.': 'Color LUT 必须是水平条带，例如 256 × 16 像素。',

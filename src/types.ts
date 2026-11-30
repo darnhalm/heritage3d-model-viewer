@@ -103,6 +103,9 @@ export interface ObserverData {
         ssaoIntensity?: number,
         /** Радиус выборки SSAO в экранном пространстве. */
         ssaoRadius?: number,
+        /** Autofocus blur for close surface inspection, disabled during walking. */
+        autoDof?: boolean,
+        dofStrength?: number,
         /** Имя загруженной LUT; сама локальная текстура в settings JSON не сохраняется. */
         colorLutName?: string,
         /** Сила применения LUT. */
