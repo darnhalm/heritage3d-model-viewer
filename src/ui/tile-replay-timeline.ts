@@ -6,6 +6,7 @@ import {
     stepTimelineZoom,
     type TimelineUnit
 } from './timeline-units';
+import type { TileDebugMode } from '../tiles/tile-manager';
 
 /** Отступ по краям дорожки: под крайние подписи и чтобы бегунок не срезался. */
 const PADDING = 20;
@@ -33,7 +34,8 @@ type TimelineState = {
     speed: number;
     displayUnit: TimelineUnit;
     fps: number;
-    scheme: 'lod' | 'resolution';
+    scheme: TileDebugMode;
+    maxLodDepth: number;
     milestones: Milestone[];
     surfaceEvents: SurfaceEvent[];
 };
@@ -350,7 +352,7 @@ class TileReplayTimeline {
         const glyph = this.playButton.querySelector('.material-symbols-outlined');
         if (glyph) glyph.textContent = state.playing ? 'pause' : 'play_arrow';
 
-        const key = `${this.area.clientWidth}|${this.zoom}|${state.duration}|${state.scheme}|${state.displayUnit}|${state.fps}|${
+        const key = `${this.area.clientWidth}|${this.zoom}|${state.duration}|${state.scheme}|${state.scheme === 'quality' ? state.maxLodDepth : ''}|${state.displayUnit}|${state.fps}|${
             state.milestones.map(m => `${m.depth}:${m.time}:${m.lastTime}`).join(',')}|${
             state.surfaceEvents.map(event => `${event.type}:${event.time}`).join(',')}`;
         if (key !== this.layoutKey) {
@@ -408,12 +410,13 @@ class TileReplayTimeline {
             }
         }
 
+        const qualityDepth = state.scheme === 'quality' ? state.maxLodDepth : undefined;
         state.milestones.forEach(({ depth, sequence, errorRatio, lastSequence, lastErrorRatio, time, lastTime }) => {
             const first = document.createElement('div');
             first.classList.add('time-label', 'key', 'first');
             first.style.left = `${at(time)}px`;
             first.style.backgroundColor = state.scheme === 'resolution' ?
-                resolutionColorCss(errorRatio) : lodColorCss(depth);
+                resolutionColorCss(errorRatio) : lodColorCss(depth, qualityDepth);
             const title = this.milestoneTitleTemplate
             .replace('{level}', String(depth))
             .replace('{frame}', String(sequence));
@@ -430,7 +433,7 @@ class TileReplayTimeline {
             last.classList.add('time-label', 'key', 'last');
             last.style.left = `${at(lastTime)}px`;
             last.style.borderColor = state.scheme === 'resolution' ?
-                resolutionColorCss(lastErrorRatio) : lodColorCss(depth);
+                resolutionColorCss(lastErrorRatio) : lodColorCss(depth, qualityDepth);
             const lastTitle = this.lastMilestoneTitleTemplate
             .replace('{level}', String(depth))
             .replace('{frame}', String(lastSequence));

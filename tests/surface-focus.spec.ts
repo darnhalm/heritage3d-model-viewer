@@ -16,6 +16,9 @@ test('surface autofocus follows axial depth and calibration, eases out and relea
         focus.setPoint(new V(0, 0, -3));
         for (let i = 0; i < 60; i++) focus.update(camera, 1 / 60, 1, true);
         const far = focus.active;
+        for (let i = 0; i < 60; i++) focus.update(camera, 1 / 60, 1, true, 5);
+        const extended = focus.strength;
+        focus.clear();
         focus.setPoint(new V(0, 0, 0.2));
         focus.update(camera, 1 / 60, 1, true);
         const behind = focus.active;
@@ -26,13 +29,14 @@ test('surface autofocus follows axial depth and calibration, eases out and relea
         for (let i = 0; i < 60; i++) focus.update(camera, 1 / 60, 1000, true);
         const calibrated = { strength: focus.strength, distance: focus.distance, range: focus.range };
         focus.update(camera, 1 / 60, 1000, false);
-        return { first, close, far, behind, offscreen, calibrated, disabled: focus.active };
+        return { first, close, far, extended, behind, offscreen, calibrated, disabled: focus.active };
     });
     expect(result.first).toBeGreaterThan(0);
     expect(result.first).toBeLessThan(1);
     expect(result.close.strength).toBe(1);
     expect(result.close.distance).toBeCloseTo(0.2, 6);
     expect(result.far).toBe(false);
+    expect(result.extended).toBeGreaterThan(0.5);
     expect(result.behind).toBe(false);
     expect(result.offscreen).toBe(false);
     expect(result.calibrated.strength).toBe(1);
@@ -167,3 +171,28 @@ for (const backend of ['webgl', 'webgpu']) {
         expect(errors).toEqual([]);
     });
 }
+
+test('close-up settings survive scene settings, model reset and reload', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('h3d.tour.v1.seen', '1'));
+    const load = async () => {
+        await page.goto('/?webgl&load=static%2Ftest-assets%2FBoxTextured.glb');
+        await page.waitForFunction(() => (window as any).viewer?.meshInstances.length && !(window as any).viewer.observer.get('ui.spinner'));
+    };
+    await load();
+    await page.locator('#panel-toggle').click();
+    const settings = page.locator('#settings-panel');
+    await settings.locator('.panel-option').filter({ hasText: 'Close-up blur' }).locator('.panel-value-boolean').click();
+    await expect(settings.getByText('Activation distance (m)', { exact: true })).toBeVisible();
+    await expect(page.locator('#postprocessing-panel').getByText('Close-up blur')).toHaveCount(0);
+    const stored = await page.evaluate(() => {
+        const v = (window as any).viewer;
+        v.observer.set('camera.dofStrength', 0.4);
+        v.observer.set('camera.dofDistance', 2.5);
+        v.settingsService.applyViewerSettings({ camera: { autoDof: false, dofStrength: 1, dofDistance: 0.5 } });
+        return v.settingsService.getSettingsData().camera;
+    });
+    for (const key of ['autoDof', 'dofStrength', 'dofDistance']) expect(stored).not.toHaveProperty(key);
+    await load();
+    expect(await page.evaluate(() => ['autoDof', 'dofStrength', 'dofDistance'].map(key =>
+        (window as any).viewer.observer.get('camera.' + key)))).toEqual([true, 0.4, 2.5]);
+});

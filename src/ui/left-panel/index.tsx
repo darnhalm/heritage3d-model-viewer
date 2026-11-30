@@ -19,6 +19,7 @@ import {
 import { DEFAULT_THEME_COLOR } from '../../theme';
 import { SetProperty, ObserverData, Option } from '../../types';
 import { Detail, Select, Slider, Toggle, ColorPickerControl, Numeric, NakedSlider } from '../components';
+import { CloseUpBlurControls } from '../components/close-up-blur-controls';
 
 /**
  * Делители разрешения сцены.
@@ -716,20 +717,6 @@ class PostProcessingPanel extends React.Component <{ observerData: ObserverData,
                             value={camera.sharpness ?? 1}
                             setProperty={(value: number) => setProperty('camera.sharpness', value)} />
                     </span>
-                    <span title={t('Focus on a surface and move closer to softly blur the background. Walking stays sharp.', lang)} style={{ display: 'contents' }}>
-                        <Toggle
-                            label={t('Close-up background blur', lang)}
-                            value={camera.autoDof === true}
-                            setProperty={(value: boolean) => setProperty('camera.autoDof', value)} />
-                    </span>
-                    {camera.autoDof === true && <Slider
-                        label={t('Blur strength', lang)}
-                        precision={2}
-                        min={0}
-                        max={1}
-                        step={0.05}
-                        value={camera.dofStrength ?? 0.7}
-                        setProperty={(value: number) => setProperty('camera.dofStrength', value)} />}
                     <ColorLutControl
                         name={lutName}
                         loadText={t('Load LUT', lang)}
@@ -1080,6 +1067,9 @@ const renderModeCategories = (
 
 class SettingsPanel extends React.Component <{ observerData: ObserverData, setProperty: SetProperty }> {
     shouldComponentUpdate(nextProps: Readonly<{ observerData: ObserverData; setProperty: SetProperty; }>): boolean {
+        const camera = nextProps.observerData.camera;
+        const previous = this.props.observerData.camera;
+        if (camera.autoDof !== previous.autoDof || camera.dofStrength !== previous.dofStrength || camera.dofDistance !== previous.dofDistance) return true;
         return JSON.stringify(nextProps.observerData.debug) !== JSON.stringify(this.props.observerData.debug) ||
                JSON.stringify(nextProps.observerData.theme) !== JSON.stringify(this.props.observerData.theme) ||
                nextProps.observerData.runtime?.activeDeviceType !== this.props.observerData.runtime?.activeDeviceType ||
@@ -1124,6 +1114,7 @@ class SettingsPanel extends React.Component <{ observerData: ObserverData, setPr
 
         return (
             <Panel headerText={t('Display', lang)} id='settings-panel' flexShrink={'0'} flexGrow={'0'} collapsible={false}>
+                <CloseUpBlurControls camera={props.observerData.camera} lang={lang} setProperty={props.setProperty} />
                 <ColorPickerControl
                     label={t('Theme color', lang)}
                     value={rgbToArr(props.observerData.theme?.primaryColor ?? DEFAULT_THEME_COLOR)}
@@ -2100,14 +2091,14 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
                                             нет намеренно: в отладке эти переключатели дёргают постоянно, и лишнее
                                             раскрытие стоило бы клика на каждом заходе. */}
                                         {materialActionButton(t('Color the model', lang), !!observerData?.debug?.tileLodColor, () => toggleObserverBoolean('debug.tileLodColor', !!observerData?.debug?.tileLodColor))}
-                                        {/* Схем всего две, и они общие для поверхностей и каркаса — поэтому
-                                            показываем их, когда включено любое из двух, а не только раскраска.
-                                            Двумя кнопками, а не списком: выбранная видна без раскрытия. */}
                                         {(observerData?.debug?.tileLodColor || observerData?.debug?.tileDebug) && (
                                             <div className='materials-layer-normals-row materials-layer-scheme-row'>
-                                                {materialActionButton(t('By LOD', lang), (observerData?.debug?.tileDebugMode ?? 'lod') !== 'resolution', () => setProperty('debug.tileDebugMode', 'lod'))}
+                                                {materialActionButton(t('By LOD', lang), (observerData?.debug?.tileDebugMode ?? 'lod') === 'lod', () => setProperty('debug.tileDebugMode', 'lod'))}
                                                 <span title={t('Colours tiles by how far their screen-space error is from the target: red is coarser than asked for, white is on target, blue is finer than needed.', lang)} style={{ display: 'contents' }}>
                                                     {materialActionButton(t('By Resolution', lang), observerData?.debug?.tileDebugMode === 'resolution', () => setProperty('debug.tileDebugMode', 'resolution'))}
+                                                </span>
+                                                <span title={t('Blue marks coarse LODs, green intermediate LODs and red the finest LOD.', lang)} style={{ display: 'contents' }}>
+                                                    {materialActionButton(t('Tile quality', lang), observerData?.debug?.tileDebugMode === 'quality', () => setProperty('debug.tileDebugMode', 'quality'))}
                                                 </span>
                                             </div>
                                         )}
@@ -2382,7 +2373,8 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
                                                 setProperty={(value: number[]) => getViewer()?.updatePoiColor?.(String(poi.id), arrToHex(value))}
                                             />
                                             {!poi.trigger && (
-                                                <div className='poi-description-field'>
+                                                <details className='poi-description-field' onClick={event => event.stopPropagation()}>
+                                                    <summary>{t('Description', lang)}</summary>
                                                     <TextAreaInput
                                                         class='poi-list-description'
                                                         value={String(poi.description ?? '')}
@@ -2390,7 +2382,7 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
                                                         resizable='vertical'
                                                         onChange={(value: unknown) => getViewer()?.updatePoiDescription?.(String(poi.id), String(value ?? '').slice(0, 636))}
                                                     />
-                                                </div>
+                                                </details>
                                             )}
                                             {!poi.trigger && (
                                                 <div className='poi-list-actions poi-list-actions-secondary'>

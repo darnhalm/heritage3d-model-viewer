@@ -67,6 +67,10 @@ for (const backend of ['webgl', 'webgpu']) {
             (window as any).viewer.renderNextFrame();
         });
         await expect.poll(async () => { const p = await pixel(); return p[2] - p[0]; }).toBeGreaterThan(30);
+        await page.evaluate(() => (window as any).viewer.observer.set('debug.tileDebugMode', 'quality'));
+        // A tileset with one LOD has a neutral green swatch in this scheme.
+        await expect.poll(async () => { const p = await pixel(); return p[1] - Math.max(p[0], p[2]); }).toBeGreaterThan(30);
+        await expect(page.locator('#tile-debug-hud')).toContainText('LOD 0');
         await page.evaluate(() => {
             (window as any).viewer.observer.set('debug.tileDebugMode', 'lod');
             (window as any).viewer.renderNextFrame();
@@ -76,3 +80,25 @@ for (const backend of ['webgl', 'webgpu']) {
         expect(errors).toEqual([]);
     });
 }
+
+test('tile quality uses the hierarchy range when only the root is visible', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('h3d.tour.v1.seen', '1'));
+    await page.route('**/quality-test/tileset.json', route => {
+        const root = { boundingVolume: { sphere: [0, 0, 0, 4] }, geometricError: 0,
+            content: { uri: '/static/test-assets/BoxTextured.glb' } };
+        const tree = [1, 2, 3, 4].reduce(child => ({ ...root, children: [child] }), root);
+        return route.fulfill({ json: { asset: { version: '1.1' }, geometricError: 1, root: tree } });
+    });
+    await page.goto('/?webgl&load=quality-test%2Ftileset.json');
+    await page.waitForFunction(() => (window as any).viewer?.tileManager?.getVisibleMeshInstances().length > 0);
+    await page.locator('#panel-toggle').click();
+    await page.locator('.left-panel-tab-materials').click();
+    await page.getByRole('button', { name: 'Color the model', exact: true }).click();
+    await page.getByRole('button', { name: 'Tile quality', exact: true }).click();
+    const hud = page.locator('#tile-debug-hud');
+    await expect(hud).toContainText('LOD 4');
+    const style = await hud.locator('div').first().locator('div').first().evaluate(el => (el as HTMLElement).style.background);
+    for (const color of ['0, 0, 255', '0, 255, 255', '0, 255, 0', '255, 255, 0', '255, 0, 0']) expect(style).toContain(color);
+    await page.getByRole('button', { name: 'By Resolution', exact: true }).click();
+    await expect(hud).toContainText('x4');
+});

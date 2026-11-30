@@ -45,7 +45,7 @@ import { WalkTileStreaming, type WalkTileView } from './walk-tile-streaming';
 /** Режим раскраски отладочных OBB тайлов. */
 // Режима «по состоянию» здесь нет намеренно: рисуются только выбранные тайлы, и красить их
 // всех одним цветом означало сообщать то, что и так видно по факту отрисовки.
-export type TileDebugMode = 'lod' | 'resolution';
+export type TileDebugMode = 'lod' | 'resolution' | 'quality';
 
 export type TileDebugStyle = {
     lineThickness: number;
@@ -81,16 +81,6 @@ const STATE_COLORS: Record<string, number> = {
 /** Ярко-голубой — тайл выбран обходом для отрисовки (перекрывает цвет состояния). */
 /** Белый контур — тайл, выбранный кликом в инспекторе. */
 const PICKED_COLOR = 0xffffffff;
-/**
- * Цвет уровня детализации по глубине тайла. Палитра общая с гауссовыми сплатами
- * (`src/lod-palette.ts`), чтобы отладка тайлов и сплатов читалась одинаково и обходилась
- * одной легендой в HUD.
- *
- * @param depth - Глубина тайла в дереве.
- * @returns Цвет 0xAABBGGRR для DebugLines/DebugSolid.
- */
-const lodColor = (depth: number) => lodColorAbgr(depth);
-
 /** Единица полуширины контурных лент в долях расстояния до камеры. Значение UI 2 = прежние 0.002. */
 export const EDGE_WIDTH_UNIT = 0.001;
 
@@ -520,6 +510,9 @@ export class TileManager {
     /** Корневой тайл. */
     private rootTile: Tile | null = null;
 
+    /** Deepest level in the known hierarchy, independent of the camera selection. */
+    maxLodDepth = 0;
+
     /** Адрес tileset.json — база для шаблонов URI неявного дерева. */
     private baseUrl = '';
 
@@ -881,6 +874,7 @@ export class TileManager {
         // Корневое поддерево грузится сразу — без него на экране не будет вообще ничего.
         const implicit = readImplicitTiling(json.root, url, this.rootTile.refine);
         if (implicit) {
+            this.maxLodDepth = Math.max(0, implicit.availableLevels - 1);
             this.rootTile.implicit = {
                 info: implicit,
                 coord: { level: 0, x: 0, y: 0, z: 0 },
@@ -2127,6 +2121,7 @@ export class TileManager {
 
         if (this.rootTile) {
             forEachTile(this.rootTile, (tile) => {
+                this.maxLodDepth = Math.max(this.maxLodDepth, tile.depth);
                 stats.tiles++;
                 stats.bytes += tile.bytes;
                 if (tile.state === TILE_READY) stats.ready++;
@@ -2794,7 +2789,7 @@ export class TileManager {
                 continue;
             }
             const schemeColor = mode === 'resolution' ?
-                resolutionColorAbgr(this.debugErrorRatio(tile)) : lodColor(tile.depth);
+                resolutionColorAbgr(this.debugErrorRatio(tile)) : lodColorAbgr(tile.depth, 1, mode === 'quality' ? this.maxLodDepth : undefined);
             const color = picked ? PICKED_COLOR : schemeColor;
             const { center, halfAxes } = tile.obb;
 

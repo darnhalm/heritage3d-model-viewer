@@ -2,6 +2,7 @@ import { Observer } from '@playcanvas/observer';
 import { MeshInstance, Vec3 } from 'playcanvas';
 
 import { CachedMeshGeometry, intersectMeshTrianglesDetailed } from './mesh-raycast';
+import { t } from '../../i18n/translations';
 import { Picker } from '../../picker';
 import { DEFAULT_POI_DURATION_SECONDS, DEFAULT_POI_HOLD_TIME_SECONDS } from '../../poi-defaults';
 
@@ -72,7 +73,7 @@ class PoiController {
 
     private overlay: HTMLDivElement | null = null;
 
-    private markerEls = new Map<string, HTMLDivElement>();
+    private markerEls = new Map<string, HTMLButtonElement>();
 
     private draggingPoiId: string | null = null;
 
@@ -80,7 +81,11 @@ class PoiController {
 
     private hoverLabelEl: HTMLDivElement | null = null;
 
-    private hoverLabelTitleEl: HTMLDivElement | null = null;
+    private hoverLabelTitleEl: HTMLSpanElement | null = null;
+
+    private descriptionToggle: HTMLButtonElement | null = null;
+
+    private expandedPoiId: string | null = null;
 
     private hoverLabelDescriptionEl: HTMLDivElement | null = null;
 
@@ -145,12 +150,22 @@ class PoiController {
         this.overlay.className = 'poi-overlay';
         this.hoverLabelEl = document.createElement('div');
         this.hoverLabelEl.className = 'poi-hover-label';
-        this.hoverLabelTitleEl = document.createElement('div');
+        this.hoverLabelTitleEl = document.createElement('span');
         this.hoverLabelTitleEl.className = 'poi-hover-label-title';
+        this.descriptionToggle = document.createElement('button');
+        this.descriptionToggle.type = 'button';
+        this.descriptionToggle.className = 'poi-description-toggle';
+        this.descriptionToggle.hidden = true;
+        this.descriptionToggle.setAttribute('aria-controls', 'poi-card-description');
+        this.descriptionToggle.addEventListener('click', () => {
+            this.expandedPoiId = this.expandedPoiId === this.pinnedPoiId ? null : this.pinnedPoiId;
+            this.renderNextFrame();
+        });
         this.hoverLabelDescriptionEl = document.createElement('div');
         this.hoverLabelDescriptionEl.className = 'poi-hover-label-description';
+        this.hoverLabelDescriptionEl.id = 'poi-card-description';
         this.hoverLabelEl.style.display = 'none';
-        this.hoverLabelEl.appendChild(this.hoverLabelTitleEl);
+        this.hoverLabelEl.append(this.hoverLabelTitleEl, this.descriptionToggle);
         this.hoverLabelEl.appendChild(this.hoverLabelDescriptionEl);
         this.overlay.appendChild(this.hoverLabelEl);
         wrapper.appendChild(this.overlay);
@@ -158,7 +173,7 @@ class PoiController {
 
     private bindEvents() {
         this.onMouseDown = (event: MouseEvent) => {
-            if (event.button !== 0) return;
+            if (event.button !== 0 || this.hoverLabelEl?.contains(event.target as Node)) return;
             if (!this.observer.get('poi.enabled')) return;
             if (this.observer.get('measure.enabled')) return;
 
@@ -239,6 +254,7 @@ class PoiController {
         this.overlay = null;
         this.hoverLabelEl = null;
         this.hoverLabelTitleEl = null;
+        this.descriptionToggle = null;
         this.hoverLabelDescriptionEl = null;
     }
 
@@ -400,6 +416,7 @@ class PoiController {
     removePoi(id: string) {
         if (this.pinnedPoiId === id) {
             this.pinnedPoiId = null;
+            this.expandedPoiId = null;
         }
         if (this.observer.get('poi.activeId') === id) {
             this.setActivePoi(null);
@@ -541,6 +558,7 @@ class PoiController {
         }
 
         const request = ++this.focusRequest;
+        this.expandedPoiId = null;
         this.pinnedPoiId = poi.id;
         this.pinnedCardReady = !poi.camera;
         if (this.hoverLabelEl) this.hoverLabelEl.style.display = 'none';
@@ -560,6 +578,7 @@ class PoiController {
         this.focusRequest++;
         this.pinnedCardReady = false;
         this.pinnedPoiId = null;
+        this.expandedPoiId = null;
         this.setActivePoi(null);
         this.renderNextFrame();
     }
@@ -633,6 +652,7 @@ class PoiController {
         this.pinnedCardReady = false;
         this.hoveredPoiId = null;
         this.pinnedPoiId = null;
+        this.expandedPoiId = null;
         this.setActivePoi(null);
         this.setPoiList([]);
     }
@@ -658,9 +678,9 @@ class PoiController {
             activeIds.add(poi.id);
             let marker = this.markerEls.get(poi.id);
             if (!marker) {
-                marker = document.createElement('div');
+                marker = document.createElement('button');
+                marker.type = 'button';
                 marker.className = 'poi-marker';
-                marker.setAttribute('role', 'button');
                 marker.setAttribute('aria-label', `POI ${poi.number}`);
                 marker.draggable = false;
                 marker.addEventListener('mouseenter', () => {
@@ -748,14 +768,23 @@ class PoiController {
             return;
         }
 
-        if (this.hoverLabelTitleEl) {
-            this.hoverLabelTitleEl.textContent = activePoi.title || `POI ${activePoi.number}`;
+        const description = String(activePoi.description ?? '').trim();
+        const canExpand = !!description && activePoi.id === this.pinnedPoiId;
+        const expanded = canExpand && activePoi.id === this.expandedPoiId;
+        if (this.hoverLabelTitleEl && this.descriptionToggle) {
+            const title = activePoi.title || `POI ${activePoi.number}`;
+            if (this.hoverLabelTitleEl.textContent !== title) this.hoverLabelTitleEl.textContent = title;
+            const parent = canExpand ? this.descriptionToggle : this.hoverLabelEl;
+            if (this.hoverLabelTitleEl.parentElement !== parent) parent.prepend(this.hoverLabelTitleEl);
+            if (canExpand) this.descriptionToggle.setAttribute('aria-label', `${title} — ${t('Description', this.observer.get('ui.language'))}`);
+            this.descriptionToggle.hidden = !canExpand;
+            this.descriptionToggle.setAttribute('aria-expanded', String(expanded));
         }
         if (this.hoverLabelDescriptionEl) {
-            const description = String(activePoi.description ?? '').trim();
-            this.hoverLabelDescriptionEl.textContent = description;
-            this.hoverLabelDescriptionEl.style.display = description ? 'block' : 'none';
+            if (this.hoverLabelDescriptionEl.textContent !== description) this.hoverLabelDescriptionEl.textContent = description;
+            this.hoverLabelDescriptionEl.hidden = !expanded;
         }
+        this.hoverLabelEl.classList.toggle('expanded', expanded);
         this.hoverLabelEl.style.display = 'block';
         // Imported descriptions can be longer than hand-authored captions. Keep the whole
         // scrollable card within the viewport, above the central navigation buttons.
