@@ -1,5 +1,7 @@
 import { Material, MeshInstance } from 'playcanvas';
 
+import { RESOLUTION_LOG_RANGE, resolutionColorRgb } from './resolution-palette';
+
 /**
  * Попиксельная раскраска тайлов по разрешению.
  *
@@ -12,10 +14,14 @@ import { Material, MeshInstance } from 'playcanvas';
  * у них одинаков. Ступенька остаётся там, где меняется уровень детализации, — и это не
  * артефакт, а сам предмет измерения.
  *
- * Палитра и логарифмическая ось повторяют `resolution-palette.ts`; менять надо в обоих местах,
- * шейдеру константы не передать без лишней униформы. Множитель 0.5 у логарифма — это деление
- * на две октавы полушкалы (`RESOLUTION_LOG_RANGE`).
+ * Цветовые литералы обоих шейдеров строятся из `resolution-palette.ts` один раз при
+ * загрузке модуля: поверхности, легенда и каркас используют одну палитру без новых униформ.
  */
+const fineRgb = resolutionColorRgb(2 ** -RESOLUTION_LOG_RANGE).map(value => value.toFixed(8)).join(', ');
+const targetRgb = resolutionColorRgb(1).map(value => value.toFixed(8)).join(', ');
+const coarseRgb = resolutionColorRgb(2 ** RESOLUTION_LOG_RANGE).map(value => value.toFixed(8)).join(', ');
+const logScale = (1 / RESOLUTION_LOG_RANGE).toFixed(8);
+
 const TINT_UNIFORMS_GLSL = `
 uniform float tileResolutionK;
 `;
@@ -33,10 +39,10 @@ const TINT_GLSL = `
         float tileResRatio = tileResDistance > 1e-4 ? tileResolutionK / tileResDistance : 4.0;
         // Ось в октавах: уровни детализации идут вдвое, и только в логарифме шаг между
         // соседними уровнями одинаков по всей сцене. Половина шкалы — две октавы.
-        float tileResT = clamp(log2(tileResRatio) * 0.5, -1.0, 1.0);
+        float tileResT = clamp(log2(tileResRatio) * ${logScale}, -1.0, 1.0);
         vec3 tileResColor = tileResT <= 0.0 ?
-            mix(vec3(0.93, 0.93, 0.93), vec3(0.2, 0.45, 1.0), -tileResT) :
-            mix(vec3(0.93, 0.93, 0.93), vec3(1.0, 0.24, 0.16), tileResT);
+            mix(vec3(${targetRgb}), vec3(${fineRgb}), -tileResT) :
+            mix(vec3(${targetRgb}), vec3(${coarseRgb}), tileResT);
         gl_FragColor = vec4(gl_FragColor.rgb * tileResColor, gl_FragColor.a);
     }
 #endif
@@ -48,10 +54,10 @@ const TINT_WGSL = `
         let tileResDistance: f32 = distance(vPositionW, uniform.view_position);
         let tileResRatio: f32 = select(4.0, uniform.tileResolutionK / tileResDistance, tileResDistance > 1e-4);
         // Ось в октавах — см. пояснение у версии на GLSL.
-        let tileResT: f32 = clamp(log2(tileResRatio) * 0.5, -1.0, 1.0);
+        let tileResT: f32 = clamp(log2(tileResRatio) * ${logScale}, -1.0, 1.0);
         let tileResColor: vec3f = select(
-            mix(vec3f(0.93, 0.93, 0.93), vec3f(1.0, 0.24, 0.16), tileResT),
-            mix(vec3f(0.93, 0.93, 0.93), vec3f(0.2, 0.45, 1.0), -tileResT),
+            mix(vec3f(${targetRgb}), vec3f(${coarseRgb}), tileResT),
+            mix(vec3f(${targetRgb}), vec3f(${fineRgb}), -tileResT),
             tileResT <= 0.0
         );
         output.color = vec4f(output.color.rgb * tileResColor, output.color.a);

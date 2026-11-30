@@ -153,6 +153,7 @@ import { MeasurementController, PoiController, SelectionController, MicrophoneCo
 import { CachedMeshGeometry, getCachedMeshGeometry, intersectMeshTriangles, intersectMeshTrianglesDetailed } from './viewer/controllers/mesh-raycast';
 import { WalkPlacementController } from './viewer/controllers/walk-placement-controller';
 import { SettingsService } from './viewer/settings-service';
+import { TileClipBounds } from './viewer/tile-clip-bounds';
 /**
  * Во сколько раз мельче рисуется сцена, пока камера движется.
  *
@@ -860,6 +861,10 @@ class Viewer {
      * статистика и все инструменты, которые ждут статичного набора мешей.
      */
     tileManager: TileManager | null;
+
+    private tileClipMeshCache: { manager: TileManager; meshes: MeshInstance[] } | null = null;
+
+    private tileClipBounds = new TileClipBounds();
 
     /** Invalidates an archive that is still opening when the user selects another scene. */
     private tilesetLoadGeneration = 0;
@@ -5862,6 +5867,7 @@ class Viewer {
 
     // adjust camera clipping planes to fit the scene
     fitCameraClipPlanes() {
+        this.tileClipBounds.beginFrame(this.app.frame);
         const mat = this.camera.getWorldTransform();
 
         const cameraPosition = mat.getTranslation();
@@ -5878,18 +5884,62 @@ class Viewer {
         const metersPerSceneUnit = Number.isFinite(unitScale) && unitScale > 0 ? unitScale : 1;
         const minimumNear = 0.001 / metersPerSceneUnit;
         const far = Math.max(minimumNear * 2, dist + boundRadius);
+        const walking = this.cameraControls.mode === 'walk';
 
-        // A site-sized tileset can put far/1024 metres in front of the camera, cutting
-        // through nearby objects indoors. Close to or inside the scene's box, allow
-        // centimetre-scale viewing; farther away, retain more depth precision.
-        const distanceToBounds = Math.hypot(
+        // The site's enclosing box can contain the camera while every surface is still
+        // metres away. Use the selected meshes' tighter bounds to retain depth precision,
+        // and reduce near immediately when approaching any loaded surface. This is a
+        // conservative distance bound, without per-frame raycasts. Only enclosing rigid
+        // meshes need a bounded, cached spatial refinement of their coarse box.
+        let distanceToBounds = Math.hypot(
             Math.max(0, Math.abs(cameraPosition.x - boundCenter.x) - bound.halfExtents.x),
             Math.max(0, Math.abs(cameraPosition.y - boundCenter.y) - bound.halfExtents.y),
             Math.max(0, Math.abs(cameraPosition.z - boundCenter.z) - bound.halfExtents.z)
         );
-        const closeNear = Math.max(0.01 / metersPerSceneUnit, distanceToBounds * 0.25);
-        const near = Math.min(far * 0.5, Math.max(minimumNear,
-            dist < boundRadius ? Math.min(far / 1024, closeNear) : dist - boundRadius));
+        let surfaceBoundsKnown = false;
+        // Orthographic depth is linear; retain its existing clip fitting.
+        if (this.tileManager && this.camera.camera.projection === 0 && !walking) {
+            if (this.tileClipMeshCache?.manager !== this.tileManager) {
+                this.tileClipMeshCache = {
+                    manager: this.tileManager,
+                    meshes: this.tileManager.getVisibleMeshInstances()
+                };
+            }
+            let closestSquared = Infinity;
+            const includeMesh = (mesh: MeshInstance) => {
+                if (!mesh.visible || !mesh.node.enabled) return;
+                const box = mesh.aabb;
+                const dx = Math.max(0, Math.abs(cameraPosition.x - box.center.x) - box.halfExtents.x);
+                const dy = Math.max(0, Math.abs(cameraPosition.y - box.center.y) - box.halfExtents.y);
+                const dz = Math.max(0, Math.abs(cameraPosition.z - box.center.z) - box.halfExtents.z);
+                const coarseSquared = dx * dx + dy * dy + dz * dz;
+                const refinedSquared = coarseSquared === 0 ?
+                    this.tileClipBounds.distanceSquared(mesh, cameraPosition, this.app.frame, this.meshGeometryCache) : coarseSquared;
+                closestSquared = Math.min(closestSquared, refinedSquared);
+            };
+            for (const mesh of this.tileClipMeshCache.meshes) includeMesh(mesh);
+            for (const mesh of this.meshInstances) includeMesh(mesh);
+            if (Number.isFinite(closestSquared)) {
+                distanceToBounds = Math.sqrt(closestSquared);
+                surfaceBoundsKnown = true;
+            }
+        }
+        let nearMargin = 0.25;
+        if (surfaceBoundsKnown) {
+            // Keep the corners of a wide-FOV near plane inside the same safe region.
+            const camera = this.camera.camera;
+            const tangent = Math.tan(camera.fov * Math.PI / 360);
+            const aspect = Math.max(0.001, camera.aspectRatio);
+            const cornerRadius = Math.hypot(1, tangent, tangent * (camera.horizontalFov ? 1 / aspect : aspect));
+            nearMargin = Math.min(nearMargin, 0.5 / cornerRadius);
+        }
+        const nearFloor = surfaceBoundsKnown && distanceToBounds > 0 ? minimumNear : 0.01 / metersPerSceneUnit;
+        const closeNear = Math.max(nearFloor, distanceToBounds * nearMargin);
+        // Walking has no macro view: use a human-scale 25 cm plane regardless of the
+        // site's size. A far/1024 plane alone can clip metres of foreground in a large
+        // tileset. Orbit/fly still adapt all the way down for close inspection.
+        const fittedNear = dist < boundRadius ? Math.min(far / 1024, closeNear) : dist - boundRadius;
+        const near = Math.min(far * 0.5, Math.max(minimumNear, walking ? 0.25 / metersPerSceneUnit : fittedNear));
 
         this.camera.camera.nearClip = near;
         this.camera.camera.farClip = far;
@@ -8186,6 +8236,10 @@ class Viewer {
 
         this.markSplatScene(url);
         this.resetViewerSettingsToDefaults();
+        // A previously opened scene can leave an explicit pose in the observer as well
+        // as legacy UI storage. The new model's settings/embed may provide its own later.
+        this.observer.set('camera.position', null);
+        this.observer.set('camera.focus', null);
         this.observer.set('ui.spinner', true);
         this.observer.set('ui.loadProgress', 0);
         this.observer.set('ui.error', null);
@@ -8781,6 +8835,7 @@ class Viewer {
      * @param transformChanged - Сдвинулся ли сам тайлсет: тогда пересчитываем границы сцены.
      */
     private handleTileChange(transformChanged = false) {
+        this.tileClipMeshCache = null;
         if (transformChanged && this.tileManager) {
             this.sceneBounds.copy(this.tileManager.bounds);
             this.dynamicSceneBounds.copy(this.tileManager.bounds);
@@ -8806,6 +8861,8 @@ class Viewer {
     }
 
     private destroyTileManager() {
+        this.tileClipMeshCache = null;
+        this.tileClipBounds = new TileClipBounds();
         this.geoscanInitialView = null;
         this.cancelRepresentationSwitch();
         this.tilesetLoadGeneration++;
@@ -10096,6 +10153,7 @@ class Viewer {
     }
 
     update(deltaTime: number) {
+        if (this.tileClipBounds.pending) this.renderNextFrame();
         // GSplatWorld создаётся лениво уже после загрузки сцены. Устанавливаем cap-only бюджет до
         // `framerender`, где движок впервые рассчитывает LOD и формирует очередь загрузки.
         this.syncGSplatBudgetCeilings();

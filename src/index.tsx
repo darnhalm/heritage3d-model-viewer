@@ -517,6 +517,10 @@ const saveOptions = (observer: Observer, name: string) => {
     // при следующей загрузке подпись кнопки говорила бы «Орто» при перспективной камере.
     const camera = options.camera ? { ...options.camera } : options.camera;
     if (camera) {
+        // A scene pose has no meaning in another model's coordinate frame. Keep it in
+        // scene settings/embed parameters, never in browser-wide UI preferences.
+        delete camera.position;
+        delete camera.focus;
         delete camera.ortho;
         delete camera.viewCube;
         // Navigation preferences have their own versioned, model-independent cookie.
@@ -559,6 +563,8 @@ const loadOptions = (observer: Observer, name: string, skyboxUrls: Map<string, s
     const filter = ['skybox.options', 'debug.renderMode', 'debug.alignmentMode', 'enableWebGPU', 'graphicsBackend',
         // Ignore legacy model-local navigation values; the versioned cookie below is authoritative.
         'camera.surfacePivot', 'camera.mouseButtonsInverted',
+        // Ignore legacy poses saved by another model on the same viewer origin.
+        'camera.position', 'camera.focus',
         // Сеансовое состояние проекции и навигационного куба: в старом localStorage оно
         // могло сохраниться, поэтому отбрасываем и на загрузке.
         'camera.ortho', 'camera.viewCube',
@@ -886,14 +892,7 @@ const main = () => {
         // one-time backend report (alongside the version banner above; never per frame)
         console.log(`Graphics backend: ${viewer.graphicsBackend === 'webgpu' ? 'WebGPU' : 'WebGL 2'}`);
 
-        // save orbit camera position before unload so it can be restored on next load
         window.addEventListener('beforeunload', () => {
-            if (viewer?.cameraControls?.mode === 'orbit') {
-                const p = viewer.cameraControls.getPosition();
-                const f = viewer.cameraControls.getFocus();
-                observer.set('camera.position', [p.x, p.y, p.z]);
-                observer.set('camera.focus', [f.x, f.y, f.z]);
-            }
             viewer?.destroy?.();
         });
 

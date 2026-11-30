@@ -627,6 +627,41 @@ test('saved Geoscan camera preserves direction and roll and is not replaced by t
     expect(result.error).toBeNull();
 });
 
+test('a camera cached by another model cannot override the saved Geoscan view or be saved as a global preference', async ({ page }) => {
+    const camera = { position: [8, -12, 20], direction: [0, 1, -1], up: [1, 1, 1] };
+    await page.addInitScript(() => {
+        localStorage.setItem('h3d.tour.v1.seen', '1');
+        localStorage.setItem('model-viewer-uistate', JSON.stringify({ camera: {
+            position: [12345, 23456, 34567], focus: [12000, 23000, 34000]
+        } }));
+    });
+    await mockGeoscan(page, false, undefined, 0, [], { initialCamera: camera });
+    await page.goto(`/?webgl&load=${encodeURIComponent(source)}`);
+    await page.waitForFunction(() => (window as any).viewer?.tileManager && !(window as any).viewer.observer.get('ui.spinner'));
+    const result = await page.evaluate((camera) => {
+        const v = (window as any).viewer, V = v.camera.getPosition().constructor;
+        const expected = v.tileManager.getSourceToWorldTransform().transformPoint(new V(camera.position));
+        const positionError = v.cameraControls.getPosition().distance(expected);
+        // These are also written on beforeunload. They belong to a scene/settings file,
+        // and must never become browser-wide defaults for the next project.
+        v.observer.set('camera.position', [1, 2, 3]);
+        v.observer.set('camera.focus', [4, 5, 6]);
+        const cached = JSON.parse(localStorage.getItem('model-viewer-uistate')!).camera;
+        return { positionError, cachedPosition: cached.position, cachedFocus: cached.focus };
+    }, camera);
+    expect(result.positionError).toBeLessThan(0.0001);
+    expect(result.cachedPosition).toBeUndefined();
+    expect(result.cachedFocus).toBeUndefined();
+    // Loading a project in the same tab must also release the prior scene's explicit pose.
+    await page.evaluate(source => (window as any).viewer.loadFiles([{ url: source, filename: 'Geoscan project' }], true), source);
+    await page.waitForFunction(() => (window as any).viewer?.tileManager && !(window as any).viewer.observer.get('ui.spinner'));
+    const reloadedError = await page.evaluate((camera) => {
+        const v = (window as any).viewer, V = v.camera.getPosition().constructor;
+        return v.cameraControls.getPosition().distance(v.tileManager.getSourceToWorldTransform().transformPoint(new V(camera.position)));
+    }, camera);
+    expect(reloadedError).toBeLessThan(0.0001);
+});
+
 test('an explicit embed camera takes priority over the saved Geoscan camera', async ({ page }) => {
     const saved = { position: [8, -12, 20], direction: [0, 1, -1], up: [1, 1, 1] };
     const embedded = { version: 1, camera: { position: [-990, -980, 990], focus: [-1000, -1000, 1000] } };
