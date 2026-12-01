@@ -709,6 +709,13 @@ class InfoPanel extends React.Component <{
                                         setProperty={(value: boolean) => setProperty('camera.mouseButtonsInverted', value)}
                                     />
                                     <CloseUpBlurControls camera={observerData.camera} lang={lang} setProperty={setProperty} />
+                                    {observerData.poi.list && observerData.poi.list !== '[]' && (!embed?.enabled || embed.poi) && (
+                                        <Toggle
+                                            label={t('Point of interest markers', lang)}
+                                            value={observerData.ui.poiMarkersVisible}
+                                            setProperty={(value: boolean) => setProperty('ui.poiMarkersVisible', value)}
+                                        />
+                                    )}
                                     <Toggle
                                         label={t('Show performance stats', lang)}
                                         value={observerData?.debug?.stats ?? false}

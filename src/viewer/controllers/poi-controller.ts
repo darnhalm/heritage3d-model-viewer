@@ -131,7 +131,7 @@ class PoiController {
     }
 
     private shouldShowOverlay(poiCount: number) {
-        if (poiCount === 0) return false;
+        if (poiCount === 0 || this.observer.get('ui.poiMarkersVisible') === false) return false;
         const embed = this.observer.get('ui.embed') as { enabled?: boolean; poi?: boolean } | undefined;
         if (embed?.enabled && !embed.poi) return false;
 
@@ -147,6 +147,7 @@ class PoiController {
         if (!wrapper) return;
 
         this.overlay = document.createElement('div');
+        this.overlay.id = 'poi-overlay';
         this.overlay.className = 'poi-overlay';
         this.hoverLabelEl = document.createElement('div');
         this.hoverLabelEl.className = 'poi-hover-label';
@@ -173,8 +174,8 @@ class PoiController {
 
     private bindEvents() {
         this.onMouseDown = (event: MouseEvent) => {
-            if (event.button !== 0 || this.hoverLabelEl?.contains(event.target as Node)) return;
-            if (!this.observer.get('poi.enabled')) return;
+            if (event.button !== 0 || (event.target !== this.canvas && !(event.target instanceof Element && event.target.closest('.poi-marker')))) return;
+            if (!this.observer.get('poi.enabled') || this.observer.get('ui.poiMarkersVisible') === false) return;
             if (this.observer.get('measure.enabled')) return;
 
             const rect = this.canvas.getBoundingClientRect();
@@ -665,6 +666,7 @@ class PoiController {
         const showOverlay = this.shouldShowOverlay(pois.length);
         this.overlay.style.display = showOverlay ? '' : 'none';
         if (!showOverlay) {
+            this.hoveredPoiId = null;
             if (this.hoverLabelEl) {
                 this.hoverLabelEl.style.display = 'none';
             }

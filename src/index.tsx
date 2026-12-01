@@ -131,6 +131,7 @@ const observerData: ObserverData = {
         fullscreen: false,
         active: null,
         walkPlacement: false,
+        poiMarkersVisible: true,
         spinner: false,
         loadProgress: 0,
         error: null,

@@ -74,7 +74,8 @@ test.describe('mobile POI cards', () => {
     test.use({ viewport: { width: 390, height: 700 }, hasTouch: true, isMobile: true });
 
     test('names open and close descriptions and each next point starts collapsed', async ({ page }) => {
-        await page.goto('/?webgl&load=static%2Ftest-assets%2FBoxTextured.glb');
+        await page.addInitScript(() => localStorage.setItem('h3d.tour.v1.seen', '1'));
+        await page.goto('/?webgl&lang=en&load=static%2Ftest-assets%2FBoxTextured.glb');
         await page.waitForFunction(() => (window as any).viewer?.meshInstances.length && !(window as any).viewer.observer.get('ui.spinner'));
         await page.evaluate(() => {
             const v = (window as any).viewer;
@@ -101,6 +102,12 @@ test.describe('mobile POI cards', () => {
         await draw();
         await expect(toggle).toHaveAttribute('aria-expanded', 'true');
         await expect(body).toBeVisible();
+        const visibility = page.getByRole('button', { name: 'Point of interest markers' });
+        await visibility.tap();
+        await expect(page.locator('.poi-hover-label')).toBeHidden();
+        await expect(page.locator('.poi-player-title')).toHaveText('Point A');
+        await visibility.tap();
+        await expect(body).toBeVisible();
         const box = await page.locator('.poi-hover-label').boundingBox();
         expect(box!.height).toBeLessThan(350);
         await title.tap();
@@ -118,4 +125,63 @@ test.describe('mobile POI cards', () => {
         await expect(title).toHaveText('Point C');
         await expect(toggle).toBeHidden();
     });
+});
+
+test('marker visibility stays in sync with view settings while the tour keeps running', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('h3d.tour.v1.seen', '1'));
+    await page.goto('/?webgl&lang=ru&load=static%2Ftest-assets%2FBoxTextured.glb');
+    await page.waitForFunction(() => (window as any).viewer?.meshInstances.length && !(window as any).viewer.observer.get('ui.spinner'));
+    const authored = await page.evaluate(() => {
+        const v = (window as any).viewer;
+        const list = JSON.stringify(['Чаша', 'Ручка', 'Дно'].map((title, i) => ({
+            id: String(i + 1), number: i + 1, title, description: title, holdTime: 60, visible: i !== 2,
+            position: [0, 0, 0], normal: [0, 1, 0]
+        })));
+        v.observer.set('ui.panel', false);
+        v.observer.set('poi.list', list);
+        v.focusPoi('1');
+        return list;
+    });
+    const bar = page.locator('#poi-player-overlay');
+    const visibility = bar.getByRole('button', { name: 'Метки точек интереса' });
+    const card = page.locator('.poi-hover-label');
+    await expect(card).toBeVisible();
+    await expect(page.locator('.poi-marker:visible')).toHaveCount(2);
+    await bar.locator('.poi-player-play-button').click();
+    await visibility.press('Enter');
+    await expect(visibility).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.locator('.poi-marker:visible')).toHaveCount(0);
+    await expect(card).toBeHidden();
+    await expect(bar.locator('.poi-player-title')).toHaveText('Чаша');
+    await expect(bar.locator('.poi-player-play-button')).toHaveAttribute('aria-label', 'Пауза');
+    await bar.getByRole('button', { name: 'Следующая точка' }).click();
+    await expect(bar.locator('.poi-player-title')).toHaveText('Ручка');
+    await expect(card).toBeHidden();
+    await page.locator('#info-button').click();
+    const info = page.locator('.info-panel-parent:not([hidden])');
+    await info.locator('.info-disclosure summary').click();
+    await info.locator('.panel-option').filter({ hasText: 'Метки точек интереса' }).locator('.panel-value-boolean').click();
+    await page.locator('#info-button').click();
+    await expect(visibility).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('.poi-marker:visible')).toHaveCount(2);
+    await expect(card).toHaveText(/Ручка/);
+    await expect(card).toBeVisible();
+    expect(await page.evaluate(() => (window as any).viewer.observer.get('poi.list'))).toBe(authored);
+});
+
+test('an embed can keep the tour controls while disabling all point markers', async ({ page }) => {
+    await page.goto('/?webgl&lang=en&embed=1&ui=compact&poi=0&tour=1&load=static%2Ftest-assets%2FBoxTextured.glb');
+    await page.waitForFunction(() => (window as any).viewer?.meshInstances.length && !(window as any).viewer.observer.get('ui.spinner'));
+    await page.evaluate(() => {
+        const v = (window as any).viewer;
+        v.observer.set('poi.list', JSON.stringify([{ id: '1', number: 1, title: 'Handle', position: [0, 0, 0], normal: [0, 1, 0] }]));
+        v.focusPoi('1');
+    });
+    await expect(page.locator('.poi-player-title')).toHaveText('Handle');
+    await expect(page.locator('#poi-overlay')).toBeHidden();
+    await expect(page.getByRole('button', { name: 'Point of interest markers' })).toHaveCount(0);
+    await page.locator('#info-button').click();
+    const info = page.locator('.info-panel-parent:not([hidden])');
+    await info.locator('.info-disclosure summary').click();
+    await expect(info.getByText('Point of interest markers')).toHaveCount(0);
 });

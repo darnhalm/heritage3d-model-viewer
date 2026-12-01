@@ -212,6 +212,7 @@ select {
     align-items: center;
     gap: 10px;
     min-width: 256px;
+    width: max-content;
     max-width: min(448px, calc(100vw - 48px));
     padding: 6px 8px;
     border-radius: 10px;
