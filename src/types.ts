@@ -49,6 +49,7 @@ export interface ObserverData {
         fullscreen: boolean,
         active?: string,
         walkPlacement?: boolean,
+        poiMarkersVisible: boolean,
         spinner: boolean,
         loadProgress?: number,
         /** Показывать ли экран «перетащите модель»: он для пустого плеера. */

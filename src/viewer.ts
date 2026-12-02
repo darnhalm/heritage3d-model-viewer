@@ -3700,6 +3700,7 @@ class Viewer {
             'measure.scaleBar': () => {
                 this.renderNextFrame();
             },
+            'ui.poiMarkersVisible': () => this.renderNextFrame(),
             'poi.enabled': (enabled: boolean) => {
                 if (enabled) {
                     if (this.observer.get('measure.enabled')) {
