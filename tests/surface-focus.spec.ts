@@ -127,9 +127,9 @@ for (const backend of ['webgl', 'webgpu']) {
         await page.waitForTimeout(200);
         const before = await image();
         expect(await page.evaluate(() => (window as any).viewer.postProcessingFrame)).toBeNull();
+        expect(await page.evaluate(() => (window as any).viewer.observer.get('camera.autoDof'))).toBe(true);
         await page.evaluate(() => {
             const v = (window as any).viewer, V = v.camera.getPosition().constructor;
-            v.observer.set('camera.autoDof', true);
             v.recordSurfaceNavigationEvent('zoom', new V(0, 0, 0.05));
             v.renderNextFrame();
         });
@@ -173,7 +173,14 @@ for (const backend of ['webgl', 'webgpu']) {
 }
 
 test('close-up settings survive scene settings, model reset and reload', async ({ page }) => {
-    await page.addInitScript(() => localStorage.setItem('h3d.tour.v1.seen', '1'));
+    await page.addInitScript(() => {
+        localStorage.setItem('h3d.tour.v1.seen', '1');
+        if (!localStorage.getItem('model-viewer-uistate')) {
+            localStorage.setItem('model-viewer-uistate', JSON.stringify({
+                camera: { autoDof: false, dofStrength: 0.4, dofDistance: 2.5 }
+            }));
+        }
+    });
     const load = async () => {
         await page.goto('/?webgl&load=static%2Ftest-assets%2FBoxTextured.glb');
         await page.waitForFunction(() => (window as any).viewer?.meshInstances.length && !(window as any).viewer.observer.get('ui.spinner'));
@@ -181,18 +188,19 @@ test('close-up settings survive scene settings, model reset and reload', async (
     await load();
     await page.locator('#panel-toggle').click();
     const settings = page.locator('#settings-panel');
-    await settings.locator('.panel-option').filter({ hasText: 'Close-up blur' }).locator('.panel-value-boolean').click();
     await expect(settings.getByText('Activation distance (m)', { exact: true })).toBeVisible();
     await expect(page.locator('#postprocessing-panel').getByText('Close-up blur')).toHaveCount(0);
+    const values = () => page.evaluate(() => ['autoDof', 'dofStrength', 'dofDistance'].map(key =>
+        (window as any).viewer.observer.get('camera.' + key)));
+    expect(await values()).toEqual([true, 0.4, 2.5]);
+    await settings.locator('.panel-option').filter({ hasText: 'Close-up blur' }).locator('.panel-value-boolean').click();
+    await expect(settings.getByText('Activation distance (m)', { exact: true })).toBeHidden();
     const stored = await page.evaluate(() => {
         const v = (window as any).viewer;
-        v.observer.set('camera.dofStrength', 0.4);
-        v.observer.set('camera.dofDistance', 2.5);
-        v.settingsService.applyViewerSettings({ camera: { autoDof: false, dofStrength: 1, dofDistance: 0.5 } });
+        v.settingsService.applyViewerSettings({ camera: { autoDof: true, dofStrength: 1, dofDistance: 0.5 } });
         return v.settingsService.getSettingsData().camera;
     });
     for (const key of ['autoDof', 'dofStrength', 'dofDistance']) expect(stored).not.toHaveProperty(key);
     await load();
-    expect(await page.evaluate(() => ['autoDof', 'dofStrength', 'dofDistance'].map(key =>
-        (window as any).viewer.observer.get('camera.' + key)))).toEqual([true, 0.4, 2.5]);
+    expect(await values()).toEqual([false, 0.4, 2.5]);
 });

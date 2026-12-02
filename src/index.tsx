@@ -185,7 +185,7 @@ const observerData: ObserverData = {
         ssao: false,
         ssaoIntensity: 0.5,
         ssaoRadius: 30,
-        autoDof: false,
+        autoDof: true,
         dofStrength: 0.7,
         dofDistance: 1,
         colorLutName: '',
@@ -500,6 +500,8 @@ const loadNavigationCookie = (observer: Observer) => {
     } catch { /* cookies unavailable */ }
 };
 
+const UI_STATE_VERSION = 2;
+
 const saveOptions = (observer: Observer, name: string) => {
     const options = observer.json() as Partial<ObserverData>;
     const debug = options.debug ? {
@@ -547,6 +549,7 @@ const saveOptions = (observer: Observer, name: string) => {
         delete camera.colorLutName;
     }
     window.localStorage.setItem(`model-viewer-${name}`, JSON.stringify({
+        version: UI_STATE_VERSION,
         camera,
         skybox: options.skybox,
         light: options.light,
@@ -613,7 +616,11 @@ const loadOptions = (observer: Observer, name: string, skyboxUrls: Map<string, s
     const options = window.localStorage.getItem(`model-viewer-${name}`);
     if (options) {
         try {
-            loadRec('', JSON.parse(options));
+            const { version = 1, ...saved } = JSON.parse(options);
+            // Older snapshots automatically saved false even when the viewer never touched
+            // the blur control. Adopt the new default once, retaining the strength and distance.
+            if (version < 2 && saved.camera?.autoDof === false) delete saved.camera.autoDof;
+            loadRec('', saved);
         } catch { }
     }
     // Navigation preferences are deliberately duplicated in a compact cookie so they survive
