@@ -55,7 +55,12 @@ for (const backend of ['webgl', 'webgpu']) {
         const errors: string[] = [];
         page.on('pageerror', error => errors.push(error.message));
         await page.goto(`/?${backend}&load=static%2Ftest-assets%2FBoxTextured.glb`);
-        await page.waitForFunction(() => (window as any).viewer?.meshInstances.length > 0 && !(window as any).viewer.observer.get('ui.spinner'));
+        // The BoxTextured sidecar can finish after the spinner hides and reset the scene's
+        // exposure and unit scale between screenshots. Wait for its calibration first.
+        await page.waitForFunction(() => {
+            const v = (window as any).viewer;
+            return v?.meshInstances.length > 0 && !v.observer.get('ui.spinner') && v.observer.get('measure.knownDistance') === 1.25;
+        });
         await page.evaluate(() => {
             const v = (window as any).viewer, V = v.camera.getPosition().constructor;
             const entity = v.entities[0];
