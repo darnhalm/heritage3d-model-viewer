@@ -262,7 +262,7 @@ select {
 .poi-player-visibility-icon {
     width: 20px;
     height: 20px;
-    background: url('./static/icons/poi-marker-visibility.svg') left center / 200% 100% no-repeat;
+    background: url(./static/icons/poi-marker-visibility.svg) left center / 200% 100% no-repeat;
 }
 
 .poi-player-button[aria-pressed='false'] .poi-player-visibility-icon {
