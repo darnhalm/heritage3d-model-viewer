@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 24" width="48" height="24">
+    <defs>
+        <path id="eye" d="M11.6 19.1Q14.3 15.8 17.4 15.8T23.2 19.1Q20.5 22.4 17.4 22.4T11.6 19.1Z"/>
+        <path id="slash" d="M12.5 15.6 22 23.3" stroke-linecap="round"/>
+        <mask id="eye-space" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">
+            <rect width="24" height="24" fill="white"/>
+            <use href="#eye" fill="black" stroke="black" stroke-width="3.8" stroke-linejoin="round"/>
+        </mask>
+        <mask id="marker-slash-space" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">
+            <rect width="24" height="24" fill="white"/>
+            <use href="#slash" stroke="black" stroke-width="3.8"/>
+        </mask>
+        <mask id="eye-slash-space" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">
+            <rect width="24" height="24" fill="white"/>
+            <use href="#slash" stroke="black" stroke-width="3.25"/>
+        </mask>
+        <!-- The same POI glyph as tab-poi-icon.svg, raised to make room for the eye. -->
+        <g id="marker" mask="url(#eye-space)" fill="white">
+            <path transform="translate(0 22.2) scale(.025)" d="M560-320h80v-120h120v-80H640v-120h-80v120H440v80h120v120ZM240-140Q131-178 65.5-271.5T0-480q0-115 65.5-208.5T240-820v88q-74 35-117 103T80-480q0 81 43 149t117 103v88Zm219.5-8.5q-65.5-28.5-114-77t-77-114Q240-405 240-480t28.5-140.5q28.5-65.5 77-114t114-77Q525-840 600-840t140.5 28.5q65.5 28.5 114 77t77 114Q960-555 960-480t-28.5 140.5q-28.5 65.5-77 114t-114 77Q675-120 600-120t-140.5-28.5ZM600-480Zm0 280q117 0 198.5-81.5T880-480q0-117-81.5-198.5T600-760q-117 0-198.5 81.5T320-480q0 117 81.5 198.5T600-200Z"/>
+        </g>
+        <g id="open-eye">
+            <use href="#eye" fill="none" stroke="white" stroke-width="1.55" stroke-linejoin="round"/>
+            <circle cx="17.4" cy="19.1" r="1.45" fill="white"/>
+        </g>
+    </defs>
+    <use href="#marker"/>
+    <use href="#open-eye"/>
+    <g transform="translate(24 0)">
+        <use href="#marker" mask="url(#marker-slash-space)"/>
+        <use href="#open-eye" mask="url(#eye-slash-space)"/>
+        <use href="#slash" stroke="white" stroke-width="1.55"/>
+    </g>
+</svg>
