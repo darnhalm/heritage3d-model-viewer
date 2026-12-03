@@ -12,7 +12,7 @@ import {
 } from 'playcanvas';
 
 import { DummyWebGPU } from './dummy-webgpu';
-import { isTrustedViewerMessage, postToViewerParent } from './embed-messaging';
+import { isHelpersMessagingAllowed, isTrustedViewerMessage, postToViewerParent } from './embed-messaging';
 import { parseEmbedSceneView } from './embed-scene-view';
 import { resolveRequestedBackend, resolveEffectiveBackend, persistRequestedBackend, withoutBackendOverride } from './graphics-backend';
 import { initMaterials } from './material';
@@ -20,10 +20,13 @@ import { warmPanelIcons } from './panel-icons';
 import { applyThemeColor, DEFAULT_THEME_COLOR } from './theme';
 import { ObserverData, File as ViewerFile } from './types';
 import initializeUI from './ui';
+import { isBlockedPropertyKey, parseAllowedModelUrl, parseSafeHttpUrl, safeDecodeURIComponent } from './url-policy';
 import Viewer from './viewer';
 import './style.scss';
 import { version as modelViewerVersion } from '../package.json';
 import { isMobileLayout, SD_PIXEL_SCALE } from './helpers';
+
+declare const __IS_RELEASE_BUILD__: boolean;
 
 // Permit some additional properties to be set on the window
 declare global {
@@ -462,7 +465,8 @@ const saveNavigationCookie = (observer: Observer) => {
         // The global observer listener also receives render/runtime changes. Avoid rewriting the
         // same cookie on each of them; navigation preferences change only from explicit UI input.
         if (value === lastNavigationCookieValue) return;
-        document.cookie = `${NAVIGATION_COOKIE}=${value}; Max-Age=${NAVIGATION_COOKIE_MAX_AGE}; Path=/; SameSite=Lax`;
+        const secureSuffix = window.location.protocol === 'https:' ? '; Secure' : '';
+        document.cookie = `${NAVIGATION_COOKIE}=${value}; Max-Age=${NAVIGATION_COOKIE_MAX_AGE}; Path=/; SameSite=Lax${secureSuffix}`;
         lastNavigationCookieValue = value;
     } catch { /* cookies unavailable */ }
 };
@@ -591,6 +595,9 @@ const loadOptions = (observer: Observer, name: string, skyboxUrls: Map<string, s
         ...(isMobileLayout() ? ['camera.hq', 'camera.pixelScale', 'camera.multisample'] : [])];
 
     const loadRec = (path: string, value: unknown) => {
+        if (path.split('.').some(isBlockedPropertyKey)) {
+            return;
+        }
         // Отладка тайлов не восстанавливается: значения, записанные прежними версиями, иначе
         // продолжали бы перебивать умолчания даже после того, как их перестали сохранять.
         if (filter.indexOf(path) !== -1 || path.startsWith('debug.tile') ||
@@ -600,6 +607,7 @@ const loadOptions = (observer: Observer, name: string, skyboxUrls: Map<string, s
 
         if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
             Object.keys(value as Record<string, unknown>).forEach((k) => {
+                if (isBlockedPropertyKey(k)) return;
                 loadRec(path ? `${path}.${k}` : k, (value as Record<string, unknown>)[k]);
             });
         } else {
@@ -780,7 +788,65 @@ const main = () => {
         'sceneView',
         'manifest',
         'representation',
-        'models'
+        'models',
+        'helpers'
+    ]);
+
+    const allowedQueryObserverKeys = new Set([
+        'ui.active',
+        'ui.cta',
+        'ui.language',
+        'camera.fov',
+        'camera.tonemapping',
+        'camera.pixelScale',
+        'camera.multisample',
+        'camera.sharpness',
+        'camera.easu',
+        'camera.taa',
+        'camera.ssao',
+        'camera.ssaoIntensity',
+        'camera.ssaoRadius',
+        'camera.autoDof',
+        'camera.dofStrength',
+        'camera.dofDistance',
+        'camera.hq',
+        'camera.mode',
+        'camera.flySpeed',
+        'camera.walkLookSpeed',
+        'camera.tilesetLighting',
+        'camera.walkHeight',
+        'camera.surfacePivot',
+        'camera.mouseButtonsInverted',
+        'camera.pointerDevice',
+        'camera.ortho',
+        'camera.viewCube',
+        'camera.hdrExposure',
+        'camera.tilePriority',
+        'skybox.value',
+        'skybox.exposure',
+        'skybox.rotation',
+        'skybox.background',
+        'skybox.blur',
+        'light.enabled',
+        'light.intensity',
+        'light.follow',
+        'light.shadow',
+        'shadowCatcher.enabled',
+        'shadowCatcher.intensity',
+        'shadowCatcher.heightOffset',
+        'render.hq',
+        'debug.stats',
+        'debug.wireframe',
+        'debug.bounds',
+        'debug.axes',
+        'debug.grid',
+        'animation.playing',
+        'animation.speed',
+        'animation.loops',
+        'animation.selectedTrack',
+        'centerScene',
+        'measure.unit',
+        'measure.scaleBar'
     ]);
 
     initMaterials();
@@ -1088,6 +1154,7 @@ const main = () => {
                     break;
                 }
                 case 'microphone:move': {
+                    if (!isHelpersMessagingAllowed(url.searchParams)) break;
                     observer.set('helpers.visible', true);
                     observer.set('helpers.group', 'mic');
                     const id = typeof data.id === 'string' ? data.id : '';
@@ -1095,21 +1162,24 @@ const main = () => {
                     const position = data.position && typeof data.position === 'object' ?
                         { x: Number(data.position.x), y: Number(data.position.y), z: Number(data.position.z) } :
                         null;
-                    if (id && position) {
+                    if (id && position && Number.isFinite(position.x) && Number.isFinite(position.y) && Number.isFinite(position.z)) {
                         viewer.moveMicrophone(id, name, position);
                     }
                     break;
                 }
                 case 'microphone:clear': {
+                    if (!isHelpersMessagingAllowed(url.searchParams)) break;
                     viewer.clearMicrophones();
                     break;
                 }
                 case 'helper:set': {
+                    if (!isHelpersMessagingAllowed(url.searchParams)) break;
                     const helper = parseHelper(data.helper ?? data);
                     if (helper) viewer.setHelper(helper);
                     break;
                 }
                 case 'helper:set-many': {
+                    if (!isHelpersMessagingAllowed(url.searchParams)) break;
                     const helpers = Array.isArray(data.helpers) ?
                         data.helpers.map(parseHelper).filter(Boolean) :
                         [];
@@ -1117,15 +1187,18 @@ const main = () => {
                     break;
                 }
                 case 'helper:clear': {
+                    if (!isHelpersMessagingAllowed(url.searchParams)) break;
                     viewer.clearHelpers(typeof data.group === 'string' ? data.group : undefined);
                     break;
                 }
                 case 'helper:visibility': {
+                    if (!isHelpersMessagingAllowed(url.searchParams)) break;
                     observer.set('helpers.visible', !!data.visible);
                     if (typeof data.group === 'string') observer.set('helpers.group', data.group);
                     break;
                 }
                 case 'helper:editable': {
+                    if (!isHelpersMessagingAllowed(url.searchParams)) break;
                     observer.set('helpers.editable', !!data.editable);
                     if (data.editable) {
                         observer.set('helpers.visible', true);
@@ -1242,9 +1315,11 @@ const main = () => {
             switch (key) {
                 case 'load':
                 case 'assetUrl': {
-                    const loadUrl = decodeURIComponent(value);
-                    const absoluteUrl = loadUrl.startsWith('http') ? loadUrl : new URL(loadUrl, window.location.href).href;
-                    files.push({ url: absoluteUrl, filename: loadUrl });
+                    const loadUrl = safeDecodeURIComponent(value);
+                    const parsedUrl = parseAllowedModelUrl(loadUrl, window.location.href, false);
+                    if (parsedUrl) {
+                        files.push({ url: parsedUrl.href, filename: loadUrl });
+                    }
                     break;
                 }
                 case 'id':
@@ -1256,7 +1331,7 @@ const main = () => {
                 }
                 case 'cameraPosition': {
                     const pos = value.split(',').map(Number);
-                    if (pos.length === 3) {
+                    if (pos.length === 3 && pos.every(Number.isFinite)) {
                         viewer.initialCameraPosition = new Vec3(pos);
                     }
                     break;
@@ -1267,17 +1342,19 @@ const main = () => {
                 }
                 case 'cameraFocus': {
                     const pos = value.split(',').map(Number);
-                    if (pos.length === 3) {
+                    if (pos.length === 3 && pos.every(Number.isFinite)) {
                         viewer.initialCameraFocus = new Vec3(pos);
                     }
                     break;
                 }
                 case 'dummyWebGPU': {
-                    const dummy = new DummyWebGPU(viewer.app);
+                    if (typeof __IS_RELEASE_BUILD__ === 'boolean' && !__IS_RELEASE_BUILD__) {
+                        const dummy = new DummyWebGPU(viewer.app);
+                    }
                     break;
                 }
                 default: {
-                    if (reservedQueryParams.has(key)) {
+                    if (reservedQueryParams.has(key) || !allowedQueryObserverKeys.has(key)) {
                         break;
                     }
                     if (observer.has(key)) {
@@ -1285,11 +1362,13 @@ const main = () => {
                             case 'boolean':
                                 observer.set(key, value.toLowerCase() === 'true');
                                 break;
-                            case 'number':
-                                observer.set(key, Number(value));
+                            case 'number': {
+                                const num = Number(value);
+                                if (Number.isFinite(num)) observer.set(key, num);
                                 break;
+                            }
                             default:
-                                observer.set(key, decodeURIComponent(value));
+                                observer.set(key, safeDecodeURIComponent(value));
                                 break;
                         }
                     }
@@ -1300,10 +1379,12 @@ const main = () => {
 
         Promise.all(promises).then(async () => {
             const manifest = url.searchParams.get('manifest');
-            if (manifest) {
-                const start = () => viewer.loadRepresentationManifest(new URL(manifest, url).href, url.searchParams.get('representation') ?? undefined);
+            const parsedManifest = manifest ? parseAllowedModelUrl(manifest, url.href, false) : null;
+            const safePosterUrl = parseSafeHttpUrl(url.searchParams.get('poster'), url.href)?.href ?? null;
+            if (parsedManifest) {
+                const start = () => viewer.loadRepresentationManifest(parsedManifest.href, url.searchParams.get('representation') ?? undefined);
                 if (embedConfig.enabled && !embedConfig.autoplay) {
-                    observer.set('ui.embed.placeholderUrl', url.searchParams.get('poster'));
+                    observer.set('ui.embed.placeholderUrl', safePosterUrl);
                     observer.set('ui.embed.waiting', true);
                     window.startEmbedPlayback = () => {
                         observer.set('ui.embed.waiting', false);
@@ -1315,9 +1396,8 @@ const main = () => {
             } else if (files.length > 0) {
                 // Заставка-заглушка: приоритет — явный ?poster= (ручной/авто URL с
                 // хоста), иначе ищем по имени файла модели (model.png рядом).
-                const posterParam = url.searchParams.get('poster'); // get() уже декодирует
-                const placeholder: Promise<string | null> = posterParam ?
-                    Promise.resolve(posterParam) :
+                const placeholder: Promise<string | null> = safePosterUrl ?
+                    Promise.resolve(safePosterUrl) :
                     (embedConfig.enabled ? findEmbedPlaceholder(files) : Promise.resolve(null));
                 if (embedConfig.enabled && !embedConfig.autoplay) {
                     // Здесь заставка — это ровно то, что зритель видит до клика, поэтому её

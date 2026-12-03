@@ -1,0 +1,8 @@
+{
+  "notes": "Shipped PlayCanvas Draco mesh decoder artifacts; upstream version not recorded in repo history.",
+  "sha256": {
+    "draco.js": "f3a9fbfbc645f25d504f9cd92f8e402df96fb43079998b51745ab6efe38bc9db",
+    "draco.wasm.js": "928f87bccc1dafd1b2a7c6bd85dad97deb7980199a071a7fa5c40f68dfad9e54",
+    "draco.wasm.wasm": "cb5264fb3177800df24f9f454b5c256dc619c3f1ce76c58e378fd74ee67973af"
+  }
+}

@@ -192,15 +192,42 @@ const compareHash = (indexView: DataView, offset: number, hashView: DataView): n
     return 0;
 };
 
-const inflateRaw = async (compressed: Uint8Array, expectedSize: number): Promise<Uint8Array> => {
+const MAX_INFLATE_BYTES = 256 * 1024 * 1024;
+
+const inflateRaw = async (
+    compressed: Uint8Array,
+    expectedSize: number,
+    maxBytes = MAX_INFLATE_BYTES
+): Promise<Uint8Array> => {
+    if (!Number.isSafeInteger(expectedSize) || expectedSize < 0 || expectedSize > maxBytes) {
+        throw new Error(`Недопустимый распакованный размер записи 3TZ: ${expectedSize}.`);
+    }
     if (typeof DecompressionStream === 'undefined') {
         throw new Error('Этот браузер не поддерживает распаковку Deflate для быстрого 3TZ reader.');
     }
     const stream = new Blob([Uint8Array.from(compressed).buffer]).stream()
     .pipeThrough(new DecompressionStream('deflate-raw'));
-    const result = new Uint8Array(await new Response(stream).arrayBuffer());
-    if (result.length !== expectedSize) {
-        throw new Error(`Неверный распакованный размер записи 3TZ: ${result.length} вместо ${expectedSize}.`);
+    const reader = stream.getReader();
+    const result = new Uint8Array(expectedSize);
+    let offset = 0;
+    try {
+        for (;;) {
+            // eslint-disable-next-line no-await-in-loop -- streaming inflate bounds memory chunk-by-chunk
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value || value.byteLength === 0) continue;
+            if (offset + value.byteLength > expectedSize) {
+                throw new Error(`Распакованный размер записи 3TZ превысил ожидаемый (${expectedSize}).`);
+            }
+            result.set(value, offset);
+            offset += value.byteLength;
+        }
+    } finally {
+        await reader.cancel().catch(() => {});
+        reader.releaseLock();
+    }
+    if (offset !== expectedSize) {
+        throw new Error(`Неверный распакованный размер записи 3TZ: ${offset} вместо ${expectedSize}.`);
     }
     return result;
 };

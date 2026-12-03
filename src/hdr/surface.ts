@@ -5,6 +5,7 @@ import {
 } from 'playcanvas';
 
 import { transcodeHdrKtx } from './ktx2';
+import { isSafeManifestUri, parseSafeHttpUrl } from '../url-policy';
 
 export interface SurfaceTexture {
     material: number;
@@ -47,7 +48,7 @@ export const parseSurfaceManifest = (value: unknown): SurfaceManifest => {
     let bytes = 0;
     for (const entry of manifest.textures) {
         if (!entry || !Number.isInteger(entry.material) || entry.material < 0 || seen.has(entry.material) ||
-            typeof entry.uri !== 'string' || !entry.uri ||
+            typeof entry.uri !== 'string' || !isSafeManifestUri(entry.uri) ||
             ![entry.width, entry.height].every(n => Number.isInteger(n) && n > 0 && n <= 8192)) {
             throw new Error('HDR: invalid dimensions, URI or duplicate material binding.');
         }
@@ -99,7 +100,11 @@ export class HdrSurface {
     bytes = 0;
 
     static async load(device: GraphicsDevice, url: string, sourceMaterials: Material[], instances: MeshInstance[],
-        signal: AbortSignal, resolveUri = (uri: string) => new URL(uri, url).href): Promise<HdrSurface> {
+        signal: AbortSignal, resolveUri = (uri: string) => {
+            const parsed = parseSafeHttpUrl(uri, url);
+            if (!parsed) throw new Error('HDR: invalid or disallowed texture URI.');
+            return parsed.href;
+        }): Promise<HdrSurface> {
         const manifest = parseSurfaceManifest(JSON.parse(new TextDecoder().decode(await fetchBytes(url, 65536, signal))));
         return HdrSurface.loadData(device, manifest, sourceMaterials, instances, signal,
             (uri, limit) => fetchBytes(resolveUri(uri), limit, signal));

@@ -26,20 +26,41 @@ const getEmbedParentOrigin = (): string | null => {
     return explicit ?? getReferrerOrigin();
 };
 
-// Standalone keeps its legacy local integration behavior. Embed accepts messages from
-// itself or from its direct parent at the configured/referrer origin only.
+const hasExplicitEmbedParentOrigin = (): boolean => {
+    if (typeof window === 'undefined' || !isEmbedMode()) return false;
+    return parseHttpOrigin(new URL(window.location.href).searchParams.get('parentOrigin')) !== null;
+};
+
+const isSameWindowOrigin = (origin: string): boolean => {
+    if (typeof window === 'undefined') return false;
+    const selfOrigin = window.location.origin;
+    return Boolean(origin) && origin !== 'null' && selfOrigin !== 'null' && origin === selfOrigin;
+};
+
+// Standalone accepts messages exclusively from its own origin. Embed accepts messages from
+// itself or from its direct parent at the configured/referrer origin only (never null origin).
 const isTrustedViewerMessage = (event: MessageEvent): boolean => {
-    if (!isEmbedMode()) return true;
-    if (event.source === window) return event.origin === window.location.origin;
+    if (!event.origin || event.origin === 'null') return false;
+    if (!isEmbedMode()) return isSameWindowOrigin(event.origin);
+    if (event.source === window) return isSameWindowOrigin(event.origin);
     if (event.source !== window.parent) return false;
     const parentOrigin = getEmbedParentOrigin();
     return parentOrigin !== null && event.origin === parentOrigin;
 };
 
-// Send an event to the host without using a wildcard in embed mode.
+// Restrict microphone/helper messaging to embedded frames or explicit ?helpers=1 opt-in.
+const isHelpersMessagingAllowed = (searchParams?: URLSearchParams): boolean => {
+    if (isEmbedMode()) return true;
+    const value = searchParams?.get('helpers');
+    return value === '1' || value === 'true';
+};
+
+// Send an event to the host without using a wildcard targetOrigin.
 const postToViewerParent = (message: unknown): boolean => {
     if (typeof window === 'undefined' || window.parent === window) return false;
-    const targetOrigin = isEmbedMode() ? getEmbedParentOrigin() : '*';
+    const targetOrigin = isEmbedMode() ?
+        getEmbedParentOrigin() :
+        (window.location.origin !== 'null' ? window.location.origin : null);
     if (!targetOrigin) return false;
     try {
         window.parent.postMessage(message, targetOrigin);
@@ -49,13 +70,13 @@ const postToViewerParent = (message: unknown): boolean => {
     }
 };
 
-// Reply to the exact origin that sent an already trusted request.
+// Reply only to a verified non-null origin without using '*'.
 const replyToViewerMessage = (event: MessageEvent, message: unknown): boolean => {
     const target = event.source as Window | null;
     if (!target || !isTrustedViewerMessage(event)) return false;
-    const targetOrigin = event.origin && event.origin !== 'null' ? event.origin : '*';
+    if (!event.origin || event.origin === 'null') return false;
     try {
-        target.postMessage(message, targetOrigin);
+        target.postMessage(message, event.origin);
         return true;
     } catch {
         return false;
@@ -64,7 +85,9 @@ const replyToViewerMessage = (event: MessageEvent, message: unknown): boolean =>
 
 export {
     getEmbedParentOrigin,
+    hasExplicitEmbedParentOrigin,
     isEmbedMode,
+    isHelpersMessagingAllowed,
     isTrustedViewerMessage,
     postToViewerParent,
     replyToViewerMessage

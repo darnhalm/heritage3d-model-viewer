@@ -27,7 +27,7 @@ mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("application/wasm", ".wasm")
 
 # Файлы вьюера без хэша в имени → не кэшировать, чтобы правки были видны сразу.
-NO_CACHE = {"index.html", "index.js", "copc-worker.js", "style.css", "fonts.css", "manifest.json"}
+NO_CACHE = {"index.html", "index.js", "copc-worker.js", "spz-worker.js", "style.css", "fonts.css", "manifest.json"}
 
 # Object Storage отдаёт объект ровно таким, каким он залит: сжимать на лету оно не умеет,
 # заголовка Content-Encoding в ответах не было вовсе. Поэтому текстовые файлы кладём уже
@@ -36,7 +36,7 @@ NO_CACHE = {"index.html", "index.js", "copc-worker.js", "style.css", "fonts.css"
 # Бинарные форматы сюда не входят намеренно: .glb, .hdr, .wasm, картинки и шрифты уже сжаты,
 # выигрыш околонулевой, а .glb вдобавок качается диапазонами (Range) — там Content-Encoding
 # только мешает. Мелочь меньше килобайта не трогаем: накладные расходы съедят выигрыш.
-COMPRESSIBLE = {".js", ".css", ".html", ".json", ".svg", ".map", ".txt", ".xml"}
+COMPRESSIBLE = {".js", ".css", ".html", ".json", ".svg", ".txt", ".xml"}
 MIN_COMPRESS_BYTES = 1024
 MIN_COMPRESS_GAIN = 0.9  # если не выиграли даже десятой части — заливаем как есть
 
@@ -81,7 +81,7 @@ sent_total = 0
 skipped_total = 0
 for dp, _, files in os.walk(DIST):
     for f in files:
-        if f == ".DS_Store":
+        if f == ".DS_Store" or f.startswith("._") or f.endswith(".map"):
             continue
         lp = os.path.join(dp, f)
         key = os.path.relpath(lp, DIST).replace(os.sep, "/")

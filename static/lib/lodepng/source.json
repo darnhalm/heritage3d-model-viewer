@@ -1,0 +1,7 @@
+{
+  "notes": "Shipped LodePNG decoder artifacts; upstream version not recorded in repo history.",
+  "sha256": {
+    "lodepng.js": "14f407afa9a422639c0c4a0d6895c8bc6cbc402a41aa982c40beb71fea540d4d",
+    "lodepng.wasm": "2f1b29b6d34c9d57795eb9d8abf2a69072b2b8b830a19daa3de2ce36400370ac"
+  }
+}

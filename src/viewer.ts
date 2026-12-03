@@ -1,4 +1,3 @@
-import type { SpzModule } from '@adobe/spz';
 import { Observer } from '@playcanvas/observer';
 import {
     ADDRESS_CLAMP_TO_EDGE,
@@ -105,7 +104,6 @@ import {
     isCompressedPixelFormat,
     pixelFormatInfo
 } from 'playcanvas';
-import { serializeCompressedPly } from 'spz-js';
 
 import { App } from './app';
 import { CameraControls, type CameraMode, type WalkSurfaceHit } from './camera-controls';
@@ -113,7 +111,7 @@ import { createClayMaterial } from './clay-material';
 import { ClipBoxMaterials } from './clip-box';
 import { DebugLines, DebugSolid } from './debug-lines';
 import { CreateDropBlocker, CreateDropHandler } from './drop-handler';
-import { isTrustedViewerMessage, postToViewerParent, replyToViewerMessage } from './embed-messaging';
+import { hasExplicitEmbedParentOrigin, isTrustedViewerMessage, postToViewerParent, replyToViewerMessage } from './embed-messaging';
 import { parseEmbedSceneView, type EmbedSceneView } from './embed-scene-view';
 import { isGeoscanUrl, loadGeoscanTour, prepareGeoscanFile } from './geoscan';
 import { convertGeoscanTour, convertGeoscanCamera } from './geoscan-tour';
@@ -149,6 +147,7 @@ import type { TileResourceProvider } from './tiles/tile-resource';
 import { File, HierarchyNode, MorphTargetData, ObserverData, SceneCamera } from './types';
 import type { TileReplayTimeline, TimelineState as TileReplayTimelineState } from './ui/tile-replay-timeline';
 import type { TimelineUnit } from './ui/timeline-units';
+import { safeDecodeURIComponent } from './url-policy';
 import { MeasurementController, PoiController, SelectionController, MicrophoneController, SurfacePivotController, type SceneHelperEntry } from './viewer/controllers';
 import { CachedMeshGeometry, getCachedMeshGeometry, intersectMeshTriangles, intersectMeshTrianglesDetailed } from './viewer/controllers/mesh-raycast';
 import { WalkPlacementController } from './viewer/controllers/walk-placement-controller';
@@ -1410,8 +1409,15 @@ class Viewer {
      */
     private colorLutInfo: { kind: 'strip' | 'cube'; domainMin: [number, number, number]; domainMax: [number, number, number] } | null = null;
 
-    /** Lazily created SPZ codec (see getSpzCodec). */
-    private static spzCodec: Promise<SpzModule> | null = null;
+    /** Dedicated SPZ decode worker (lazily spawned, terminated on destroy or error). */
+    private spzWorker: Worker | null = null;
+
+    private spzRequestId = 0;
+
+    private readonly spzPending: Map<number, {
+        resolve: (ply: ArrayBuffer) => void;
+        reject: (error: Error) => void;
+    }> = new Map();
 
     private isCapturingCoverImage = false;
 
@@ -1685,7 +1691,9 @@ class Viewer {
                         requestAnimationFrame(() => r());
                     });
                     const topdown = await this.captureTopDownImage();
-                    const model = d.includeModel ? await getModelExport() : null;
+                    const allowModelExport = d.includeModel &&
+                        (e.origin === window.location.origin || hasExplicitEmbedParentOrigin());
+                    const model = allowModelExport ? await getModelExport() : null;
                     reply({
                         type: 'export-project-result',
                         settings,
@@ -2878,6 +2886,7 @@ class Viewer {
         this.canvas.removeEventListener('mousedown', this.onTilePickMouseDown);
         document.removeEventListener('mousemove', this.onTilePickMouseMove);
         document.removeEventListener('mouseup', this.onTilePickMouseUp);
+        this.disposeSpzWorker(new Error('Viewer destroyed before SPZ decoding completed'));
     }
 
     /**
@@ -3808,6 +3817,11 @@ class Viewer {
     // skybox image or 6 cubemap faces.
     private loadSkybox(files: Array<File>) {
         const app = this.app;
+        const oversized = files.find(f => typeof f.sizeBytes === 'number' && f.sizeBytes > Viewer.SKYBOX_FILE_SIZE_LIMIT_BYTES);
+        if (oversized) {
+            this.observer.set('ui.error', `Skybox file exceeds size limit (${Viewer.SKYBOX_FILE_SIZE_LIMIT_BYTES} bytes).`);
+            return;
+        }
 
         if (files.length !== 6) {
             // load equirectangular skybox
@@ -6991,13 +7005,30 @@ class Viewer {
                     const extensionDef = gltfBuffer.extensions.EXT_meshopt_compression;
 
                     Promise.all([loadMeshoptDecoder(), buffers[extensionDef.buffer]]).then(([decoder, buffer]) => {
+                        if (!buffer) {
+                            throw new Error('Missing meshopt buffer');
+                        }
                         const byteOffset = extensionDef.byteOffset || 0;
                         const byteLength = extensionDef.byteLength || 0;
 
                         const count = extensionDef.count;
                         const stride = extensionDef.byteStride;
 
-                        const result = new Uint8Array(count * stride);
+                        if (!Number.isSafeInteger(byteOffset) || byteOffset < 0 ||
+                            !Number.isSafeInteger(byteLength) || byteLength < 0 ||
+                            byteOffset + byteLength > buffer.byteLength) {
+                            throw new Error('Invalid meshopt source range');
+                        }
+                        if (!Number.isSafeInteger(count) || count < 0 ||
+                            !Number.isSafeInteger(stride) || stride <= 0) {
+                            throw new Error('Invalid meshopt count or stride');
+                        }
+                        const outputLength = count * stride;
+                        if (!Number.isSafeInteger(outputLength) || outputLength > Viewer.MODEL_FILE_SIZE_LIMIT_BYTES) {
+                            throw new Error('Meshopt output exceeds size limit');
+                        }
+
+                        const result = new Uint8Array(outputLength);
                         const source = new Uint8Array(buffer.buffer, buffer.byteOffset + byteOffset, byteLength);
 
                         decoder.decodeGltfBuffer(
@@ -7049,7 +7080,7 @@ class Viewer {
 
             const processImageEager = (gltfImage: GltfImageLike, continuation: AssetProcessContinuation) => {
                 const u: File = externalUrls.find((url) => {
-                    return url.filename === decodeURIComponent(path.normalize(gltfImage.uri || ''));
+                    return url.filename === safeDecodeURIComponent(path.normalize(gltfImage.uri || ''));
                 });
                 if (u) {
                     const textureAsset = new Asset(u.filename, 'texture', {
@@ -7111,7 +7142,7 @@ class Viewer {
 
             const processBuffer = (gltfBuffer: GltfBufferLike, continuation: AssetProcessContinuation) => {
                 const u = externalUrls.find((url) => {
-                    return url.filename === decodeURIComponent(path.normalize(gltfBuffer.uri || ''));
+                    return url.filename === safeDecodeURIComponent(path.normalize(gltfBuffer.uri || ''));
                 });
                 if (u) {
                     const bufferAsset = new Asset(u.filename, 'binary', {
@@ -7253,37 +7284,83 @@ class Viewer {
     }
 
     /**
-     * The SPZ codec instance, created on first use and shared afterwards (it carries a wasm
-     * instance, so building one per file would be wasteful).
+     * Terminate any active SPZ worker and fail all in-flight decode requests.
      *
-     * @returns The initialised codec module.
+     * @param reason - Error passed to pending decode promises.
      */
-    private static getSpzCodec() {
-        Viewer.spzCodec ??= import('@adobe/spz').then(module => module.default());
-        return Viewer.spzCodec;
+    private disposeSpzWorker(reason = new Error('SPZ worker terminated')) {
+        if (this.spzWorker) {
+            this.spzWorker.terminate();
+            this.spzWorker = null;
+        }
+        for (const pending of this.spzPending.values()) {
+            pending.reject(reason);
+        }
+        this.spzPending.clear();
+    }
+
+    /**
+     * Decode an SPZ buffer off the main thread in the dedicated SPZ worker.
+     *
+     * @param bytes - Raw `.spz` file contents (transferred to the worker).
+     * @returns Compressed PLY binary buffer ready for the engine parser.
+     */
+    private decodeSpzInWorker(bytes: ArrayBuffer): Promise<ArrayBuffer> {
+        if (this.destroyed) {
+            return Promise.reject(new Error('Viewer has been destroyed'));
+        }
+
+        if (!this.spzWorker) {
+            const worker = new Worker(new URL('spz-worker.js', document.baseURI), { type: 'module' });
+            worker.onmessage = (event: MessageEvent<{ id: number; ply?: ArrayBuffer; error?: string }>) => {
+                const pending = this.spzPending.get(event.data.id);
+                if (!pending) return;
+                this.spzPending.delete(event.data.id);
+                if (event.data.ply) {
+                    pending.resolve(event.data.ply);
+                } else {
+                    pending.reject(new Error(event.data.error ?? 'Failed to decode SPZ data'));
+                }
+            };
+            worker.onerror = (event) => {
+                const msg = event instanceof ErrorEvent && event.message ? event.message : 'SPZ worker crashed';
+                this.disposeSpzWorker(new Error(msg));
+            };
+            worker.onmessageerror = () => {
+                this.disposeSpzWorker(new Error('SPZ worker returned an unreadable message'));
+            };
+            this.spzWorker = worker;
+        }
+
+        const id = ++this.spzRequestId;
+        return new Promise<ArrayBuffer>((resolve, reject) => {
+            this.spzPending.set(id, { resolve, reject });
+            try {
+                this.spzWorker!.postMessage({ id, bytes }, [bytes]);
+            } catch (error) {
+                this.spzPending.delete(id);
+                reject(error instanceof Error ? error : new Error(String(error)));
+            }
+        });
     }
 
     /**
      * Load an SPZ (Niantic) splat file by converting it to a compressed PLY in memory.
      *
      * The engine has no SPZ parser (checked through 2.22 beta), so instead of adding a second
-     * gsplat code path we decode SPZ here and hand the engine the format its own PlyParser
-     * already reads. The asset gets a `.compressed.ply` filename because the engine picks the
-     * parser from `asset.file.filename`, and the bytes are passed as `contents` so nothing is
-     * fetched twice.
+     * gsplat code path we decode SPZ here in a dedicated Web Worker (`spz-worker.ts`) and hand
+     * the engine the format its own PlyParser already reads. The asset gets a `.compressed.ply`
+     * filename because the engine picks the parser from `asset.file.filename`, and the bytes are
+     * passed as `contents` so nothing is fetched twice.
      *
      * Decoding uses `@adobe/spz` — the same codec `@playcanvas/splat-transform` relies on, so it
      * handles current SPZ versions (v3/v4 use zstd streams; the pure-JS `spz-js` decoder only
-     * understands the older gzip-based v1/v2). It is loaded lazily so the ~850 KB wasm bundle is
-     * only fetched when an SPZ file is actually opened. Serialization to compressed PLY comes from
-     * `spz-js`, which already encodes the PLY conventions (log scales, logit opacity, SH layout).
+     * understands the older gzip-based v1/v2). Running it inside `spz-worker.ts` isolates untrusted
+     * WASM decoding and compressed-PLY serialization off the UI thread while still loading lazily
+     * only when an SPZ file is opened.
      *
      * SPZ stores RUB by design, PLY uses RDF, so the decode is asked for RDF — otherwise the scene
      * would arrive rotated.
-     *
-     * Note this re-quantizes: the codec unpacks to float arrays and the compressed-PLY writer
-     * re-packs them into the engine's chunked layout. Fidelity is comparable to any other
-     * compressed-PLY scene, but it is not bit-identical to the source file.
      *
      * @param url - The file to load (remote URL or blob URL from drag & drop).
      * @param onProgress - Download progress callback, 0..1.
@@ -7296,17 +7373,13 @@ class Viewer {
             throw new Error(`Failed to load "${source}" (HTTP ${response.status})`);
         }
 
-        const bytes = new Uint8Array(await this.readBodyWithProgress(response, onProgress));
-
-        const spz = await Viewer.getSpzCodec();
-        const cloud = spz.loadSpzFromBuffer(bytes, { to: spz.CoordinateSystem.RDF });
-        const ply = serializeCompressedPly(cloud);
+        const rawBytes = await this.readBodyWithProgress(response, onProgress, Viewer.MODEL_FILE_SIZE_LIMIT_BYTES);
+        const plyBuffer = await this.decodeSpzInWorker(rawBytes);
         onProgress?.(1);
 
         const filename = `${source.replace(/\.spz$/i, '')}.compressed.ply`;
-        // `.slice()` gives a view backed by a plain ArrayBuffer, which is what Response accepts.
-        const contents = new Response(ply.slice(), {
-            headers: { 'content-length': String(ply.byteLength) }
+        const contents = new Response(plyBuffer, {
+            headers: { 'content-length': String(plyBuffer.byteLength) }
         });
 
         return new Promise<Asset>((resolve, reject) => {
@@ -7327,25 +7400,48 @@ class Viewer {
      *
      * @param response - The response to drain.
      * @param onProgress - Progress callback, 0..1.
+     * @param maxBytes - Maximum allowed body size in bytes.
      * @returns The full body.
      */
-    private async readBodyWithProgress(response: Response, onProgress?: (progress: number) => void): Promise<ArrayBuffer> {
+    private async readBodyWithProgress(
+        response: Response,
+        onProgress?: (progress: number) => void,
+        maxBytes = Viewer.MODEL_FILE_SIZE_LIMIT_BYTES
+    ): Promise<ArrayBuffer> {
         const total = Number(response.headers.get('content-length') ?? 0);
-        if (!onProgress || !response.body || !(total > 0)) {
-            return response.arrayBuffer();
+        if (Number.isFinite(total) && total > maxBytes) {
+            await response.body?.cancel().catch(() => {});
+            throw new Error(`Model file exceeds size limit (${maxBytes} bytes).`);
+        }
+        if (!response.body) {
+            const buf = await response.arrayBuffer();
+            if (buf.byteLength > maxBytes) {
+                throw new Error(`Model file exceeds size limit (${maxBytes} bytes).`);
+            }
+            return buf;
         }
 
         const reader = response.body.getReader();
         const chunks: Uint8Array[] = [];
         let received = 0;
-        for (;;) {
-            // eslint-disable-next-line no-await-in-loop -- draining a stream is inherently sequential
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (!value) continue;
-            chunks.push(value);
-            received += value.byteLength;
-            onProgress(Math.min(1, received / total));
+        try {
+            for (;;) {
+                // eslint-disable-next-line no-await-in-loop -- draining a stream is inherently sequential
+                const { done, value } = await reader.read();
+                if (done) break;
+                if (!value) continue;
+                received += value.byteLength;
+                if (received > maxBytes) {
+                    throw new Error(`Model file exceeds size limit (${maxBytes} bytes).`);
+                }
+                chunks.push(value);
+                if (onProgress && total > 0) {
+                    onProgress(Math.min(1, received / total));
+                }
+            }
+        } finally {
+            await reader.cancel().catch(() => {});
+            reader.releaseLock();
         }
 
         const body = new Uint8Array(received);

@@ -23,12 +23,15 @@ class DummyWebGPU {
 
         (async () => {
             const adapter = await navigator.gpu.requestAdapter();
+            if (!adapter) return;
             const device = await adapter.requestDevice();
+            if (!device) return;
 
             console.log('Created WebGPU device used for profiling');
 
             // Create a WebGPU context for the new canvas
             const context = canvas.getContext('webgpu') as any;
+            if (!context) return;
 
             // Configure the WebGPU context
             context.configure({ device, format: 'bgra8unorm' });

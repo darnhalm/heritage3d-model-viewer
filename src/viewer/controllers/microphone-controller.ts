@@ -21,6 +21,21 @@ type MicrophoneControllerArgs = {
 };
 
 const isMicHelper = (value: string) => /^mic(?:[_-]|$)/i.test(value) || /^mic[A-Z0-9]/.test(value);
+const ICON_NAME_PATTERN = /^[a-z0-9_]{1,64}$/;
+const SAFE_COLOR_PATTERN = /^(?:#[0-9a-f]{3,8}|(?:rgb|rgba|hsl|hsla)\(\s*[0-9.,%\s+-]{1,64}\)|[a-z]{3,24})$/i;
+const DEFAULT_HELPER_COLOR = '#f5b642';
+
+const sanitizeHelperIcon = (icon: string | undefined): string | undefined => {
+    if (typeof icon !== 'string') return undefined;
+    const trimmed = icon.trim();
+    return ICON_NAME_PATTERN.test(trimmed) ? trimmed : undefined;
+};
+
+const sanitizeHelperColor = (color: string | undefined): string => {
+    if (typeof color !== 'string') return DEFAULT_HELPER_COLOR;
+    const trimmed = color.trim();
+    return SAFE_COLOR_PATTERN.test(trimmed) ? trimmed : DEFAULT_HELPER_COLOR;
+};
 
 /** Load the legacy ligature font only for hosts that actually send `helper.icon`. */
 const ensureMaterialIconsFont = () => {
@@ -29,6 +44,7 @@ const ensureMaterialIconsFont = () => {
     link.id = 'material-icons-font';
     link.rel = 'stylesheet';
     link.href = 'https://fonts.googleapis.com/icon?family=Material+Icons';
+    link.referrerPolicy = 'no-referrer';
     document.head.appendChild(link);
 };
 
@@ -122,13 +138,18 @@ class MicrophoneController {
         }
 
         const label = helper.name || helper.id;
-        // Material-иконка, если задана; иначе эмодзи по типу (микрофон/прочее).
-        if (helper.icon) ensureMaterialIconsFont();
-        const iconHtml = helper.icon ?
-            `<span class="mic-icon material-icons">${helper.icon}</span>` :
-            `<span class="mic-icon">${isMicHelper(helper.id) || isMicHelper(label) ? '🎤' : '●'}</span>`;
-        marker.innerHTML = `${iconHtml}<span class="mic-name">${label}</span>`;
-        marker.style.setProperty('--helper-color', helper.color || '#f5b642');
+        const safeIcon = sanitizeHelperIcon(helper.icon);
+        const safeColor = sanitizeHelperColor(helper.color);
+        // Material-иконка, если задана и прошла whitelist; иначе эмодзи по типу (микрофон/прочее).
+        if (safeIcon) ensureMaterialIconsFont();
+        const iconSpan = document.createElement('span');
+        iconSpan.className = safeIcon ? 'mic-icon material-icons' : 'mic-icon';
+        iconSpan.textContent = safeIcon ?? (isMicHelper(helper.id) || isMicHelper(label) ? '🎤' : '●');
+        const nameSpan = document.createElement('span');
+        nameSpan.className = 'mic-name';
+        nameSpan.textContent = label;
+        marker.replaceChildren(iconSpan, nameSpan);
+        marker.style.setProperty('--helper-color', safeColor);
     }
 
     clearMicrophones() {

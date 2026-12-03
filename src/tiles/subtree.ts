@@ -88,15 +88,41 @@ export function branchingFactor(scheme: SubdivisionScheme): number {
  * @returns Индекс Мортона.
  */
 export function mortonIndex(scheme: SubdivisionScheme, x: number, y: number, z: number, level: number): number {
+    if (!Number.isInteger(level) || level < 0) {
+        throw new Error(`Недопустимый уровень subtree: ${level}`);
+    }
     const octree = scheme === 'OCTREE';
     const stride = octree ? 3 : 2;
-    let index = 0;
-    for (let i = 0; i < level; ++i) {
-        index |= ((x >> i) & 1) << (stride * i);
-        index |= ((y >> i) & 1) << (stride * i + 1);
-        if (octree) {
-            index |= ((z >> i) & 1) << (stride * i + 2);
+    if (stride * level > 53) {
+        throw new Error(`Индекс Мортона для уровня ${level} выходит за пределы безопасного целого числа.`);
+    }
+    if (stride * level <= 30) {
+        let index = 0;
+        for (let i = 0; i < level; ++i) {
+            index |= ((x >> i) & 1) << (stride * i);
+            index |= ((y >> i) & 1) << (stride * i + 1);
+            if (octree) {
+                index |= ((z >> i) & 1) << (stride * i + 2);
+            }
         }
+        return index >>> 0;
+    }
+    let index = 0;
+    let bitScale = 1;
+    let ux = Math.trunc(x);
+    let uy = Math.trunc(y);
+    let uz = Math.trunc(z);
+    const factor = octree ? 8 : 4;
+    for (let i = 0; i < level; ++i) {
+        const low = (ux & 1) | ((uy & 1) << 1) | (octree ? ((uz & 1) << 2) : 0);
+        index += low * bitScale;
+        bitScale *= factor;
+        ux = Math.floor(ux / 2);
+        uy = Math.floor(uy / 2);
+        uz = Math.floor(uz / 2);
+    }
+    if (!Number.isSafeInteger(index)) {
+        throw new Error(`Индекс Мортона переполнен для уровня ${level}.`);
     }
     return index;
 }
@@ -112,8 +138,15 @@ export function mortonIndex(scheme: SubdivisionScheme, x: number, y: number, z: 
  * @returns Индекс первого узла уровня.
  */
 export function levelOffset(scheme: SubdivisionScheme, level: number): number {
+    if (!Number.isInteger(level) || level < 0) {
+        throw new Error(`Недопустимый уровень subtree: ${level}`);
+    }
     const b = branchingFactor(scheme);
-    return (b ** level - 1) / (b - 1);
+    const offset = (b ** level - 1) / (b - 1);
+    if (!Number.isSafeInteger(offset)) {
+        throw new Error(`Смещение уровня ${level} выходит за пределы безопасного целого числа.`);
+    }
+    return offset;
 }
 
 /**
@@ -157,6 +190,9 @@ export async function fetchSubtree(
         throw new Error(`Не удалось загрузить поддерево (HTTP ${response.status}): ${url}`);
     }
     const buffer = await response.arrayBuffer();
+    if (buffer.byteLength < 24) {
+        throw new Error(`Слишком короткий заголовок subtree (${buffer.byteLength} байт): ${url}`);
+    }
     const view = new DataView(buffer);
 
     const magic = String.fromCharCode(view.getUint8(0), view.getUint8(1), view.getUint8(2), view.getUint8(3));
@@ -179,6 +215,10 @@ export async function fetchSubtree(
     const binaryLength = readUint64(16);
     const jsonStart = 24;
     const binaryStart = jsonStart + jsonLength;
+    if (!Number.isSafeInteger(binaryStart) || !Number.isSafeInteger(binaryStart + binaryLength) ||
+        binaryStart + binaryLength > buffer.byteLength) {
+        throw new Error(`Секции subtree выходят за пределы буфера: ${url}`);
+    }
 
     const json = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, jsonStart, jsonLength))) as SubtreeJson;
 
@@ -195,11 +235,19 @@ export async function fetchSubtree(
     }));
 
     const views = (json.bufferViews ?? []).map((v) => {
+        if (!Number.isInteger(v.buffer) || v.buffer < 0) {
+            throw new Error(`Недопустимый индекс буфера в subtree: ${url}`);
+        }
         const source = buffers[v.buffer];
         if (!source) {
             return null;
         }
         const offset = v.byteOffset ?? 0;
+        if (!Number.isSafeInteger(offset) || offset < 0 ||
+            !Number.isSafeInteger(v.byteLength) || v.byteLength < 0 ||
+            offset + v.byteLength > source.byteLength) {
+            throw new Error(`Границы bufferView выходят за пределы буфера subtree: ${url}`);
+        }
         return source.subarray(offset, offset + v.byteLength);
     });
 

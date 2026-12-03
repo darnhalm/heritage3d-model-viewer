@@ -3,16 +3,9 @@ import React, { useRef, useState } from 'react';
 
 import { t } from '../i18n/translations';
 import { File, SetProperty, ObserverData } from '../types';
+import { parseAllowedModelUrl } from '../url-policy';
 
-const validUrl = (url: string) => {
-    try {
-        /* eslint-disable-next-line no-new */
-        new URL(url);
-        return true;
-    } catch {
-        return false;
-    }
-};
+const validUrl = (url: string) => parseAllowedModelUrl(url) !== null;
 
 const LoadControls = (props: { observerData: ObserverData; setProperty: SetProperty }) => {
     const [urlInputValid, setUrlInputValid] = useState(false);

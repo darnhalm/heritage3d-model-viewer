@@ -85,11 +85,15 @@ const TARGETS = [
 ];
 
 export default {
-    input: { index: 'src/index.tsx', 'copc-worker': 'src/tiles/copc-worker.ts' },
+    input: {
+        index: 'src/index.tsx',
+        'copc-worker': 'src/tiles/copc-worker.ts',
+        'spz-worker': 'src/spz-worker.ts'
+    },
     output: {
         dir: 'dist',
         format: 'esm',
-        sourcemap: true
+        sourcemap: BUILD_TYPE !== 'release'
     },
     treeshake: 'smallest',
     onwarn(warning, warn) {
@@ -103,7 +107,9 @@ export default {
         copyAndWatch(TARGETS),
         replace({
             values: {
+                __ALLOWED_MODEL_HOSTS__: JSON.stringify(process.env.ALLOWED_MODEL_HOSTS || ''),
                 __GEOSCAN_PROXY_URL__: JSON.stringify(process.env.GEOSCAN_PROXY_URL || ''),
+                __IS_RELEASE_BUILD__: JSON.stringify(BUILD_TYPE === 'release'),
                 // NOTE: this is required for react (??) - see https://github.com/rollup/rollup/issues/487#issuecomment-177596512
                 'process.env.NODE_ENV': JSON.stringify(BUILD_TYPE === 'release' ? 'production' : 'development')
             },

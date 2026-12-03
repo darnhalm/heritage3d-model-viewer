@@ -50,23 +50,40 @@ type ContainerResourceLike = {
  * @returns GLB и, если он был, RTC-сдвиг.
  */
 export function unwrapB3dm(buffer: ArrayBuffer): { glb: ArrayBuffer; rtcCenter: Vec3 | null } {
+    if (buffer.byteLength < 28) {
+        throw new Error(`Слишком короткий заголовок b3dm: ${buffer.byteLength} байт.`);
+    }
     const view = new DataView(buffer);
     const magic = String.fromCharCode(view.getUint8(0), view.getUint8(1), view.getUint8(2), view.getUint8(3));
     if (magic !== 'b3dm') {
         throw new Error(`Ожидался b3dm, в файле magic "${magic}"`);
     }
 
+    const declaredByteLength = view.getUint32(8, true);
+    if (declaredByteLength > 0 && (declaredByteLength < 28 || declaredByteLength > buffer.byteLength)) {
+        throw new Error(`Недопустимая длина b3dm (${declaredByteLength} при буфере ${buffer.byteLength}).`);
+    }
+    const endOffset = declaredByteLength > 0 ? declaredByteLength : buffer.byteLength;
+
     const featureTableJsonLength = view.getUint32(12, true);
     const featureTableBinLength = view.getUint32(16, true);
     const batchTableJsonLength = view.getUint32(20, true);
     const batchTableBinLength = view.getUint32(24, true);
 
+    const featureTableStart = 28;
+    const glbOffset = featureTableStart + featureTableJsonLength + featureTableBinLength +
+        batchTableJsonLength + batchTableBinLength;
+    if (!Number.isSafeInteger(glbOffset) || glbOffset >= endOffset || featureTableStart + featureTableJsonLength > endOffset) {
+        throw new Error(`Секции b3dm выходят за пределы буфера (offset=${glbOffset}, size=${endOffset}).`);
+    }
+
     let rtcCenter: Vec3 | null = null;
     if (featureTableJsonLength > 0) {
-        const text = new TextDecoder().decode(new Uint8Array(buffer, 28, featureTableJsonLength));
+        const text = new TextDecoder().decode(new Uint8Array(buffer, featureTableStart, featureTableJsonLength));
         try {
             const featureTable = JSON.parse(text);
-            if (Array.isArray(featureTable.RTC_CENTER) && featureTable.RTC_CENTER.length === 3) {
+            if (Array.isArray(featureTable.RTC_CENTER) && featureTable.RTC_CENTER.length === 3 &&
+                featureTable.RTC_CENTER.every((n: unknown) => typeof n === 'number' && Number.isFinite(n))) {
                 rtcCenter = new Vec3(featureTable.RTC_CENTER[0], featureTable.RTC_CENTER[1], featureTable.RTC_CENTER[2]);
             }
         } catch {
@@ -74,9 +91,7 @@ export function unwrapB3dm(buffer: ArrayBuffer): { glb: ArrayBuffer; rtcCenter: 
         }
     }
 
-    const glbOffset = 28 + featureTableJsonLength + featureTableBinLength +
-        batchTableJsonLength + batchTableBinLength;
-    return { glb: buffer.slice(glbOffset), rtcCenter };
+    return { glb: buffer.slice(glbOffset, endOffset), rtcCenter };
 }
 
 /**

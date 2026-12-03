@@ -1,0 +1,8 @@
+{
+  "notes": "Shipped PlayCanvas Basis Universal transcoder artifacts; upstream version not recorded in repo history.",
+  "sha256": {
+    "basis.js": "2c51bf6c60200784bb97cd8e40532ae46d84281a1290a591f3079b20569c75a5",
+    "basis.wasm.js": "8c9cb67ef08d675282d25ea2b875f704fae018f248f0473f95ee9b3a4f0dbc83",
+    "basis.wasm.wasm": "e5be529fd7db63aaa2adad0abe8174929fb1601f2d6f5436188b06128e706372"
+  }
+}
