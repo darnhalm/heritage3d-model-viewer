@@ -101,6 +101,32 @@ test('uncalibrated scans use the same close-up transition at different model sca
     expect(results[2][3]).toBe(0);
 });
 
+test('uncalibrated depth-heavy subjects stay sharp unless a compact fragment is focused', async ({ page }) => {
+    await page.goto('/?webgl&load=static%2Ftest-assets%2FBoxTextured.glb');
+    await page.waitForFunction(() => (window as any).viewer?.meshInstances.length > 0);
+    const result = await page.evaluate(() => {
+        const v = (window as any).viewer, V = v.camera.getPosition().constructor;
+        const camera = v.camera.camera;
+        v.cameraControls.enabled = false;
+        camera.fov = 60;
+        camera.horizontalFov = false;
+        const sample = (centerZ: number, halfZ: number, halfXY: number) => {
+            const focus = new v.surfaceFocus.constructor();
+            const bounds = new v.dynamicSceneBounds.constructor(new V(0, 0, centerZ), new V(halfXY, halfXY, halfZ));
+            v.cameraControls.reset(new V(0, 0, -1), new V());
+            focus.setPoint(new V(0, 0, centerZ - halfZ));
+            for (let i = 0; i < 90; i++) focus.update(camera, 1 / 60, null, true, bounds);
+            return focus.strength;
+        };
+        return {
+            depthHeavy: sample(-2, 0.8, 1.4),
+            compact: sample(-0.8, 0.02, 1.4)
+        };
+    });
+    expect(result.depthHeavy).toBe(0);
+    expect(result.compact).toBeGreaterThan(0.5);
+});
+
 test('the distance control follows scene calibration, including a calibrated scale of one', async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('h3d.tour.v1.seen', '1'));
     await page.goto('/?webgl&lang=en&load=static%2Ftest-assets%2FBoxTextured.glb');

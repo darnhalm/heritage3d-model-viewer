@@ -39,14 +39,18 @@ export class SurfaceFocus {
         this.strength = 0;
     }
 
-    // Unclipped width or height of the subject in viewport units. A fitted subject spans at most one.
-    private viewportSpan(camera: CameraComponent, bounds: BoundingBox, transform: Mat4 | undefined, tanX: number, tanY: number): number {
+    // Project the subject into camera space. A fitted subject spans at most one viewport, while
+    // depthRatio describes how much of the camera-to-subject distance the bounds occupy. The
+    // latter is important for uncalibrated scans: a whole building can fill the screen after a
+    // zoom, but applying a single focal plane to its full depth would blur half of that building.
+    private viewportMetrics(camera: CameraComponent, bounds: BoundingBox, transform: Mat4 | undefined, tanX: number, tanY: number): { span: number; depthRatio: number } {
         // This runs during camera input, before prerender refreshes camera.viewMatrix.
         const view = this.viewFromBounds.invert(camera.entity.getWorldTransform());
         if (transform) view.mul(transform);
         const min = bounds.getMin();
         const max = bounds.getMax();
         let left = Infinity, right = -Infinity, bottom = Infinity, top = -Infinity;
+        let nearest = Infinity, farthest = 0;
         let behind = 0;
         for (let i = 0; i < 8; i++) {
             const p = this.corner.set(i & 1 ? max.x : min.x, i & 2 ? max.y : min.y, i & 4 ? max.z : min.z);
@@ -61,11 +65,18 @@ export class SurfaceFocus {
             right = Math.max(right, x);
             bottom = Math.min(bottom, y);
             top = Math.max(top, y);
+            const depth = -p.z;
+            nearest = Math.min(nearest, depth);
+            farthest = Math.max(farthest, depth);
         }
-        if (behind === 8) return 0;
+        if (behind === 8) return { span: 0, depthRatio: 0 };
         // A box crossing the eye plane has unbounded perspective extent (e.g. the room around the camera).
-        if (behind) return Infinity;
-        return Math.max((right - left) / (2 * tanX), (top - bottom) / (2 * tanY));
+        if (behind) return { span: Infinity, depthRatio: 0 };
+        const midpoint = (nearest + farthest) * 0.5;
+        return {
+            span: Math.max((right - left) / (2 * tanX), (top - bottom) / (2 * tanY)),
+            depthRatio: (farthest - nearest) / Math.max(midpoint, 1e-6)
+        };
     }
 
     /**
@@ -105,8 +116,15 @@ export class SurfaceFocus {
                 const distanceStrength = metersPerUnit === null ? 1 :
                     1 - math.smoothstep(0.25, 1, this.delta.length() * metersPerUnit / limit);
                 if (distanceStrength > 0) {
-                    const span = this.viewportSpan(camera, bounds, transform, tanX, tanY);
-                    target = distanceStrength * math.smoothstep(2, 3, span);
+                    const metrics = this.viewportMetrics(camera, bounds, transform, tanX, tanY);
+                    // Without a physical scale we cannot know whether a close-up is truly
+                    // macro. A depth-heavy bounding box is the reliable signal that the user
+                    // is looking at a large object (cathedral/building/terrain), where a single
+                    // focal plane would incorrectly blur another part of the same object. Keep
+                    // those scenes sharp unless the subject is selected or isolated into a
+                    // smaller bounds box by the caller.
+                    const compactEnough = metersPerUnit !== null || metrics.depthRatio <= 0.75;
+                    target = compactEnough ? distanceStrength * math.smoothstep(2, 3, metrics.span) : 0;
                 }
             }
         }
