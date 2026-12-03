@@ -101,7 +101,7 @@ test('uncalibrated scans use the same close-up transition at different model sca
     expect(results[2][3]).toBe(0);
 });
 
-test('uncalibrated depth-heavy subjects stay sharp unless a compact fragment is focused', async ({ page }) => {
+test('uncalibrated blur requires camera proximity and a compact visible fragment', async ({ page }) => {
     await page.goto('/?webgl&load=static%2Ftest-assets%2FBoxTextured.glb');
     await page.waitForFunction(() => (window as any).viewer?.meshInstances.length > 0);
     const result = await page.evaluate(() => {
@@ -119,11 +119,11 @@ test('uncalibrated depth-heavy subjects stay sharp unless a compact fragment is 
             return focus.strength;
         };
         return {
-            depthHeavy: sample(-2, 0.8, 1.4),
+            far: sample(-2, 0.8, 1.4),
             compact: sample(-0.8, 0.02, 1.4)
         };
     });
-    expect(result.depthHeavy).toBe(0);
+    expect(result.far).toBe(0);
     expect(result.compact).toBeGreaterThan(0.5);
 });
 
