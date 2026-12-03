@@ -133,6 +133,9 @@ test('the distance control follows scene calibration, including a calibrated sca
     await page.waitForFunction(() => (window as any).viewer?.observer.get('measure.knownDistance') === 1.25);
     await page.locator('#panel-toggle').click();
     const distance = page.locator('#settings-panel').getByText('Activation distance (m)', { exact: true });
+    expect(await page.evaluate(() => (window as any).viewer.observer.get('camera.autoDof'))).toBe(false);
+    await expect(distance).toBeHidden();
+    await page.evaluate(() => (window as any).viewer.observer.set('camera.autoDof', true));
     await expect(distance).toBeVisible();
     await page.evaluate(() => {
         const v = (window as any).viewer;
@@ -152,6 +155,8 @@ test('the distance control follows scene calibration, including a calibrated sca
     await page.evaluate(() => (window as any).viewer.settingsService.resetViewerSettingsToDefaults());
     await expect(distance).toBeHidden();
     await page.evaluate(measure => (window as any).viewer.applyViewerSettings({ measure }), saved);
+    await expect(distance).toBeHidden();
+    await page.evaluate(() => (window as any).viewer.observer.set('camera.autoDof', true));
     await expect(distance).toBeVisible();
 });
 
@@ -174,6 +179,7 @@ for (const backend of ['webgl', 'webgpu']) {
         });
         await page.evaluate(() => {
             const v = (window as any).viewer, V = v.camera.getPosition().constructor;
+            v.observer.set('camera.autoDof', true);
             const entity = v.entities[0];
             const sourceMaterial = v.meshInstances[0].material;
             const back = entity.clone();
@@ -328,11 +334,13 @@ test('close-up settings survive scene settings, model reset and reload', async (
     await load();
     await page.locator('#panel-toggle').click();
     const settings = page.locator('#settings-panel');
-    await expect(settings.getByText('Activation distance (m)', { exact: true })).toBeVisible();
+    await expect(settings.getByText('Activation distance (m)', { exact: true })).toBeHidden();
     await expect(page.locator('#postprocessing-panel').getByText('Close-up blur')).toHaveCount(0);
     const values = () => page.evaluate(() => ['autoDof', 'dofStrength', 'dofDistance'].map(key =>
         (window as any).viewer.observer.get('camera.' + key)));
-    expect(await values()).toEqual([true, 0.4, 2.5]);
+    expect(await values()).toEqual([false, 0.4, 2.5]);
+    await settings.locator('.panel-option').filter({ hasText: 'Close-up blur' }).locator('.panel-value-boolean').click();
+    await expect(settings.getByText('Activation distance (m)', { exact: true })).toBeVisible();
     await settings.locator('.panel-option').filter({ hasText: 'Close-up blur' }).locator('.panel-value-boolean').click();
     await expect(settings.getByText('Activation distance (m)', { exact: true })).toBeHidden();
     const stored = await page.evaluate(() => {

@@ -60,6 +60,7 @@ test('close-up magnification uses the tileset bounds across REPLACE refinement',
             v.observer.set('camera.fov', 60);
             v.observer.set('measure.unitScale', 0.02);
             v.observer.set('measure.calibrated', true);
+            v.observer.set('camera.autoDof', true);
             v.recordSurfaceNavigationEvent('zoom', center);
             v.renderNextFrame();
         });

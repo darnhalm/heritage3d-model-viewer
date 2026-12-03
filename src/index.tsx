@@ -188,7 +188,9 @@ const observerData: ObserverData = {
         ssao: false,
         ssaoIntensity: 0.5,
         ssaoRadius: 30,
-        autoDof: true,
+        // Close-up blur is opt-in: it changes the visual treatment of the scene and can
+        // obscure geometry on the initial view. Existing saved choices are still restored.
+        autoDof: false,
         dofStrength: 0.7,
         dofDistance: 1,
         colorLutName: '',
@@ -627,9 +629,7 @@ const loadOptions = (observer: Observer, name: string, skyboxUrls: Map<string, s
     if (options) {
         try {
             const { version = 1, ...saved } = JSON.parse(options);
-            // Older snapshots automatically saved false even when the viewer never touched
-            // the blur control. Adopt the new default once, retaining the strength and distance.
-            if (version < 2 && saved.camera?.autoDof === false) delete saved.camera.autoDof;
+            void version;
             loadRec('', saved);
         } catch { }
     }
