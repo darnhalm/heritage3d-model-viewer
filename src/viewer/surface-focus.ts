@@ -1,5 +1,10 @@
 import { BoundingBox, CameraComponent, Mat4, math, Vec3 } from 'playcanvas';
 
+// In an uncalibrated scene this is the only scale-independent definition of a macro shot. A
+// normal overview can be close in absolute scene units, especially for a large tileset, so the
+// surface hit must be within this fraction of the full binding-box diameter.
+const UNCALIBRATED_CLOSE_RATIO = 0.08;
+
 /** Cheap autofocus state fed by existing surface picks; performs no raycasts or GPU reads. */
 export class SurfaceFocus {
     private point: Vec3 | null = null;
@@ -114,7 +119,7 @@ export class SurfaceFocus {
                     // condition is the projected binding-box span, which confirms that only a
                     // small part of the model is visible in the viewport.
                     const bindingDiameter = Math.max(bounds.halfExtents.length() * 2, 1e-6);
-                    const closeEnough = metersPerUnit !== null || this.delta.length() / bindingDiameter <= 0.22;
+                    const closeEnough = metersPerUnit !== null || this.delta.length() / bindingDiameter <= UNCALIBRATED_CLOSE_RATIO;
                     target = closeEnough ? distanceStrength * math.smoothstep(2, 3, metrics.span) : 0;
                 }
             }
