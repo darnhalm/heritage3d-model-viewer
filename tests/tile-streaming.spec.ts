@@ -47,6 +47,43 @@ const setup = async (page: Page, failLeaf = false) => {
     return { releaseBranch: () => releaseBranch() };
 };
 
+test('close-up magnification uses the tileset bounds across REPLACE refinement', async ({ page }) => {
+    const { releaseBranch } = await setup(page);
+    const strength = () => page.evaluate(() => (window as any).viewer.surfaceFocus.strength);
+    try {
+        await page.evaluate(() => {
+            const v = (window as any).viewer;
+            const center = v.tileManager.bounds.center.clone();
+            const eye = center.clone();
+            eye.z += v.tileManager.bounds.halfExtents.z * 1.25;
+            v.cameraControls.reset(center, eye);
+            v.observer.set('camera.fov', 60);
+            v.observer.set('measure.unitScale', 0.02);
+            v.recordSurfaceNavigationEvent('zoom', center);
+            v.renderNextFrame();
+        });
+        await expect.poll(strength).toBeGreaterThan(0.99);
+        releaseBranch();
+        await page.waitForFunction(() => {
+            const root = (window as any).viewer.tileManager.rootTile;
+            return !root.selected && root.children[0].selected;
+        });
+        expect(await strength()).toBeGreaterThan(0.99);
+        await page.evaluate(() => {
+            const v = (window as any).viewer;
+            const bounds = v.tileManager.bounds;
+            const eye = bounds.center.clone();
+            eye.z += bounds.halfExtents.z * 4;
+            v.cameraControls.reset(bounds.center, eye);
+            v.renderNextFrame();
+        });
+        // The surface is still physically close, but the entire tileset now fits.
+        await expect.poll(strength).toBe(0);
+    } finally {
+        releaseBranch();
+    }
+});
+
 test('REPLACE retains its parent while external metadata is pending and descends zero-error wrappers', async ({ page }) => {
     const { releaseBranch } = await setup(page);
     await expect.poll(() => page.evaluate(() => {

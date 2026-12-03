@@ -5,13 +5,14 @@ import type { ObserverData, SetProperty } from '../../types';
 
 import { Slider, Toggle } from './index';
 
-export const CloseUpBlurControls = ({ camera, lang, setProperty }: {
+export const CloseUpBlurControls = ({ camera, calibrated, lang, setProperty }: {
     camera: ObserverData['camera'];
+    calibrated: boolean;
     lang: ObserverData['ui']['language'];
     setProperty: SetProperty;
 }) => (
     <>
-        <span title={t('Focus on a surface and move closer to softly blur the background. Walking stays sharp.', lang)} style={{ display: 'contents' }}>
+        <span title={t('Zoom in on a detail to blur the background. Calibrated scenes also use the activation distance.', lang)} style={{ display: 'contents' }}>
             <Toggle
                 label={t('Close-up background blur', lang)}
                 value={camera.autoDof === true}
@@ -25,7 +26,7 @@ export const CloseUpBlurControls = ({ camera, lang, setProperty }: {
             step={0.05}
             value={camera.dofStrength ?? 0.7}
             setProperty={(value: number) => setProperty('camera.dofStrength', value)} />}
-        {camera.autoDof === true && <Slider
+        {camera.autoDof === true && calibrated && <Slider
             label={t('Activation distance (m)', lang)}
             precision={2}
             min={0.05}

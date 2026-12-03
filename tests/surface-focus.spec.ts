@@ -8,27 +8,28 @@ test('surface autofocus follows axial depth and calibration, eases out and relea
         v.cameraControls.enabled = false;
         v.cameraControls.reset(new V(0, 0, -1), new V());
         const focus = new v.surfaceFocus.constructor(), camera = v.camera.camera;
+        const bounds = new v.dynamicSceneBounds.constructor(new V(), new V(10, 10, 10));
         focus.setPoint(new V(0.02, 0, -0.2));
-        focus.update(camera, 1 / 60, 1, true);
+        focus.update(camera, 1 / 60, 1, true, bounds);
         const first = focus.strength;
-        for (let i = 0; i < 60; i++) focus.update(camera, 1 / 60, 1, true);
+        for (let i = 0; i < 60; i++) focus.update(camera, 1 / 60, 1, true, bounds);
         const close = { strength: focus.strength, distance: focus.distance, range: focus.range };
         focus.setPoint(new V(0, 0, -3));
-        for (let i = 0; i < 60; i++) focus.update(camera, 1 / 60, 1, true);
+        for (let i = 0; i < 60; i++) focus.update(camera, 1 / 60, 1, true, bounds);
         const far = focus.active;
-        for (let i = 0; i < 60; i++) focus.update(camera, 1 / 60, 1, true, 5);
+        for (let i = 0; i < 60; i++) focus.update(camera, 1 / 60, 1, true, bounds, 5);
         const extended = focus.strength;
         focus.clear();
         focus.setPoint(new V(0, 0, 0.2));
-        focus.update(camera, 1 / 60, 1, true);
+        focus.update(camera, 1 / 60, 1, true, bounds);
         const behind = focus.active;
         focus.setPoint(new V(10, 0, -0.2));
-        focus.update(camera, 1 / 60, 1, true);
+        focus.update(camera, 1 / 60, 1, true, bounds);
         const offscreen = focus.active;
         focus.setPoint(new V(0, 0, -0.0002));
-        for (let i = 0; i < 60; i++) focus.update(camera, 1 / 60, 1000, true);
+        for (let i = 0; i < 60; i++) focus.update(camera, 1 / 60, 1000, true, bounds);
         const calibrated = { strength: focus.strength, distance: focus.distance, range: focus.range };
-        focus.update(camera, 1 / 60, 1000, false);
+        focus.update(camera, 1 / 60, 1000, false, bounds);
         return { first, close, far, extended, behind, offscreen, calibrated, disabled: focus.active };
     });
     expect(result.first).toBeGreaterThan(0);
@@ -42,6 +43,90 @@ test('surface autofocus follows axial depth and calibration, eases out and relea
     expect(result.calibrated.strength).toBe(1);
     expect(result.calibrated.distance).toBeCloseTo(0.0002, 7);
     expect(result.disabled).toBe(false);
+});
+
+test('a small subject stays sharp until a detail spans more than twice the fitted view', async ({ page }) => {
+    await page.goto('/?webgl&load=static%2Ftest-assets%2FBoxTextured.glb');
+    await page.waitForFunction(() => (window as any).viewer?.meshInstances.length > 0);
+    const result = await page.evaluate(() => {
+        const v = (window as any).viewer, V = v.camera.getPosition().constructor;
+        const camera = v.camera.camera, focus = new v.surfaceFocus.constructor();
+        const box = new v.dynamicSceneBounds.constructor();
+        const strengths = [];
+        // A flat 5 cm subject, framed once by width and once by height.
+        for (const horizontal of [true, false]) {
+            camera.horizontalFov = horizontal;
+            camera.fov = 60;
+            box.halfExtents.set(horizontal ? 0.025 : 0.001, horizontal ? 0.001 : 0.025, 0);
+            const fitDistance = 0.025 / Math.tan(Math.PI / 6);
+            for (const magnification of [1, 1.9, 2.5, 3.1, 1]) {
+                v.cameraControls.reset(new V(), new V(0, 0, fitDistance / magnification));
+                focus.setPoint(new V());
+                for (let i = 0; i < 90; i++) focus.update(camera, 1 / 60, 1, true, box);
+                strengths.push(focus.strength);
+            }
+        }
+        return strengths;
+    });
+    const expected = [0, 0, 0.5, 1, 0, 0, 0, 0.5, 1, 0];
+    result.forEach((strength, index) => expect(strength).toBeCloseTo(expected[index], 3));
+});
+
+test('uncalibrated scans use the same close-up transition at different model scales', async ({ page }) => {
+    await page.goto('/?webgl&load=static%2Ftest-assets%2FBoxTextured.glb');
+    await page.waitForFunction(() => (window as any).viewer?.meshInstances.length > 0);
+    const results = await page.evaluate(() => {
+        const v = (window as any).viewer, V = v.camera.getPosition().constructor;
+        const camera = v.camera.camera;
+        camera.fov = 90;
+        camera.horizontalFov = false;
+        const sample = (size: number, distance: number, unitScale: number | null) => {
+            const focus = new v.surfaceFocus.constructor();
+            const bounds = new v.dynamicSceneBounds.constructor(new V(), new V(size / 8, size, 0));
+            v.cameraControls.reset(new V(), new V(0, 0, distance));
+            focus.setPoint(new V());
+            for (let i = 0; i < 90; i++) focus.update(camera, 1 / 60, unitScale, true, bounds);
+            return focus.strength;
+        };
+        return [0.001, 1, 1000].map(size => [
+            sample(size, size, null), sample(size, size / 2.5, null), sample(size, size / 4, null),
+            sample(size, size / 4, 1)
+        ]);
+    });
+    for (const [whole, partial, close] of results) {
+        expect(whole).toBe(0);
+        expect(partial).toBeCloseTo(0.5, 3);
+        expect(close).toBe(1);
+    }
+    expect(results[2][3]).toBe(0);
+});
+
+test('the distance control follows scene calibration, including a calibrated scale of one', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('h3d.tour.v1.seen', '1'));
+    await page.goto('/?webgl&lang=en&load=static%2Ftest-assets%2FBoxTextured.glb');
+    await page.waitForFunction(() => (window as any).viewer?.observer.get('measure.knownDistance') === 1.25);
+    await page.locator('#panel-toggle').click();
+    const distance = page.locator('#settings-panel').getByText('Activation distance (m)', { exact: true });
+    await expect(distance).toBeVisible();
+    await page.evaluate(() => {
+        const v = (window as any).viewer;
+        v.applyViewerSettings({ measure: { unitScale: 1, knownDistance: 0 } });
+    });
+    await expect(distance).toBeHidden();
+    const saved = await page.evaluate(() => {
+        const v = (window as any).viewer;
+        v.observer.set('measure.unit', 'm');
+        v.observer.set('measure.lastDistance', 1);
+        v.observer.set('measure.knownDistance', 1);
+        v.recalculateSceneSize();
+        return v.settingsService.getSettingsData().measure;
+    });
+    expect(saved).toMatchObject({ unitScale: 1, calibrated: true });
+    await expect(distance).toBeVisible();
+    await page.evaluate(() => (window as any).viewer.settingsService.resetViewerSettingsToDefaults());
+    await expect(distance).toBeHidden();
+    await page.evaluate(measure => (window as any).viewer.applyViewerSettings({ measure }), saved);
+    await expect(distance).toBeVisible();
 });
 
 for (const backend of ['webgl', 'webgpu']) {
@@ -145,6 +230,30 @@ for (const backend of ['webgl', 'webgpu']) {
         for (let i = 0; i < before.foreground.length; i++) error += (before.foreground[i] - blurred.foreground[i]) ** 2;
         expect(Math.sqrt(error / before.foreground.length)).toBeLessThan(12);
         expect(await page.evaluate(() => (window as any).viewer.postProcessingFrame.dof.nearBlur)).toBe(false);
+        // The large backdrop is part of the scene, but not of the selected foreground subject.
+        await page.evaluate(() => {
+            const v = (window as any).viewer;
+            v.observer.set('scene.selectedNode.path', v.meshInstances[0].node.path);
+        });
+        const focusActive = () => page.evaluate(() => (window as any).viewer.surfaceFocus.active);
+        await expect.poll(focusActive).toBe(false);
+        await page.evaluate(() => (window as any).viewer.observer.set('scene.selectedNode.path', ''));
+        await expect.poll(focusActive).toBe(true);
+        await page.evaluate(() => {
+            const o = (window as any).viewer.observer;
+            o.set('fragment.size', [0.1, 0.1, 0.1]);
+            o.set('fragment.center', [0, 0, 0]);
+            o.set('fragment.initialized', true);
+            o.set('fragment.enabled', true);
+        });
+        await expect.poll(focusActive).toBe(false);
+        await page.evaluate(() => (window as any).viewer.observer.set('fragment.invert', true));
+        await expect.poll(focusActive).toBe(true);
+        await page.evaluate(() => {
+            const o = (window as any).viewer.observer;
+            o.set('fragment.invert', false);
+            o.set('fragment.enabled', false);
+        });
         const cover = await page.evaluate(async () => {
             const png = await (window as any).viewer.captureCoverImage();
             return png ? { size: png.length, signature: Array.from(png.slice(0, 8)) } : null;

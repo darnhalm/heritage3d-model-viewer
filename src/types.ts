@@ -384,6 +384,8 @@ export interface ObserverData {
         scaleBar: boolean,
         /** Meters represented by 1 scene/model unit. */
         unitScale: number,
+        /** True when the scene's conversion to metres is known. */
+        calibrated: boolean,
         /** Current active tool. */
         mode: 'distance' | 'angle' | 'area',
         /** Last measured distance in meters. */
