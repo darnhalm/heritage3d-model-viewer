@@ -852,6 +852,7 @@ class MeasurementController {
         const newUnitScale = knownDistanceMeters / rawDistance;
         if (!Number.isFinite(newUnitScale) || newUnitScale <= 0) return;
         this.observer.set('measure.unitScale', newUnitScale);
+        this.observer.set('measure.calibrated', true);
         this.observer.set('measure.lastDistance', knownDistanceMeters);
         this.renderNextFrame();
     }
@@ -1247,6 +1248,7 @@ class MeasurementController {
         }
         this.referenceMeasurementId = measurement.id;
         this.observer.set('measure.unitScale', newUnitScale);
+        this.observer.set('measure.calibrated', true);
         this.observer.set('measure.lastDistance', typed * factor);
         this.endCalibrationEdit();
     }

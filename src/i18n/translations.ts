@@ -31,8 +31,8 @@ export const translations: Record<Lang, Record<string, string>> = {
         'Activation distance (m)': 'Activation distance (m)',
         Jump: 'Jump',
         Space: 'Space',
-        'Focus on a surface and move closer to softly blur the background. Walking stays sharp.':
-            'Focus on a surface and move closer to softly blur the background. Walking stays sharp.',
+        'Zoom in on a detail to blur the background. Calibrated scenes also use the activation distance.':
+            'Zoom in on a detail to blur the background. Calibrated scenes also use the activation distance.',
         'SSAO intensity': 'SSAO intensity',
         'SSAO radius': 'SSAO radius',
         'Color LUT must be a horizontal strip, for example 256 x 16 pixels.': 'Color LUT must be a horizontal strip, for example 256 x 16 pixels.',
@@ -591,8 +591,8 @@ export const translations: Record<Lang, Record<string, string>> = {
         'Activation distance (m)': 'Дистанция включения (м)',
         Jump: 'Прыжок',
         Space: 'Пробел',
-        'Focus on a surface and move closer to softly blur the background. Walking stays sharp.':
-            'Сфокусируйтесь на поверхности и приблизьтесь: задний план плавно размоется. При ходьбе всё остаётся резким.',
+        'Zoom in on a detail to blur the background. Calibrated scenes also use the activation distance.':
+            'Приблизьте деталь, чтобы размыть фон. В откалиброванной сцене также учитывается дистанция включения.',
         'SSAO intensity': 'Сила SSAO',
         'SSAO radius': 'Радиус SSAO',
         'Color LUT must be a horizontal strip, for example 256 x 16 pixels.': 'Color LUT должна быть горизонтальной полосой, например 256 × 16 пикселей.',
@@ -1151,8 +1151,8 @@ export const translations: Record<Lang, Record<string, string>> = {
         'Activation distance (m)': '启用距离（米）',
         Jump: '跳跃',
         Space: '空格',
-        'Focus on a surface and move closer to softly blur the background. Walking stays sharp.':
-            '聚焦表面并靠近，背景将平滑虚化。步行模式保持清晰。',
+        'Zoom in on a detail to blur the background. Calibrated scenes also use the activation distance.':
+            '放大细节时，背景会逐渐虚化。已校准的场景还会考虑启用距离。',
         'SSAO intensity': 'SSAO 强度',
         'SSAO radius': 'SSAO 半径',
         'Color LUT must be a horizontal strip, for example 256 x 16 pixels.': 'Color LUT 必须是水平条带，例如 256 × 16 像素。',

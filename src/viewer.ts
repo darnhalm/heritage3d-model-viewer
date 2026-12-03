@@ -216,6 +216,7 @@ type SurfaceNavigationEvent = {
 // model filename extensions
 const modelExtensions = ['gltf', 'glb', 'vox'];
 const defaultSceneBounds = new BoundingBox(new Vec3(0, 1, 0), new Vec3(1, 1, 1));
+const fragmentLocalBounds = new BoundingBox(Vec3.ZERO, new Vec3(0.5, 0.5, 0.5));
 const UV_SEMANTICS = ['TEXCOORD0', 'TEXCOORD1', 'TEXCOORD2', 'TEXCOORD3', 'TEXCOORD4', 'TEXCOORD5', 'TEXCOORD6', 'TEXCOORD7'] as const;
 
 const vec = new Vec3();
@@ -868,6 +869,8 @@ class Viewer {
     private tileClipBounds = new TileClipBounds();
 
     private readonly surfaceFocus = new SurfaceFocus();
+
+    private readonly selectedFocusBounds = new BoundingBox();
 
     /** Invalidates an archive that is still opening when the user selects another scene. */
     private tilesetLoadGeneration = 0;
@@ -3719,6 +3722,7 @@ class Viewer {
                 this.updateTexelDensityStats();
                 this.renderNextFrame();
             },
+            'measure.calibrated': () => this.renderNextFrame(),
             'measure.unitScale': () => {
                 this.configureWalkScale();
                 this.updateTexelDensityStats();
@@ -10226,8 +10230,12 @@ class Viewer {
                 Number(this.observer.get('camera.dofStrength')) > 0 && this.cameraControls.mode !== 'walk' &&
                 this.camera.camera.projection === 0 && !this.activeSceneCamera &&
                 (!!this.tileManager || this.meshInstances.length > 0);
+            const isolatedFragment = this.observer.get('fragment.enabled') && !this.observer.get('fragment.invert');
+            const subjectBounds = this.selectedNode ? this.selectedFocusBounds : this.dynamicSceneBounds;
             const focusChanged = this.surfaceFocus.update(this.camera.camera, deltaTime,
-                Number.isFinite(unitScale) && unitScale > 0 ? unitScale : 1, dofEnabled, this.observer.get('camera.dofDistance'));
+                this.observer.get('measure.calibrated') && Number.isFinite(unitScale) && unitScale > 0 ? unitScale : null, dofEnabled,
+                isolatedFragment ? fragmentLocalBounds : subjectBounds, this.observer.get('camera.dofDistance'),
+                isolatedFragment ? this.fragmentBoxEntity.getWorldTransform() : undefined);
             if (hadDof !== this.surfaceFocus.active) this.destroyRenderTargets();
             if (focusChanged) this.renderNextFrame();
         }
@@ -10950,9 +10958,10 @@ class Viewer {
             this.calcSceneBounds(this.dynamicSceneBounds);
 
             this.debugBounds.clear();
+            if (this.selectedNode) this.calcSceneBounds(this.selectedFocusBounds, this.selectedNode as Entity);
             if (this.showBounds) {
-                this.calcSceneBounds(bbox, this.selectedNode as Entity);
-                this.debugBounds.box(bbox.getMin(), bbox.getMax());
+                const bounds = this.selectedNode ? this.selectedFocusBounds : this.dynamicSceneBounds;
+                this.debugBounds.box(bounds.getMin(), bounds.getMax());
             }
             if (this.observer.get('dimensionBox.enabled')) {
                 this.syncDimensionBoxEntityFromObserver();

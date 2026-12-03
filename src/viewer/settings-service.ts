@@ -356,7 +356,7 @@ class SettingsService {
                 // всплывали у следующего зрителя.
                 const src = m as Record<string, unknown>;
                 const kept: Record<string, unknown> = { enabled: false };
-                (['unit', 'unitScale', 'knownDistance', 'scaleBar'] as const).forEach((key) => {
+                (['unit', 'unitScale', 'calibrated', 'knownDistance', 'scaleBar'] as const).forEach((key) => {
                     if (src[key] !== undefined) kept[key] = src[key];
                 });
                 return kept;
@@ -529,6 +529,7 @@ class SettingsService {
         o.set('measure.unit', 'm');
         o.set('measure.scaleBar', false);
         o.set('measure.unitScale', 1);
+        o.set('measure.calibrated', false);
         o.set('measure.mode', 'distance');
         o.set('measure.lastDistance', null);
         o.set('measure.lastAngle', null);
@@ -692,6 +693,15 @@ class SettingsService {
         };
         try {
             loadRec('', data);
+            const measure = data.measure as Record<string, unknown> | undefined;
+            if (measure?.unitScale !== undefined) {
+                // Legacy exports wrote unitScale=1 even for uncalibrated scenes.
+                // A non-default conversion or a recorded reference length distinguishes older calibrations.
+                const scale = Number(measure.unitScale);
+                const calibrated = typeof measure.calibrated === 'boolean' ? measure.calibrated :
+                    scale !== 1 || Number(measure.knownDistance) > 0;
+                this.observer.set('measure.calibrated', Number.isFinite(scale) && scale > 0 && calibrated);
+            }
             const materialOverrides = data.materialOverrides;
             if (materialOverrides && typeof materialOverrides === 'object' && !Array.isArray(materialOverrides)) {
                 this.applyMaterialOverrides(materialOverrides as Record<string, unknown>);

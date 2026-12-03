@@ -385,6 +385,7 @@ const observerData: ObserverData = {
         unit: 'm',
         scaleBar: false,
         unitScale: 1,
+        calibrated: false,
         mode: 'distance',
         lastDistance: null,
         lastAngle: null,
@@ -555,7 +556,7 @@ const saveOptions = (observer: Observer, name: string) => {
         light: options.light,
         debug,
         shadowCatcher: options.shadowCatcher,
-        measure: options.measure,
+        measure: options.measure ? { ...options.measure, calibrated: undefined } : undefined,
         dimensionBox: options.dimensionBox,
         theme: options.theme,
         metadata: options.metadata ?? {},
@@ -575,6 +576,7 @@ const loadOptions = (observer: Observer, name: string, skyboxUrls: Map<string, s
         // Сеансовое состояние проекции и навигационного куба: в старом localStorage оно
         // могло сохраниться, поэтому отбрасываем и на загрузке.
         'camera.ortho', 'camera.viewCube',
+        'measure.calibrated',
         'camera.tilePriority',
         'camera.hdrExposure',
         // Neither a local LUT nor a built-in preset texture is reconstructed from this generic
