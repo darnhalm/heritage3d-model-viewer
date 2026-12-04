@@ -25,6 +25,8 @@ const PICK_SCALE = 0.5;
 const clampIndex = (v: number, max: number) => Math.min(max, Math.max(0, v));
 
 class Picker {
+    planePick?: (x: number, y: number) => Vec3 | null;
+
     app: AppBase;
 
     camera: Entity;
@@ -38,6 +40,7 @@ class Picker {
     }
 
     async pick(x: number, y: number) {
+        if (this.planePick) return this.planePick(x, y);
         const { app, camera } = this;
         const { graphicsDevice } = app;
         const { canvas } = graphicsDevice;

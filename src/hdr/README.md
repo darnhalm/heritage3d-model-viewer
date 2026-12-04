@@ -176,3 +176,11 @@ Person003, 249 980 треугольников, 4K UASTC HDR → BC6H, Chrome 153
 ### Реализация Blender preview 0.1.0
 
 Новый самостоятельный аддон находится в `blender/heritage3d_hdr`; исходный установленный KTX-плагин не менялся и его код не копировался. `scripts/build-hdr-addon.py` собирает автономный ZIP для macOS arm64 с закреплённым KTX 5.0.0-rc2. Инструкция и ограничения — `blender/heritage3d_hdr/README.md`. Проверки установки, экспорта и отмены — `tests/blender/hdr_export.py`; загрузка реальных экспортов в WebGL/WebGPU — `tests/blender/viewer.spec.ts`. Это локальная тестовая сборка, не публикация в каталоге и не проверенный релиз для всех ОС.
+
+## HDR в 2D-режиме и потоковых тайлсетах
+
+С 4 декабря 2026 общий пайплайн HDR (`HdrDisplay`, `HdrOutput`, `PIXELFORMAT_RGBA16F`, переключатель **HDR / SDR** и слайдер `Exposure (EV)`) работает не только для одиночных GLB, но и для тайловых наборов в 2D-режиме (`heritage-2d`):
+
+- **Float16 / Float32 GeoTIFF и COG (`SampleFormat = 3`):** [`CogResourceProvider`](../tiles/cog-resource.ts) читает `SampleFormat = 3` (16/32-bit float, в т.ч. Predictor `2` и Floating Point Predictor `3`), помечает `tileset.json` метаданными `asset.extras.color = { range: 'hdr', space: 'linear-srgb', format: 'rgba16f' }` и отдает линейные half-float тайлы в формате `.h3hdr` (`H3DH`, 48-байтовый заголовок + `Uint16Array` RGBA16F).
+- **Встроенный `HERITAGE3D_hdr_surface` в `.3tz` / GLB-тайлах:** [`src/tiles/tile-content.ts`](../tiles/tile-content.ts) распознает как `.h3hdr`, так и GLB/B3DM-тайлы с `extras.HERITAGE3D_hdr_surface`, подключая декодированные UASTC HDR KTX2 / float16-текстуры через `HdrSurface.loadData` и освобождая GPU-ресурсы при выгрузке тайла из кэша.
+- **Интеграция во вьюере:** [`TileManager`](../tiles/tile-manager.ts) отслеживает `isHdrSource` и превью миникарты (тонмаппинг Reinhard → sRGB для float16-буферов), а [`Viewer`](../viewer.ts) через `hasHdrSource()` и `syncTileHdrOutput()` переключает render target'ы в `RGBA16F`, активирует `HdrDisplay` и передаёт `camera.hdrExposure` в `HdrOutput` в том числе в ортографическом `orthoCanvas`. Подробная архитектура описана в [`docs/ORTHO-2D-MODE-ARCHITECTURE-RU.md`](../../docs/ORTHO-2D-MODE-ARCHITECTURE-RU.md).

@@ -4,6 +4,7 @@ import React from 'react';
 import type { EmbedSceneView } from '../../embed-scene-view';
 import { addEventListenerOnClickOnly, extract, isMobileLayout } from '../../helpers';
 import { t } from '../../i18n/translations';
+import type { OrthoRasterDetails } from '../../tiles/ortho-profile';
 import { SetProperty, ObserverData, HierarchyNode } from '../../types';
 import { Detail, Slider, Toggle, Select, ColorPickerControl, ToggleColor, Numeric, Vector } from '../components';
 import { CloseUpBlurControls } from '../components/close-up-blur-controls';
@@ -62,10 +63,43 @@ const NavigationGuide = ({ camera, lang, setProperty }: {
     setProperty: SetProperty
 }) => {
     const { mode, mouseButtonsInverted, pointerDevice, flySpeed } = camera;
-    const orbit = mode === 'orbit';
-    const walk = mode === 'walk';
     const touch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
     const trackpad = !touch && pointerDevice === 'trackpad';
+    if (mode === '2d') {
+        return (
+            <section className='info-navigation' aria-label={t('Navigation', lang)}>
+                <div className='info-navigation-heading'>
+                    <span>{t('Navigation', lang)}</span>
+                    <span className='info-navigation-mode' aria-live='polite'>{t('2D mode', lang)}</span>
+                </div>
+                {touch ? (
+                    <>
+                        <ControlDetail label={t('Pan', lang)} value={t('One Finger Drag', lang)} trackpadIcon='1' />
+                        <ControlDetail label={t('Zoom', lang)} value={t('Pinch', lang)} icon='pinch' />
+                        <ControlDetail label={t('Set Focus and Zoom One Step', lang)} value={t('Double Tap', lang)} icon='touch_double' />
+                    </>
+                ) : (
+                    <>
+                        <ControlDetail
+                            label={t('Pan', lang)}
+                            value={t(trackpad ? 'Click and drag' : 'Left Mouse', lang)}
+                            {...(trackpad ? { trackpadIcon: '1' as const } : { mouseButton: 'left' as const })}
+                        />
+                        {trackpad ?
+                            <ControlDetail label={t('Zoom', lang)} value={t('Pinch', lang)} icon='pinch' /> :
+                            <ControlDetail label={t('Zoom', lang)} value={t('Mouse Wheel', lang)} mouseButton='wheel' />}
+                        <ControlDetail
+                            label={t('Set Focus and Zoom One Step', lang)}
+                            value={t('Double Click', lang)}
+                            {...(trackpad ? { trackpadIcon: '1' as const, doubleClick: true } : { mouseButton: 'left' as const, doubleClick: true })}
+                        />
+                    </>
+                )}
+            </section>
+        );
+    }
+    const orbit = mode === 'orbit';
+    const walk = mode === 'walk';
     const lookButton = mouseButtonsInverted ? 'right' : 'left';
     const panButton = mouseButtonsInverted ? 'left' : 'right';
     const modeLabel = t({ orbit: 'Orbit mode', fly: 'Fly mode', walk: 'Walk mode' }[mode], lang);
@@ -195,6 +229,45 @@ const bytesToSizeString = (bytes: number): string => {
     if (bytes === 0) return 'n/a';
     const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), sizes.length - 1);
     return (i === 0) ? `${bytes} ${sizes[i]}` : `${(bytes / (1024 ** i)).toFixed(1)} ${sizes[i]}`;
+};
+
+const parseImageDetails = (raw?: string): OrthoRasterDetails | null => {
+    if (!raw) return null;
+    try {
+        const parsed = JSON.parse(raw) as Partial<OrthoRasterDetails>;
+        if (typeof parsed.widthPx !== 'number' || typeof parsed.heightPx !== 'number' || typeof parsed.gsdMeters !== 'number') {
+            return null;
+        }
+        return parsed as OrthoRasterDetails;
+    } catch {
+        return null;
+    }
+};
+
+const formatResolution = (w: number, h: number): string => {
+    const mp = (w * h) / 1e6;
+    const mpStr = mp >= 100 ? mp.toFixed(0) : mp >= 1 ? mp.toFixed(1) : mp.toFixed(2);
+    return `${w.toLocaleString()} × ${h.toLocaleString()} px (${mpStr} MP)`;
+};
+
+const formatBitDepthAndChannels = (details: OrthoRasterDetails): string | null => {
+    const parts: string[] = [];
+    if (typeof details.bitsPerSample === 'number') {
+        const typeLabel = details.sampleFormat ?? 'uint';
+        parts.push(`${details.bitsPerSample}-bit ${typeLabel}`);
+    }
+    if (typeof details.samplesPerPixel === 'number') {
+        const ch = details.samplesPerPixel;
+        const label = ch === 1 ? 'Gray (1 ch)' : ch === 2 ? 'Gray+A (2 ch)' : ch === 3 ? 'RGB (3 ch)' : ch === 4 ? 'RGBA (4 ch)' : `${ch} ch`;
+        parts.push(label);
+    }
+    return parts.length ? parts.join(' · ') : null;
+};
+
+const formatGsd = (gsdMeters: number): string => {
+    if (gsdMeters < 0.01) return `${(gsdMeters * 1000).toFixed(2)} mm/px`;
+    if (gsdMeters < 10) return `${gsdMeters.toFixed(3)} m/px`;
+    return `${gsdMeters.toFixed(1)} m/px`;
 };
 
 // Постоянный идентификатор цифрового двойника. Read-only строка с копированием;
@@ -698,17 +771,21 @@ class InfoPanel extends React.Component <{
                                 }}>
                                 <summary>{t('Additional', lang)}</summary>
                                 <div className='info-disclosure-content'>
-                                    <Toggle
-                                        label={t('Surface pivot', lang)}
-                                        value={observerData.camera.surfacePivot ?? true}
-                                        setProperty={(value: boolean) => setProperty('camera.surfacePivot', value)}
-                                    />
-                                    <Toggle
-                                        label={t('Invert mouse buttons', lang)}
-                                        value={mouseButtonsInverted}
-                                        setProperty={(value: boolean) => setProperty('camera.mouseButtonsInverted', value)}
-                                    />
-                                    <CloseUpBlurControls camera={observerData.camera} calibrated={observerData.measure.calibrated} lang={lang} setProperty={setProperty} />
+                                    {observerData.camera.mode !== '2d' && (
+                                        <>
+                                            <Toggle
+                                                label={t('Surface pivot', lang)}
+                                                value={observerData.camera.surfacePivot ?? true}
+                                                setProperty={(value: boolean) => setProperty('camera.surfacePivot', value)}
+                                            />
+                                            <Toggle
+                                                label={t('Invert mouse buttons', lang)}
+                                                value={mouseButtonsInverted}
+                                                setProperty={(value: boolean) => setProperty('camera.mouseButtonsInverted', value)}
+                                            />
+                                            <CloseUpBlurControls camera={observerData.camera} calibrated={observerData.measure.calibrated} lang={lang} setProperty={setProperty} />
+                                        </>
+                                    )}
                                     {observerData.poi.list && observerData.poi.list !== '[]' && (!embed?.enabled || embed.poi) && (
                                         <Toggle
                                             label={t('Point of interest markers', lang)}
@@ -868,23 +945,67 @@ class InfoPanel extends React.Component <{
                                 <summary>{t('Technical details', lang)}</summary>
                                 <div className='info-disclosure-content'>
                                     <TwinIdRow twinId={scene.twinId} lang={lang} />
-                                    {hasModel ? (
-                                        <>
-                                            <Detail label={t('Meshes', lang)} value={scene.meshCount ?? '-'} />
-                                            <Detail label={t('Materials', lang)} value={scene.materialCount ?? '-'} />
-                                            <Detail label={t('Textures', lang)} value={scene.textureCount ?? '-'} />
-                                            <Detail label={t('Primitives', lang)} value={scene.primitiveCount ?? '-'} />
-                                            <Detail label={t('Verts', lang)} value={scene.vertexCount ?? '-'} />
-                                            <Detail label={t('Mesh VRAM', lang)} value={bytesToSizeString(scene.meshVRAM ?? 0)} />
-                                            <Detail label={t('Texture VRAM', lang)} value={bytesToSizeString(scene.textureVRAM ?? 0)} />
-                                            <Detail label={t('Load time', lang)} value={scene.loadTime ?? '-'} />
-                                            {scene.bounds && typeof scene.bounds === 'object' ? (
-                                                <Vector label={t('Bounds', lang)} dimensions={3} value={scene.bounds} enabled={false} />
-                                            ) : (
-                                                <Detail label={t('Bounds', lang)} value='-' />
-                                            )}
-                                        </>
-                                    ) : null}
+                                    {hasModel ? (() => {
+                                        const imageDetails = parseImageDetails(scene.imageDetails);
+                                        if (imageDetails) {
+                                            const bitDepth = formatBitDepthAndChannels(imageDetails);
+                                            const compressionValue = [
+                                                imageDetails.compression,
+                                                imageDetails.tileSize ? `${imageDetails.tileSize[0]}×${imageDetails.tileSize[1]}` : null
+                                            ].filter(Boolean).join(' · ');
+                                            const colorRangeLabel = imageDetails.colorRange === 'hdr' ?
+                                                `HDR${imageDetails.colorSpace ? ` (${imageDetails.colorSpace})` : ''}` :
+                                                `SDR${imageDetails.colorSpace ? ` (${imageDetails.colorSpace})` : ''}`;
+                                            return (
+                                                <>
+                                                    <Detail label={t('Resolution', lang)} value={formatResolution(imageDetails.widthPx, imageDetails.heightPx)} />
+                                                    {imageDetails.sourceFormat ? (
+                                                        <Detail label={t('File format', lang)} value={imageDetails.sourceFormat} />
+                                                    ) : null}
+                                                    {typeof imageDetails.fileBytes === 'number' && imageDetails.fileBytes > 0 ? (
+                                                        <Detail label={t('File size', lang)} value={bytesToSizeString(imageDetails.fileBytes)} />
+                                                    ) : null}
+                                                    {bitDepth ? (
+                                                        <Detail label={t('Bit depth & channels', lang)} value={bitDepth} />
+                                                    ) : null}
+                                                    <Detail label={t('Color range', lang)} value={colorRangeLabel} />
+                                                    {compressionValue ? (
+                                                        <Detail label={t('Compression', lang)} value={compressionValue} />
+                                                    ) : null}
+                                                    {typeof imageDetails.levels === 'number' ? (
+                                                        <Detail label={t('Pyramid levels', lang)} value={imageDetails.levels} />
+                                                    ) : null}
+                                                    <Detail label={t('Pixel size (GSD)', lang)} value={formatGsd(imageDetails.gsdMeters)} />
+                                                    {imageDetails.crs ? (
+                                                        <Detail label={t('Projection (CRS)', lang)} value={imageDetails.crs} />
+                                                    ) : null}
+                                                    <Detail label={t('Load time', lang)} value={scene.loadTime ?? '-'} />
+                                                    {scene.bounds && typeof scene.bounds === 'object' ? (
+                                                        <Vector label={t('Bounds', lang)} dimensions={3} value={scene.bounds} enabled={false} />
+                                                    ) : (
+                                                        <Detail label={t('Bounds', lang)} value='-' />
+                                                    )}
+                                                </>
+                                            );
+                                        }
+                                        return (
+                                            <>
+                                                <Detail label={t('Meshes', lang)} value={scene.meshCount ?? '-'} />
+                                                <Detail label={t('Materials', lang)} value={scene.materialCount ?? '-'} />
+                                                <Detail label={t('Textures', lang)} value={scene.textureCount ?? '-'} />
+                                                <Detail label={t('Primitives', lang)} value={scene.primitiveCount ?? '-'} />
+                                                <Detail label={t('Verts', lang)} value={scene.vertexCount ?? '-'} />
+                                                <Detail label={t('Mesh VRAM', lang)} value={bytesToSizeString(scene.meshVRAM ?? 0)} />
+                                                <Detail label={t('Texture VRAM', lang)} value={bytesToSizeString(scene.textureVRAM ?? 0)} />
+                                                <Detail label={t('Load time', lang)} value={scene.loadTime ?? '-'} />
+                                                {scene.bounds && typeof scene.bounds === 'object' ? (
+                                                    <Vector label={t('Bounds', lang)} dimensions={3} value={scene.bounds} enabled={false} />
+                                                ) : (
+                                                    <Detail label={t('Bounds', lang)} value='-' />
+                                                )}
+                                            </>
+                                        );
+                                    })() : null}
                                 </div>
                             </details>
                             {observerData.morphs && Object.keys(observerData.morphs).length > 0 ? (
@@ -1105,13 +1226,16 @@ class ViewPanel extends React.Component <{
         url.searchParams.set('models', this.state.models ? '1' : '0');
         const saved = this.state.savedView;
         const view: EmbedSceneView = { version: 1 };
-        if (this.state.saveCamera && saved?.camera) {
-            view.camera = saved.camera;
-            if (saved.sourceFrame) view.sourceFrame = saved.sourceFrame;
+        if (this.state.saveCamera) {
+            if (saved?.camera) {
+                view.camera = saved.camera;
+                if (saved.sourceFrame) view.sourceFrame = saved.sourceFrame;
+            }
+            if (saved?.image2d) view.image2d = saved.image2d;
         }
         if (this.state.saveFov && saved?.fov !== undefined) view.fov = saved.fov;
         if (this.state.saveBackground && saved?.background) view.background = saved.background;
-        if (view.camera || view.fov !== undefined || view.background) {
+        if (view.camera || view.image2d || view.fov !== undefined || view.background) {
             url.searchParams.set('sceneView', JSON.stringify(view));
         }
         const parentOrigin = this.state.parentOrigin.trim();

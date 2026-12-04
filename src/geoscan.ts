@@ -11,7 +11,7 @@ export interface Dataset {
     name: string;
     version?: string;
     localCoordinates?: boolean;
-    type?: 'CESIUM_TILES_3TZ' | 'CESIUM_TILES' | 'COPC_LAZ';
+    type?: 'CESIUM_TILES_3TZ' | 'CESIUM_TILES' | 'COPC_LAZ' | 'RASTER_MAP_COG';
 }
 
 export const isGeoscanUrl = (value: string): boolean => {
@@ -87,7 +87,7 @@ export async function prepareGeoscanFile(file: ViewerFile, lang: string, signal:
         const triple = (a: unknown) => Array.isArray(a) && a.length === 3 && a.every(n => typeof n === 'number' && Number.isFinite(n));
         if (triple(camera?.position) && triple(camera.direction) && triple(camera.up) && Math.hypot(...camera.position) < 1e8) initialCamera = camera;
         if (!Array.isArray(datasets) || !datasets.length || datasets.some(item => !item || !new RegExp(`^${UUID}$`, 'i').test(item.id) || typeof item.name !== 'string' ||
-            item.type !== undefined && !['CESIUM_TILES_3TZ', 'CESIUM_TILES', 'COPC_LAZ'].includes(item.type) ||
+            item.type !== undefined && !['CESIUM_TILES_3TZ', 'CESIUM_TILES', 'COPC_LAZ', 'RASTER_MAP_COG'].includes(item.type) ||
             item.version !== undefined && !new RegExp(`^${UUID}$`, 'i').test(item.version) ||
             item.localCoordinates !== undefined && typeof item.localCoordinates !== 'boolean'
         )) throw new Error();
@@ -105,10 +105,10 @@ export async function prepareGeoscanFile(file: ViewerFile, lang: string, signal:
     onCatalog?.(datasets, dataset, source.href);
     const archive = endpoint(source.href, dataset.type === 'CESIUM_TILES' ? 'resource' : 'archive', dataset.id);
     if (dataset.version) archive.searchParams.set('version', dataset.version);
-    const suffix = dataset.type === 'COPC_LAZ' ? '.copc.laz' : dataset.type === 'CESIUM_TILES' ? '.json' : '.3tz';
+    const suffix = dataset.type === 'COPC_LAZ' ? '.copc.laz' : dataset.type === 'CESIUM_TILES' ? '.json' : dataset.type === 'RASTER_MAP_COG' ? '.cog.tif' : '.3tz';
     return {
         url: source.href,
-        filename: `${dataset.name.replace(/[\\/]/g, '_').replace(/\.(3tz|glb|json|copc\.laz)$/i, '')}${suffix}`,
+        filename: `${dataset.name.replace(/[\\/]/g, '_').replace(/\.(3tz|glb|json|copc\.laz|cog\.tif|geotiff|tiff|tif)$/i, '')}${suffix}`,
         geoscanType: dataset.type ?? 'CESIUM_TILES_3TZ',
         geoscanInitialCamera: initialCamera,
         geoscanLocalCoordinates: dataset.localCoordinates === true,

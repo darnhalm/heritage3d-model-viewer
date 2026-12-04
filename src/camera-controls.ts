@@ -112,7 +112,7 @@ const TRACKPAD_WHEEL_STICKY_MS = 400;
 
 /** Что считать источником `wheel`: определять самим или взять указанное пользователем. */
 type PointerDevice = 'auto' | 'mouse' | 'trackpad';
-type CameraMode = 'orbit' | 'fly' | 'walk';
+type CameraMode = 'orbit' | 'fly' | 'walk' | '2d';
 type WalkSurfaceHit = { point: Vec3; normal: Vec3; distance: number };
 type WalkSurfaceProbe = (origin: Vec3, direction: Vec3, maxDistance: number) => WalkSurfaceHit | null;
 
@@ -417,7 +417,7 @@ class CameraControls {
     }
 
     set mode(mode: CameraMode) {
-        if (mode !== 'orbit' && mode !== 'fly' && mode !== 'walk') mode = 'orbit';
+        if (mode !== 'orbit' && mode !== 'fly' && mode !== 'walk' && mode !== '2d') mode = 'orbit';
         // check if mode is the same
         if (this._mode === mode) {
             return;
@@ -435,6 +435,7 @@ class CameraControls {
 
         // attach new controller
         switch (this._mode) {
+            case '2d':
             case 'orbit': {
                 this._controller = this._orbitController;
                 break;
@@ -872,6 +873,8 @@ class CameraControls {
         const { touch, pinch, count } = this._orbitMobileInput.read();
         const { leftInput, rightInput } = this._flyMobileInput.read();
         const { leftStick, rightStick } = this._gamepadInput.read();
+        // OrthoCanvas owns the pose and zoom, but drain the shared input sources.
+        if (this._mode === '2d') return;
 
         if (this._mouseButtonsInverted) {
             const leftButton = button[0];

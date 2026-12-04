@@ -44,7 +44,7 @@ export type TileJson = {
 };
 
 export type TilesetJson = {
-    asset?: { version?: string };
+    asset?: { version?: string; extras?: unknown };
     geometricError: number;
     root: TileJson;
     /** Схема метаданных — нужна, чтобы понять семантику свойств тайла. */
@@ -113,6 +113,8 @@ export type Tile = {
     entity: Entity | null;
     /** Ассеты контента — их нужно уничтожить при выгрузке. */
     assets: unknown[];
+    /** Additional non-asset GPU resources associated with the loaded content. */
+    cleanup?: (() => void) | null;
     /** Приблизительный объём в байтах (сумма размеров скачанных файлов). */
     bytes: number;
 

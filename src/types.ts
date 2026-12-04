@@ -15,7 +15,7 @@ export interface File {
     resourceUrl?: string,
     resourceVersion?: string,
     loadSignal?: AbortSignal,
-    geoscanType?: 'CESIUM_TILES_3TZ' | 'CESIUM_TILES' | 'COPC_LAZ',
+    geoscanType?: 'CESIUM_TILES_3TZ' | 'CESIUM_TILES' | 'COPC_LAZ' | 'RASTER_MAP_COG',
     geoscanInitialCamera?: { position: [number, number, number]; direction: [number, number, number]; up: [number, number, number] },
     geoscanLocalCoordinates?: boolean,
     archiveFetch?: (input: string, init?: Parameters<typeof fetch>[1]) => Promise<Response>
@@ -129,7 +129,7 @@ export interface ObserverData {
         /** Дальний предел расстояния до точки вращения. */
         distanceMax?: number,
         hq: boolean,
-        mode: 'orbit' | 'fly' | 'walk',
+        mode: 'orbit' | 'fly' | 'walk' | '2d',
         flySpeed: number,
         /** Look rotation multiplier used only while walking. */
         walkLookSpeed?: number,
@@ -336,6 +336,12 @@ export interface ObserverData {
         /** Все материалы сцены unlit (KHR_materials_unlit): свет на затенение не влияет. */
         unlit?: boolean,
         isTileset?: boolean,
+        image2d?: boolean,
+        imageHd?: boolean,
+        imageFilter?: 'auto' | 'nearest' | 'linear',
+        imageView?: string,
+        imagePreview?: string,
+        imageDetails?: string,
         tilesetLit?: boolean | null,
         /** Глубина дерева тайлов — верх ползунка LOD в панели. */
         tilesetMaxDepth?: number,

@@ -145,7 +145,7 @@ export function createGeoscanHandler({
         const project = await apiJson(`${base}?access=${source.access}`);
         const datasets = (project.structure?.datasets ?? []).filter(dataset =>
             uuidPattern.test(dataset.datasetUid) && uuidPattern.test(dataset.visualData?.dataUid) &&
-            ['CESIUM_TILES_3TZ', 'CESIUM_TILES', 'COPC_LAZ'].includes(dataset.visualData?.type) && dataset.visualData?.status === 'COMPLETED'
+            ['CESIUM_TILES_3TZ', 'CESIUM_TILES', 'COPC_LAZ', 'RASTER_MAP_COG'].includes(dataset.visualData?.type) && dataset.visualData?.status === 'COMPLETED'
         ).map(dataset => ({
             id: dataset.datasetUid,
             name: dataset.properties?.name || dataset.name || 'Geoscan',
@@ -194,7 +194,7 @@ export function createGeoscanHandler({
     });
 
     const signatureFor = (source, project, dataset) => cached(signatures, `${source.access}:${dataset.id}:${dataset.dataId}`, async () => {
-        const filename = dataset.type === 'COPC_LAZ' ? 'tileset.copc.laz' : 'tileset.3tz';
+        const filename = dataset.type === 'COPC_LAZ' ? 'tileset.copc.laz' : dataset.type === 'RASTER_MAP_COG' ? 'tileset.cog.tif' : 'tileset.3tz';
         const result = await apiJson(`${project.base}/datasets/${dataset.id}/tilesets/${dataset.dataId}/download/presign/${filename}?access=${source.access}`);
         let url;
         try { url = new URL(result.url); } catch { throw new GeoscanError('upstream_unavailable'); }

@@ -40,7 +40,7 @@ const fixture = (options = {}) => {
                 if (options.viewDenied) return new Response(null, { status: 403 });
                 return new Response(options.viewText ?? '', { headers: { 'content-type': 'application/stream+json' } });
             }
-            if (/\/download\/presign\/tileset\.(3tz|copc\.laz)$/.test(url.pathname)) {
+            if (/\/download\/presign\/tileset\.(3tz|copc\.laz|cog\.tif)$/.test(url.pathname)) {
                 signatures++;
                 const date = new Date(time).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
                 return Response.json({ url: `https://agisoft-prod-workspace-bucket.storage.yandexcloud.net/model.3tz?X-Amz-Date=${date}&X-Amz-Expires=3000&signature=${signatures}` });
@@ -273,10 +273,10 @@ const formatDataset = (id, type, name = type) => ({
     datasetUid: id, name, visualData: { dataUid: data, type, status: 'COMPLETED', sizeInBytes: bytes.length }
 });
 
-test('exposes all supported public project layers, including unpacked models and COPC clouds', async () => {
+test('exposes all supported public project layers, including unpacked models, COPC clouds and COG rasters', async () => {
     const f = fixture({ datasets: [
         formatDataset(dataset, 'CESIUM_TILES'), formatDataset(team, 'CESIUM_TILES_3TZ'),
-        formatDataset(project, 'COPC_LAZ'), formatDataset(access, 'CESIUM_TILES_3TZ'),
+        formatDataset(project, 'COPC_LAZ'), formatDataset(access, 'RASTER_MAP_COG'),
         formatDataset(data, 'GEOJSON')
     ] });
     const result = await (await f.handle(requestFor())).json();
@@ -284,7 +284,7 @@ test('exposes all supported public project layers, including unpacked models and
         { id: dataset, name: 'CESIUM_TILES', type: 'CESIUM_TILES' },
         { id: team, name: 'CESIUM_TILES_3TZ' },
         { id: project, name: 'COPC_LAZ', type: 'COPC_LAZ' },
-        { id: access, name: 'CESIUM_TILES_3TZ' }
+        { id: access, name: 'RASTER_MAP_COG', type: 'RASTER_MAP_COG' }
     ]);
     assert.equal(f.calls.length, 2);
 });
@@ -295,6 +295,15 @@ test('uses the COPC presign filename and keeps signed URLs server-side', async (
     assert.equal(result.status, 206);
     assert.deepEqual(new Uint8Array(await result.arrayBuffer()), bytes.slice(10, 30));
     assert.equal(f.calls[2].url.pathname, `/api/teams/${team}/projects/${project}/datasets/${dataset}/tilesets/${data}/download/presign/tileset.copc.laz`);
+    assert.equal(result.headers.get('location'), null);
+});
+
+test('uses the COG presign filename and keeps signed URLs server-side', async () => {
+    const f = fixture({ datasets: [formatDataset(dataset, 'RASTER_MAP_COG')] });
+    const result = await f.handle(requestFor('archive', { range: 'bytes=10-29' }));
+    assert.equal(result.status, 206);
+    assert.deepEqual(new Uint8Array(await result.arrayBuffer()), bytes.slice(10, 30));
+    assert.equal(f.calls[2].url.pathname, `/api/teams/${team}/projects/${project}/datasets/${dataset}/tilesets/${data}/download/presign/tileset.cog.tif`);
     assert.equal(result.headers.get('location'), null);
 });
 

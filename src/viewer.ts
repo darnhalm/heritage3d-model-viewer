@@ -141,6 +141,7 @@ import { TileResolutionTint } from './tile-resolution-tint';
 import { GeoscanResourceProvider } from './tiles/geoscan-resource';
 import { ThreeTzResourceProvider } from './tiles/three-tz';
 import { debugResourceName, type TileDebugContext } from './tiles/tile-debug-trace';
+import { normalizeProjectedDepth } from './tiles/tile-focus';
 import { dimColor, EDGE_WIDTH_UNIT, gridIndex, TileManager, type TileDebugInfo, type TileDebugMode, type TileDebugStyle } from './tiles/tile-manager';
 import { TileMaterialLighting } from './tiles/tile-material-lighting';
 import type { TileResourceProvider } from './tiles/tile-resource';
@@ -151,6 +152,7 @@ import { safeDecodeURIComponent } from './url-policy';
 import { MeasurementController, PoiController, SelectionController, MicrophoneController, SurfacePivotController, type SceneHelperEntry } from './viewer/controllers';
 import { CachedMeshGeometry, getCachedMeshGeometry, intersectMeshTriangles, intersectMeshTrianglesDetailed } from './viewer/controllers/mesh-raycast';
 import { WalkPlacementController } from './viewer/controllers/walk-placement-controller';
+import { OrthoCanvas } from './viewer/ortho-canvas';
 import { SettingsService } from './viewer/settings-service';
 import { SurfaceFocus } from './viewer/surface-focus';
 import { TileClipBounds } from './viewer/tile-clip-bounds';
@@ -862,6 +864,8 @@ class Viewer {
      * статистика и все инструменты, которые ждут статичного набора мешей.
      */
     tileManager: TileManager | null;
+
+    orthoCanvas: OrthoCanvas | null = null;
 
     private tileClipMeshCache: { manager: TileManager; meshes: MeshInstance[] } | null = null;
 
@@ -2278,18 +2282,32 @@ class Viewer {
             picker: this.picker,
             getMeshInstances: () => this.getPickableMeshInstances(),
             getPickRay: this.getPickRay.bind(this),
-            getCameraView: () => ({
-                position: (() => {
-                    const p = this.cameraControls.getPosition();
-                    return [p.x, p.y, p.z] as [number, number, number];
-                })(),
-                focus: (() => {
-                    const f = this.cameraControls.getFocus();
-                    return [f.x, f.y, f.z] as [number, number, number];
-                })(),
-                fov: this.camera.camera.fov,
-                roll: this.cameraControls.getRoll()
-            }),
+            getCameraView: () => {
+                if (this.orthoCanvas) {
+                    const focus = this.orthoCanvas.getCameraTarget();
+                    const fov = this.camera.camera.fov;
+                    const dist = this.camera.camera.orthoHeight / Math.max(1e-6, Math.tan(fov * Math.PI / 360));
+                    const pos = focus.clone().addScaled(this.camera.forward, -dist);
+                    return {
+                        position: [pos.x, pos.y, pos.z] as [number, number, number],
+                        focus: [focus.x, focus.y, focus.z] as [number, number, number],
+                        fov,
+                        roll: this.orthoCanvas.rotation
+                    };
+                }
+                return {
+                    position: (() => {
+                        const p = this.cameraControls.getPosition();
+                        return [p.x, p.y, p.z] as [number, number, number];
+                    })(),
+                    focus: (() => {
+                        const f = this.cameraControls.getFocus();
+                        return [f.x, f.y, f.z] as [number, number, number];
+                    })(),
+                    fov: this.camera.camera.fov,
+                    roll: this.cameraControls.getRoll()
+                };
+            },
             applyCameraView: (view, duration, onComplete) => this.applyPoiCameraView(view, duration, onComplete),
             renderNextFrame: this.renderNextFrame.bind(this)
         });
@@ -2466,6 +2484,10 @@ class Viewer {
     }
 
     private async _pickAndCenterAt(x: number, y: number) {
+        if (this.orthoCanvas) {
+            this.orthoCanvas.zoom(x, y, DOUBLE_CLICK_ZOOM_FACTOR);
+            return;
+        }
         this.showDoubleClickFeedback(x, y);
         const result = await this.picker.pick(x, y);
         if (!result) return;
@@ -2911,7 +2933,8 @@ class Viewer {
      * @returns Whether an effect backed by CameraFrame is active.
      */
     private isPostProcessingRequested(): boolean {
-        if (this.hdrSurface) {
+        if (this.orthoCanvas) return false;
+        if (this.hasHdrSource()) {
             return this.observer.get('camera.taa') === true ||
                 this.observer.get('camera.ssao') === true || this.observer.get('camera.multisample') === true || this.surfaceFocus.active;
         }
@@ -2959,13 +2982,14 @@ class Viewer {
         // CameraFrame's compose pass writes an opaque result. Our normal path leaves the canvas
         // transparent and shows the solid background through CSS, so feed that color into the
         // scene clear while CameraFrame is active instead of allowing an opaque black background.
-        if (!this.hdrSurface && this.observer.get('skybox.background') === 'Solid Color') {
+        const hdr = this.hasHdrSource();
+        if (!hdr && this.observer.get('skybox.background') === 'Solid Color') {
             const background = Viewer.sanitizeRgb(this.observer.get('skybox.backgroundColor'), { r: 0.5, g: 0.5, b: 0.5 });
             camera.clearColor = new Color(background.r, background.g, background.b, 1);
         }
         const taa = this.observer.get('camera.taa') === true;
         const maxSamples = Number((this.app.graphicsDevice as GraphicsDevice & { maxSamples?: number }).maxSamples ?? 1);
-        if (this.hdrSurface) frame.rendering.renderFormats = [PIXELFORMAT_RGBA16F];
+        if (hdr) frame.rendering.renderFormats = [PIXELFORMAT_RGBA16F];
         frame.rendering.samples = !taa && this.observer.get('camera.multisample') ? maxSamples : 1;
         frame.rendering.toneMapping = camera.toneMapping;
         // RCAS remains our final, existing sharpening pass. Running both sharpeners would create halos.
@@ -2981,7 +3005,7 @@ class Viewer {
         frame.dof.blurRingPoints = 4;
         if (this.observer.get('camera.ssao') !== true) {
             frame.ssao.type = SSAOTYPE_NONE;
-        } else if (this.hdrSurface || this.observer.get('scene.isTileset') === true) {
+        } else if (hdr || this.observer.get('scene.isTileset') === true) {
             // Streaming tile materials bypass the camera's lighting-SSAO shader parameter.
             // They must keep the composition path; otherwise enabling SSAO has no visual
             // effect on a tileset at all.
@@ -2993,16 +3017,68 @@ class Viewer {
         }
         frame.ssao.intensity = Math.max(0, Math.min(1, Number(this.observer.get('camera.ssaoIntensity')) || 0));
         frame.ssao.radius = Math.max(1, Math.min(100, Number(this.observer.get('camera.ssaoRadius')) || 30));
-        frame.colorLUT.texture = this.hdrSurface ? null : this.colorLutTexture;
+        frame.colorLUT.texture = hdr ? null : this.colorLutTexture;
         frame.colorLUT.intensity = Math.max(0, Math.min(1, Number(this.observer.get('camera.colorLutIntensity')) || 0));
         frame.update();
     }
 
+    private hasHdrSource(): boolean {
+        return !!(this.hdrSurface || this.tileManager?.isHdrSource);
+    }
+
     private updateHdrDisplay() {
-        this.hdrDisplay.update(this.app.graphicsDevice, !!this.hdrSurface && this.hdrMedia.matches);
+        const hasHdr = this.hasHdrSource();
+        this.hdrDisplay.update(this.app.graphicsDevice, hasHdr && this.hdrMedia.matches);
         const available = this.app.graphicsDevice.isHdr && this.hdrMedia.matches;
         this.observer.set('runtime.hdrAvailable', available);
-        this.observer.set('runtime.hdrActive', !!this.hdrSurface && available && this.observer.get('runtime.hdrRequested') !== false);
+        this.observer.set('runtime.hdrActive', hasHdr && available && this.observer.get('runtime.hdrRequested') !== false);
+    }
+
+    private syncImageDetails(manager: TileManager | null = this.tileManager) {
+        const raster = manager?.orthoRaster;
+        if (!raster) {
+            if (this.observer.get('scene.imageDetails')) {
+                this.observer.set('scene.imageDetails', '');
+            }
+            return;
+        }
+        const colorRange = (this.hdrSurface || manager.isHdrSource || raster.colorRange === 'hdr') ?
+            'hdr' : (raster.colorRange ?? 'sdr');
+        const next = JSON.stringify({ ...raster, colorRange });
+        if (this.observer.get('scene.imageDetails') !== next) {
+            this.observer.set('scene.imageDetails', next);
+        }
+    }
+
+    private syncTileHdrOutput() {
+        this.syncImageDetails();
+        if (this.hdrSurface) return;
+        const active = !!this.tileManager?.isHdrSource;
+        if (active) {
+            if (!this.hdrOutput) this.hdrOutput = new HdrOutput(this.app.graphicsDevice);
+            this.observer.set('runtime.hdrSource', true);
+            this.updateHdrDisplay();
+            this.destroyRenderTargets();
+            this.renderNextFrame();
+            return;
+        }
+        const hadHdrOutput = !!this.hdrOutput || this.observer.get('runtime.hdrSource') === true;
+        this.hdrDisplay.update(this.app.graphicsDevice, false);
+        this.hdrOutput?.destroy();
+        this.hdrOutput = null;
+        for (const [camera, state] of this.hdrCameraState) {
+            camera.gammaCorrection = state.gamma;
+            camera.toneMapping = state.tone;
+        }
+        this.hdrCameraState.clear();
+        this.observer.set('runtime.hdrSource', false);
+        this.observer.set('runtime.hdrActive', false);
+        if (hadHdrOutput) {
+            this.multiframe.enabled = !this.orthoCanvas && !!this.observer.get('camera.hq') && !this.observer.get('camera.taa');
+            this.setTonemapping(this.orthoCanvas ? 'Linear' : this.observer.get('camera.tonemapping'));
+            this.destroyRenderTargets();
+            this.renderNextFrame();
+        }
     }
 
     async loadHdrSurface(url: string, resolveUri?: (uri: string) => string, embedded?: EmbeddedHdrSurface): Promise<void> {
@@ -3365,6 +3441,11 @@ class Viewer {
                 this.applyDistanceLimits(this.distanceLimitSceneSize);
                 this.renderNextFrame();
             },
+            'scene.imageHd': () => this.renderNextFrame(),
+            'scene.imageFilter': (mode: 'auto' | 'nearest' | 'linear') => {
+                this.tileManager?.setImageFilterMode(mode === 'nearest' || mode === 'linear' ? mode : 'auto');
+                this.renderNextFrame();
+            },
             'camera.hq': (enabled: boolean) => {
                 this.multiframe.enabled = enabled && this.observer.get('camera.taa') !== true;
                 // SD — это не только выключенное накопление. Мультифрейм работает лишь на
@@ -3380,6 +3461,14 @@ class Viewer {
                 this.renderNextFrame();
             },
             'camera.mode': (mode: CameraMode) => {
+                if (this.orthoCanvas && mode !== '2d') {
+                    this.observer.set('camera.mode', '2d');
+                    return;
+                }
+                if (!this.orthoCanvas && mode === '2d') {
+                    this.observer.set('camera.mode', 'orbit');
+                    return;
+                }
                 if (mode !== 'orbit' && this.walkPlacementController?.active) {
                     this.finishWalkPlacement();
                 }
@@ -3934,6 +4023,10 @@ class Viewer {
     }
 
     private focus(init: boolean, forceAspectRatio?: number, initialForward = Vec3.FORWARD) {
+        if (this.orthoCanvas) {
+            this.orthoCanvas.fit();
+            return;
+        }
         let initialRoll = 0;
         // restore saved orbit camera position when loading
         if (init) {
@@ -4066,6 +4159,7 @@ class Viewer {
         const mode = String(this.observer.get('camera.tilePriority') ?? 'foveated');
         if (mode === 'default') {
             this.tileManager.focusDirection = null;
+            this.tileManager.focusOrigin = null;
             return;
         }
 
@@ -4080,17 +4174,21 @@ class Viewer {
                 const dir = point.clone().sub(this.camera.getPosition());
                 if (dir.length() > 1e-6) {
                     this.tileManager.focusDirection = dir.normalize();
+                    this.tileManager.focusOrigin = point.clone();
                     return;
                 }
             }
         }
 
         if ((mode === 'cursor' || mode === 'surface') && pointerFresh) {
-            this.tileManager.focusDirection = this.getPickRay(pointer.x, pointer.y).direction;
+            const ray = this.getPickRay(pointer.x, pointer.y);
+            this.tileManager.focusDirection = ray.direction;
+            this.tileManager.focusOrigin = ray.origin;
             return;
         }
 
         this.tileManager.focusDirection = this.camera.forward.clone();
+        this.tileManager.focusOrigin = null;
     }
 
     /**
@@ -4141,6 +4239,7 @@ class Viewer {
      * @returns Множитель к `camera.pixelScale`: больше единицы, пока камера движется.
      */
     private motionScale(): number {
+        if (this.orthoCanvas) return 1;
         if (this.observer.get('camera.dynamicScale') === false) return 1;
         // Пока идёт съёмка обложки или вида сверху, разрешение трогать нельзя: кадр уйдёт в файл.
         if (this.isCapturingCoverImage || this.isCapturingTopDown) return 1;
@@ -4183,7 +4282,8 @@ class Viewer {
      */
     private resolutionForScale(motion: number): { width: number; height: number } {
         const device = this.app.graphicsDevice;
-        const scale = Math.max(1, Number(this.observer.get('camera.pixelScale')) || 1) * motion;
+        const scale = this.orthoCanvas ? (this.observer.get('scene.imageHd') ? 1 : SD_PIXEL_SCALE) :
+            Math.max(1, Number(this.observer.get('camera.pixelScale')) || 1) * motion;
         return {
             width: Math.max(1, Math.floor(device.width / scale)),
             height: Math.max(1, Math.floor(device.height / scale))
@@ -4217,7 +4317,7 @@ class Viewer {
         const maxSamplesEarly = Number((device as GraphicsDevice & { maxSamples?: number }).maxSamples ?? 1);
         // CameraFrame performs MSAA in its internal scene target. Its outer destination must stay
         // single-sampled; multisampling a fullscreen compose pass adds cost without improving edges.
-        const wantSamples = (this.hdrSurface || this.isPostProcessingRequested()) ? 1 :
+        const wantSamples = (this.hasHdrSource() || this.isPostProcessingRequested()) ? 1 :
             (this.observer.get('camera.multisample') ? maxSamplesEarly : 1);
 
         // Понижение на время движения — это переключение между двумя размерами, туда и обратно
@@ -4274,14 +4374,14 @@ class Viewer {
         const maxSamples = Number((device as GraphicsDevice & { maxSamples?: number }).maxSamples ?? 1);
 
         // in with the new
-        const colorBuffer = createTexture(widthPixels, heightPixels, this.hdrSurface ? PIXELFORMAT_RGBA16F : PIXELFORMAT_RGBA8, FILTER_LINEAR);
+        const colorBuffer = createTexture(widthPixels, heightPixels, this.hasHdrSource() ? PIXELFORMAT_RGBA16F : PIXELFORMAT_RGBA8, FILTER_LINEAR);
         const depthBuffer = createTexture(widthPixels, heightPixels, PIXELFORMAT_DEPTH, FILTER_NEAREST);
         const renderTarget = new RenderTarget({
             name: 'viewer-rt',
             colorBuffer: colorBuffer,
             depthBuffer: depthBuffer,
             flipY: false,
-            samples: (this.hdrSurface || this.isPostProcessingRequested()) ? 1 :
+            samples: (this.hasHdrSource() || this.isPostProcessingRequested()) ? 1 :
                 (this.observer.get('camera.multisample') ? maxSamples : 1),
             autoResolve: false
         });
@@ -5238,7 +5338,7 @@ class Viewer {
     }
 
     private async readDisplayPixels(texture: Texture): Promise<Uint32Array> {
-        if (!this.hdrSurface || !this.hdrOutput) {
+        if (!this.hasHdrSource() || !this.hdrOutput) {
             return texture.read(0, 0, texture.width, texture.height) as Promise<Uint32Array>;
         }
         const colorBuffer = new Texture(this.app.graphicsDevice, {
@@ -5399,7 +5499,7 @@ class Viewer {
                 name: 'cover-rt-texture',
                 width: w,
                 height: h,
-                format: this.hdrSurface ? PIXELFORMAT_RGBA16F : PIXELFORMAT_RGBA8,
+                format: this.hasHdrSource() ? PIXELFORMAT_RGBA16F : PIXELFORMAT_RGBA8,
                 mipmaps: false,
                 minFilter: FILTER_NEAREST,
                 magFilter: FILTER_NEAREST,
@@ -5547,7 +5647,7 @@ class Viewer {
                 name: 'topdown-rt-texture',
                 width: w,
                 height: h,
-                format: this.hdrSurface ? PIXELFORMAT_RGBA16F : PIXELFORMAT_RGBA8,
+                format: this.hasHdrSource() ? PIXELFORMAT_RGBA16F : PIXELFORMAT_RGBA8,
                 mipmaps: false,
                 minFilter: FILTER_NEAREST,
                 magFilter: FILTER_NEAREST,
@@ -5908,9 +6008,10 @@ class Viewer {
         const color = this.observer.get('skybox.backgroundColor');
         return parseEmbedSceneView(JSON.stringify({
             version: 1,
-            camera: { position: position.toArray(), focus: focus.toArray() },
+            camera: this.orthoCanvas ? undefined : { position: position.toArray(), focus: focus.toArray() },
+            image2d: this.orthoCanvas ? this.orthoCanvas.getViewState() : undefined,
             sourceFrame: this.tilesetIsGeoscan ? this.tileManager?.getSourceFrame() : undefined,
-            fov: this.camera.camera.fov,
+            fov: this.orthoCanvas ? undefined : this.camera.camera.fov,
             background: color ? [color.r, color.g, color.b] : undefined
         }));
     }
@@ -6000,7 +6101,9 @@ class Viewer {
     /** Fit the camera to the scene (same as pressing F). */
     frameScene() {
         this.stopCameraFlyTransition();
-        if (this.observer.get('fragment.enabled') && this.observer.get('fragment.initialized')) {
+        if (this.orthoCanvas) {
+            this.focus(false);
+        } else if (this.observer.get('fragment.enabled') && this.observer.get('fragment.initialized')) {
             const center = this.fragmentBoxEntity.getPosition().clone();
             const size = this.fragmentBoxEntity.getLocalScale();
             const sceneSize = Math.max(0.00001, size.length() * 0.5);
@@ -6034,6 +6137,12 @@ class Viewer {
     /** Reset the camera to default position (same as pressing R). */
     resetCamera() {
         this.stopCameraFlyTransition();
+        if (this.orthoCanvas) {
+            this.orthoCanvas.reset();
+            this.fitCameraClipPlanes();
+            this.renderNextFrame();
+            return;
+        }
         this.resetSceneTransform();
         this.cameraControls.reset(Vec3.ZERO, new Vec3(2, 2, 2));
     }
@@ -6129,6 +6238,20 @@ class Viewer {
     }
 
     private applyPoiCameraView(view: PoiCameraView, duration = 1.0, onComplete?: () => void) {
+        if (this.orthoCanvas) {
+            const target = this.normalizePoiCameraView(view, this.camera.camera.fov);
+            if (target) {
+                const dist = target.position.distance(target.focus);
+                const halfHeight = dist > 1e-6 ? dist * Math.tan(target.fov * Math.PI / 360) : undefined;
+                if (typeof view.roll === 'number' && Number.isFinite(view.roll)) {
+                    this.orthoCanvas.setRotation(view.roll);
+                }
+                this.orthoCanvas.focusWorldPoint(target.focus, halfHeight);
+            }
+            onComplete?.();
+            this.renderNextFrame();
+            return;
+        }
         if (this.poiObserverMode) {
             this.flyPoiObserverCameraTo(view, duration, onComplete);
         } else {
@@ -6873,6 +6996,7 @@ class Viewer {
      * @param ortho - `true` — ортогональная проекция, `false` — перспективная.
      */
     setCameraProjection(ortho: boolean) {
+        if (this.orthoCanvas) return;
         this.camera.camera.projection = ortho ? 1 : 0; // 1 = ORTHOGRAPHIC, 0 = PERSPECTIVE
         if (this.observer.get('camera.ortho') !== ortho) {
             this.observer.set('camera.ortho', ortho);
@@ -7511,12 +7635,27 @@ class Viewer {
 
     private async openTileResource(file: File): Promise<(TileResourceProvider & { tilesetUrl: string }) | undefined> {
         if (file.geoscanType === 'CESIUM_TILES') return new GeoscanResourceProvider(file.resourceUrl, file.loadSignal);
+        if (file.geoscanType === 'RASTER_MAP_COG' || this.isTiffFilename(file.filename ?? file.url)) {
+            const { CogResourceProvider } = await import('./tiles/cog-resource');
+            return CogResourceProvider.open(file);
+        }
         if (this.isCopcFilename(file.filename ?? file.url)) {
             const { CopcResourceProvider } = await import('./tiles/copc-resource');
             return CopcResourceProvider.open(file);
         }
         if (this.isThreeTzFilename(file.filename ?? file.url)) return ThreeTzResourceProvider.open(file);
         return undefined;
+    }
+
+    /**
+     * GeoTIFF / Cloud Optimized GeoTIFF (`.tif`, `.tiff`, `.geotiff`).
+     *
+     * @param filename - File name or URL.
+     * @returns True for supported TIFF/COG raster extensions.
+     */
+    isTiffFilename(filename: string): boolean {
+        const name = filename.split(/[?#]/)[0].split('/').pop()?.toLowerCase() ?? '';
+        return name.endsWith('.tif') || name.endsWith('.tiff') || name.endsWith('.geotiff');
     }
 
     /**
@@ -7744,14 +7883,14 @@ class Viewer {
         // A new model replaces the catalog; loading a background/settings keeps it.
         if (files.some((file) => {
             const name = file.filename ?? file.url ?? '';
-            return this.isTilesetFilename(name) || this.isThreeTzFilename(name) || this.isCopcFilename(name) || isGeoscanUrl(file.url) ||
+            return this.isTilesetFilename(name) || this.isThreeTzFilename(name) || this.isCopcFilename(name) || this.isTiffFilename(name) || isGeoscanUrl(file.url) ||
                 this.isModelFilename(name) || this.isGSplatFilename(name);
         })) this.clearRepresentations();
         // 3D Tiles — отдельный конвейер: у тайлсета нет «одного ассета», который можно
         // добавить в сцену, вместо этого сценой управляет TileManager.
         const tilesetFile = files.find((f) => {
             const name = f.filename ?? f.url ?? '';
-            return this.isTilesetFilename(name) || this.isThreeTzFilename(name) || this.isCopcFilename(name) || isGeoscanUrl(f.url);
+            return this.isTilesetFilename(name) || this.isThreeTzFilename(name) || this.isCopcFilename(name) || this.isTiffFilename(name) || isGeoscanUrl(f.url);
         });
         if (tilesetFile) {
             this.loadTileset(tilesetFile, resetScene);
@@ -8211,7 +8350,7 @@ class Viewer {
             if (!response.ok) throw new Error(`Project catalog: HTTP ${response.status}`);
             const data = await response.json();
             request.signal.throwIfAborted();
-            const entries = parseRepresentations(data, url).filter(item => this.isThreeTzFilename(item.url) || this.isTilesetFilename(item.url) || this.isCopcFilename(item.url));
+            const entries = parseRepresentations(data, url).filter(item => this.isThreeTzFilename(item.url) || this.isTilesetFilename(item.url) || this.isCopcFilename(item.url) || this.isTiffFilename(item.url));
             if (!entries.length) throw new Error('The project has no supported tile models.');
             const entry = entries.find(item => item.id === selected) ?? entries[0];
             this.representationSettings = data;
@@ -8280,6 +8419,9 @@ class Viewer {
                 forceUnlit: lighting === 'unlit' || lighting === 'auto' && (geoscan || entry.unlit === true),
                 forceLit: lighting === 'lit'
             });
+            manager.onHdrDetected = () => {
+                if (this.tileManager === manager) this.syncTileHdrOutput();
+            };
             this.representationCandidate = manager;
             manager.root.enabled = false;
             await manager.load(provider?.tilesetUrl ?? file.url);
@@ -8323,6 +8465,10 @@ class Viewer {
             this.dirtyBounds = true;
             this.calcSceneBounds(this.sceneBounds);
             this.calcSceneBounds(this.dynamicSceneBounds);
+            const hadCanvas = !!this.orthoCanvas;
+            this.syncOrthoCanvas(manager);
+            this.syncTileHdrOutput();
+            if (hadCanvas && !this.orthoCanvas) this.focus(false);
             this.fitCameraClipPlanes();
             this.updateViewCubeVisibility();
             if (geoscan) this.importGeoscanTour(file.url, manager, request.signal);
@@ -8464,6 +8610,9 @@ class Viewer {
             forceUnlit: this.useUnlitTileMaterials() || this.observer.get('camera.tilesetLighting') === 'auto' && representation?.unlit === true,
             forceLit: this.getModelLightingMode() === 'lit'
         });
+        manager.onHdrDetected = () => {
+            if (this.tileManager === manager) this.syncTileHdrOutput();
+        };
         this.tileManager = manager;
 
         try {
@@ -8529,7 +8678,18 @@ class Viewer {
             this.calcSceneBounds(this.dynamicSceneBounds);
             this.geoscanInitialView = geoscan && file.geoscanInitialCamera ?
                 convertGeoscanCamera(file.geoscanInitialCamera, manager.getSourceToWorldTransform(), manager.bounds.center, file.geoscanLocalCoordinates) : null;
-            this.focus(true, undefined, geoscan ? new Vec3(-1, -1, -1).normalize() : Vec3.FORWARD);
+            this.syncOrthoCanvas(manager);
+            this.syncTileHdrOutput();
+            if (this.orthoCanvas) {
+                const view = this.initialEmbedSceneView;
+                if (view) {
+                    this.initialEmbedSceneView = null;
+                    this.applyEmbedAppearance(view);
+                    if (view.image2d) this.orthoCanvas.setViewState(view.image2d);
+                }
+            } else {
+                this.focus(true, undefined, geoscan ? new Vec3(-1, -1, -1).normalize() : Vec3.FORWARD);
+            }
             this.fitCameraClipPlanes();
 
             if (geoscan) {
@@ -8740,10 +8900,12 @@ class Viewer {
         this.canvas.style.cursor = picking ? 'crosshair' : '';
     }
 
-    private fragmentWorldToCssScreen(point: Vec3) {
+    private fragmentWorldToCssScreen(point: Vec3, out: Vec3 = new Vec3(), camera = this.camera.camera) {
         // `worldToScreen` уже отдаёт CSS-пиксели канваса (движок берёт размер из
-        // `device.clientRect`), поэтому пересчитывать нечего — см. `getPickRay`.
-        return this.camera.camera.worldToScreen(point);
+        // `device.clientRect`), но в ортографической проекции `z` — NDC `[-1, 1]`, а не
+        // положительная глубина; переводим её так, чтобы проверки `screen.z > 0` работали в 2D.
+        const screen = camera.worldToScreen(point, out);
+        return normalizeProjectedDepth(screen, camera.projection, camera.nearClip, camera.farClip);
     }
 
 
@@ -8994,6 +9156,10 @@ class Viewer {
         }
         // Неявное дерево разворачивается по мере зума — верх ползунка LOD растёт вместе с ним.
         if (this.tileManager) {
+            if (this.orthoCanvas && this.tileManager.imagePreviewUrl &&
+                this.observer.get('scene.imagePreview') !== this.tileManager.imagePreviewUrl) {
+                this.observer.set('scene.imagePreview', this.tileManager.imagePreviewUrl);
+            }
             const depth = this.tileManager.getTreeDepth();
             if (depth > Number(this.observer.get('scene.tilesetMaxDepth') ?? 0)) {
                 this.observer.set('scene.tilesetMaxDepth', depth);
@@ -9001,7 +9167,97 @@ class Viewer {
         }
     }
 
+    toggleImageHd() {
+        this.observer.set('scene.imageHd', !this.observer.get('scene.imageHd'));
+        this.renderNextFrame();
+    }
+
+    orbitImage() {
+        if (!this.orthoCanvas) return;
+        this.syncOrthoCanvas(this.tileManager, false);
+        this.frameScene();
+    }
+
+    enter2dMode() {
+        if (!this.tileManager?.orthoProfile || this.orthoCanvas) return;
+        if (this.walkPlacementController.active) this.cancelWalkPlacement();
+        this.syncOrthoCanvas(this.tileManager);
+        this.renderNextFrame();
+    }
+
+    showNativeImage() {
+        if (!this.tileManager?.orthoProfile) return;
+        if (this.walkPlacementController.active) this.cancelWalkPlacement();
+        if (!this.orthoCanvas) this.syncOrthoCanvas(this.tileManager);
+        this.observer.set('scene.imageHd', true);
+        this.orthoCanvas?.nativeSize();
+    }
+
+    toggleImageZoomFitNative() {
+        if (!this.orthoCanvas) return;
+        this.observer.set('scene.imageHd', true);
+        this.orthoCanvas.toggleFitNative();
+    }
+
+    rotateImage(deltaDeg: number) {
+        this.orthoCanvas?.rotateBy(deltaDeg);
+    }
+
+    resetImageRotation() {
+        this.orthoCanvas?.resetRotation();
+    }
+
+    panImageNormalized(nx: number, ny: number) {
+        this.orthoCanvas?.panToNormalized(nx, ny);
+    }
+
+    private syncOrthoCanvas(manager?: TileManager, enter = true) {
+        this.observer.set('scene.image2d', !!manager?.orthoProfile);
+        this.syncImageDetails(manager);
+        if (this.orthoCanvas) {
+            this.orthoCanvas.destroy();
+            this.orthoCanvas = null;
+            this.observer.set('scene.imageView', '');
+            this.observer.set('scene.imagePreview', '');
+            this.picker.planePick = undefined;
+            this.cameraControls.mode = 'orbit';
+            this.setCameraProjection(false);
+            this.multiframe.enabled = !!this.observer.get('camera.hq') && !this.observer.get('camera.taa');
+            this.multiframe.sharpness = this.observer.get('camera.sharpness');
+            this.multiframe.easu = this.observer.get('camera.easu');
+            if (!this.hasHdrSource()) {
+                this.setTonemapping(this.observer.get('camera.tonemapping'));
+            }
+        }
+        if (!manager?.orthoProfile || !enter) return;
+        this.observer.set('scene.imagePreview', manager.imagePreviewUrl);
+        this.observer.set('scene.imageHd', true);
+        const filterMode = this.observer.get('scene.imageFilter');
+        manager.setImageFilterMode(filterMode === 'nearest' || filterMode === 'linear' ? filterMode : 'auto');
+        this.resetSurfaceFocus();
+        this.stopCameraFlyTransition();
+        const publishView = () => {
+            if (!this.orthoCanvas) return;
+            const serialized = JSON.stringify(this.orthoCanvas.getHudState());
+            if (this.observer.get('scene.imageView') !== serialized) {
+                this.observer.set('scene.imageView', serialized);
+            }
+        };
+        this.orthoCanvas = new OrthoCanvas(this.canvas, this.camera, manager.orthoProfile,
+            manager.getSourceToWorldTransform(), manager.bounds.center, () => this.renderNextFrame(),
+            () => this.cameraControls.enabled && !this.observer.get('measure.enabled') && !this.observer.get('fragment.selecting'),
+            publishView);
+        publishView();
+        this.picker.planePick = (x, y) => this.orthoCanvas?.pick(x, y) ?? null;
+        this.cameraControls.mode = '2d';
+        this.observer.set('camera.ortho', true);
+        this.observer.set('measure.unitScale', 1);
+        this.observer.set('measure.calibrated', true);
+        this.destroyRenderTargets();
+    }
+
     private destroyTileManager() {
+        this.syncOrthoCanvas();
         this.resetSurfaceFocus();
         this.tileClipMeshCache = null;
         this.tileClipBounds = new TileClipBounds();
@@ -9016,6 +9272,7 @@ class Viewer {
         this.tileManager?.destroy();
         this.tileManager = null;
         this.tilesetIsGeoscan = false;
+        this.syncTileHdrOutput();
         this.updateViewCubeVisibility();
     }
 
@@ -10405,7 +10662,7 @@ class Viewer {
 
     renderNextFrame() {
         this.app.renderNextFrame = true;
-        if (this.hdrSurface && this.observer.get('camera.taa')) this.hdrTaaFrames = 16;
+        if (this.hasHdrSource() && this.observer.get('camera.taa')) this.hdrTaaFrames = 16;
         if (this.multiframe) {
             this.multiframe.moved();
         }
@@ -10987,7 +11244,14 @@ class Viewer {
         this.updateCameraMotion();
         this.updateTileFocus();
 
-        if (this.hdrSurface) {
+        if (this.orthoCanvas) {
+            this.multiframe.enabled = false;
+            this.multiframe.sharpness = 0;
+            this.multiframe.easu = false;
+            this.camera.camera.toneMapping = TONEMAP_NONE;
+        }
+
+        if (this.hasHdrSource()) {
             const camera = this.getRenderingCamera();
             if (!this.hdrCameraState.has(camera)) {
                 this.hdrCameraState.set(camera, { gamma: camera.gammaCorrection, tone: camera.toneMapping });
@@ -11260,9 +11524,9 @@ class Viewer {
         // keep DebugLines buffer empty so measurements are always overlay-only (never depth-tested / occluded by mesh)
         this.debugMeasure.clear();
         this.debugMeasure.update();
-        this.measurementController.updateOverlay((point: Vec3) => this.camera.camera.worldToScreen(point));
-        this.poiController.updateOverlay((point: Vec3) => this.camera.camera.worldToScreen(point));
-        this.microphoneController?.updateOverlay((point: Vec3) => this.camera.camera.worldToScreen(point));
+        this.measurementController.updateOverlay((point: Vec3) => this.fragmentWorldToCssScreen(point));
+        this.poiController.updateOverlay((point: Vec3) => this.fragmentWorldToCssScreen(point));
+        this.microphoneController?.updateOverlay((point: Vec3) => this.fragmentWorldToCssScreen(point));
         this.updateScaleBar();
 
         // fit camera planes to the scene
@@ -12252,7 +12516,7 @@ class Viewer {
      */
     private scaleBarAnchorInView(point: Vec3): boolean {
         const camera = this.getRenderingCamera();
-        const screen = camera.worldToScreen(point, this.tmpScaleBarS0);
+        const screen = this.fragmentWorldToCssScreen(point, this.tmpScaleBarS0, camera);
         if (!(screen.z > 0)) return false;
         const width = this.canvas.clientWidth;
         const height = this.canvas.clientHeight;
@@ -12352,10 +12616,11 @@ class Viewer {
 
         // perform multiframe update. returned flag indicates whether more frames
         // are needed.
-        if (this.hdrSurface && rt?.colorBuffer && this.hdrOutput) {
+        if (this.hasHdrSource() && rt?.colorBuffer && this.hdrOutput) {
             this.hdrOutput.render(rt.colorBuffer, this.observer.get('camera.hdrExposure'), this.observer.get('runtime.hdrActive'), null,
-                !!this.postProcessingFrame, this.hdrLutOptions(),
-                { easu: this.observer.get('camera.easu') !== false, sharpness: Number(this.observer.get('camera.sharpness') ?? 1) });
+                !!this.postProcessingFrame, this.orthoCanvas ? null : this.hdrLutOptions(),
+                this.orthoCanvas ? { easu: false, sharpness: 0 } :
+                    { easu: this.observer.get('camera.easu') !== false, sharpness: Number(this.observer.get('camera.sharpness') ?? 1) });
             this.multiframeBusy = this.observer.get('camera.taa') && --this.hdrTaaFrames > 0;
         } else {
             this.multiframeBusy = this.multiframe.update();

@@ -5,10 +5,19 @@ export type SourceFrame = {
     scale: [number, number, number];
 };
 
+/** Saved 2D canvas state carried by an embed URL. */
+export type EmbedImage2dView = {
+    center: [number, number];
+    zoom: number;
+    rotation?: number;
+    fitted?: boolean;
+};
+
 /** Small, self-contained initial view carried by an embed URL. */
 export type EmbedSceneView = {
     version: 1;
     camera?: { position: [number, number, number]; focus: [number, number, number] };
+    image2d?: EmbedImage2dView;
     sourceFrame?: SourceFrame;
     fov?: number;
     background?: [number, number, number];
@@ -27,6 +36,20 @@ export function parseEmbedSceneView(value: string | null): EmbedSceneView | null
             Math.hypot(...data.camera.position.map((n: number, i: number) => n - data.camera.focus[i])) > 1e-8) {
             result.camera = { position: data.camera.position, focus: data.camera.focus };
         }
+        const img = data.image2d;
+        if (img && Array.isArray(img.center) && img.center.length === 2 &&
+            img.center.every((n: unknown) => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1) &&
+            typeof img.zoom === 'number' && Number.isFinite(img.zoom) && img.zoom > 0 && img.zoom <= 1000) {
+            const parsed2d: EmbedImage2dView = {
+                center: [img.center[0], img.center[1]],
+                zoom: img.zoom
+            };
+            if (typeof img.rotation === 'number' && Number.isFinite(img.rotation) && img.rotation >= -180 && img.rotation <= 180) {
+                parsed2d.rotation = img.rotation;
+            }
+            if (typeof img.fitted === 'boolean') parsed2d.fitted = img.fitted;
+            result.image2d = parsed2d;
+        }
         const frame = data.sourceFrame;
         if (result.camera && triple(frame?.position) && frame.position.every((n: number) => Math.abs(n) <= 1e8) &&
             triple(frame.scale) && frame.scale.every((n: number) => Math.abs(n - 1) < 0.001) &&
@@ -37,7 +60,7 @@ export function parseEmbedSceneView(value: string | null): EmbedSceneView | null
         }
         if (typeof data.fov === 'number' && Number.isFinite(data.fov) && data.fov >= 1 && data.fov <= 179) result.fov = data.fov;
         if (triple(data.background) && data.background.every((n: number) => n >= 0 && n <= 1)) result.background = data.background;
-        return result.camera || result.fov !== undefined || result.background ? result : null;
+        return result.camera || result.image2d || result.fov !== undefined || result.background ? result : null;
     } catch {
         return null;
     }

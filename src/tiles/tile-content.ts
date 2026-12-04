@@ -7,9 +7,18 @@
  * переключением уровней детализации (`TilesetWithDiscreteLOD`).
  */
 
-import { Asset, Entity, Mat4, Quat, Vec3, type AppBase } from 'playcanvas';
+import {
+    ADDRESS_CLAMP_TO_EDGE, Asset, CULLFACE_NONE, Color, Entity, FILTER_LINEAR, Mat4, Mesh, MeshInstance,
+    PIXELFORMAT_RGBA16F, Quat, RenderComponent, SEMANTIC_NORMAL, SEMANTIC_POSITION, SEMANTIC_TEXCOORD0,
+    StandardMaterial, Texture, Vec3, type AppBase, type ContainerResource
+} from 'playcanvas';
 
 import { networkTileResourceProvider, type TileResourceProvider } from './tile-resource';
+import { readEmbeddedHdr, type EmbeddedHdrDocument, type EmbeddedHdrSurface } from '../hdr/embedded';
+import { HdrSurface } from '../hdr/surface';
+
+const H3DR_MAGIC = 0x48443348; // 'H3DH'
+const H3DR_HEADER_BYTES = 48;
 
 /** Результат загрузки контента тайла. */
 export type TileContentResult = {
@@ -19,6 +28,10 @@ export type TileContentResult = {
     assets: Asset[];
     /** Приблизительный объём скачанного, байты. */
     bytes: number;
+    /** True when tile imagery uses linear HDR pixels (RGBA16F / BC6H). */
+    isHdr?: boolean;
+    /** Optional disposer for procedural meshes/materials/textures outside AssetRegistry. */
+    cleanup?: () => void;
 };
 
 /**
@@ -33,6 +46,7 @@ export type LoadToken = { cancelled: boolean; controller?: AbortController };
 
 type ContainerResourceLike = {
     instantiateRenderEntity?: () => Entity;
+    materials?: Asset[];
 };
 
 /**
@@ -94,6 +108,130 @@ export function unwrapB3dm(buffer: ArrayBuffer): { glb: ArrayBuffer; rtcCenter: 
     return { glb: buffer.slice(glbOffset, endOffset), rtcCenter };
 }
 
+function extractGlbEmbeddedHdr(buffer: ArrayBuffer): EmbeddedHdrSurface | undefined {
+    if (buffer.byteLength < 20) return undefined;
+    const view = new DataView(buffer);
+    if (view.getUint32(0, true) !== 0x46546c67 || view.getUint32(4, true) !== 2) return undefined;
+    const jsonLen = view.getUint32(12, true);
+    if (view.getUint32(16, true) !== 0x4e4f534a || 20 + jsonLen > buffer.byteLength) return undefined;
+    const jsonBytes = new Uint8Array(buffer, 20, jsonLen);
+    const jsonText = new TextDecoder().decode(jsonBytes);
+    if (!jsonText.includes('HERITAGE3D_hdr_surface')) return undefined;
+    const gltf = JSON.parse(jsonText) as EmbeddedHdrDocument & {
+        bufferViews?: Array<{ byteOffset?: number; byteLength?: number }>;
+    };
+    const binHeaderOff = 20 + jsonLen;
+    if (binHeaderOff + 8 > buffer.byteLength || view.getUint32(binHeaderOff + 4, true) !== 0x004e4942) {
+        return undefined;
+    }
+    const binLen = view.getUint32(binHeaderOff, true);
+    const binStart = binHeaderOff + 8;
+    const binEnd = Math.min(buffer.byteLength, binStart + binLen);
+    const views = new Map<object, Uint8Array>();
+    for (const bv of gltf.bufferViews ?? []) {
+        const off = binStart + (bv.byteOffset ?? 0);
+        const len = bv.byteLength ?? 0;
+        if (off >= binStart && off + len <= binEnd) {
+            views.set(bv, new Uint8Array(buffer, off, len));
+        }
+    }
+    return readEmbeddedHdr(gltf, views);
+}
+
+function buildH3drTileEntity(app: AppBase, buffer: ArrayBuffer): { entity: Entity; cleanup: () => void } {
+    if (buffer.byteLength < H3DR_HEADER_BYTES) {
+        throw new Error(`Truncated HDR tile header: ${buffer.byteLength} bytes.`);
+    }
+    const view = new DataView(buffer);
+    const magic = view.getUint32(0, true);
+    if (magic !== H3DR_MAGIC) {
+        throw new Error(`Invalid HDR tile magic: 0x${magic.toString(16)}`);
+    }
+    const hasAlpha = (view.getUint32(4, true) & 1) !== 0;
+    const texW = view.getUint32(8, true);
+    const texH = view.getUint32(12, true);
+    const expectedBytes = H3DR_HEADER_BYTES + texW * texH * 8;
+    if (!texW || !texH || buffer.byteLength !== expectedBytes) {
+        throw new Error(`HDR tile payload size mismatch (${buffer.byteLength} vs ${expectedBytes}).`);
+    }
+
+    const left = view.getFloat32(16, true);
+    const right = view.getFloat32(20, true);
+    const top = view.getFloat32(24, true);
+    const bottom = view.getFloat32(28, true);
+    const u0 = view.getFloat32(32, true);
+    const u1 = view.getFloat32(36, true);
+    const v0 = view.getFloat32(40, true);
+    const v1 = view.getFloat32(44, true);
+
+    const pixels = new Uint16Array(buffer.slice(H3DR_HEADER_BYTES));
+    const device = app.graphicsDevice;
+    const texture = new Texture(device, {
+        name: 'cog-hdr-tile',
+        width: texW,
+        height: texH,
+        format: PIXELFORMAT_RGBA16F,
+        levels: [pixels],
+        mipmaps: false,
+        flipY: false,
+        minFilter: FILTER_LINEAR,
+        magFilter: FILTER_LINEAR,
+        addressU: ADDRESS_CLAMP_TO_EDGE,
+        addressV: ADDRESS_CLAMP_TO_EDGE
+    });
+
+    const material = new StandardMaterial();
+    material.useLighting = false;
+    material.useSkybox = false;
+    material.cull = CULLFACE_NONE;
+    material.emissive = new Color(1, 1, 1);
+    material.emissiveMap = texture;
+    if (hasAlpha) {
+        material.opacityMap = texture;
+        material.alphaTest = 0.5;
+    }
+    material.update();
+
+    const mesh = new Mesh(device);
+    mesh.setPositions([
+        left, top, 0,
+        left, bottom, 0,
+        right, bottom, 0,
+        right, top, 0
+    ]);
+    mesh.setNormals([
+        0, 0, 1,
+        0, 0, 1,
+        0, 0, 1,
+        0, 0, 1
+    ]);
+    mesh.setUvs(0, [
+        u0, v0,
+        u0, v1,
+        u1, v1,
+        u1, v0
+    ]);
+    mesh.setIndices([0, 1, 2, 0, 2, 3]);
+    mesh.update(0);
+
+    const entity = new Entity('hdrTile');
+    entity.addComponent('render', {
+        type: 'asset',
+        meshInstances: [new MeshInstance(mesh, material)],
+        castShadows: false,
+        receiveShadows: false
+    });
+
+    return {
+        entity,
+        cleanup: () => {
+            material.destroy();
+            texture.destroy();
+            mesh.destroy();
+        }
+    };
+}
+
 /**
  * Загрузить содержимое blob-URL через container-ассет движка.
  *
@@ -138,8 +276,11 @@ export async function loadTileContent(
 ): Promise<TileContentResult | null> {
     const assets: Asset[] = [];
     const blobUrls: string[] = [];
+    const extraCleanups: Array<() => void> = [];
 
     const cleanup = () => {
+        extraCleanups.forEach(fn => fn());
+        extraCleanups.length = 0;
         assets.forEach((asset) => {
             app.assets.remove(asset);
             asset.unload();
@@ -156,6 +297,12 @@ export async function loadTileContent(
             let buffer = await response.arrayBuffer();
             const bytes = buffer.byteLength;
 
+            if (/\.h3hdr(?:\?|$)/i.test(uri)) {
+                const { entity, cleanup: releaseTile } = buildH3drTileEntity(app, buffer);
+                extraCleanups.push(releaseTile);
+                return { entity, rtcCenter: null as Vec3 | null, bytes, isHdr: true };
+            }
+
             let rtcCenter: Vec3 | null = null;
             if (/\.b3dm(?:\?|$)/i.test(uri)) {
                 const unwrapped = unwrapB3dm(buffer);
@@ -163,6 +310,7 @@ export async function loadTileContent(
                 rtcCenter = unwrapped.rtcCenter;
             }
 
+            const embeddedHdr = extractGlbEmbeddedHdr(buffer);
             const blobUrl = URL.createObjectURL(new Blob([buffer], { type: 'model/gltf-binary' }));
             blobUrls.push(blobUrl);
 
@@ -171,7 +319,18 @@ export async function loadTileContent(
             // тайла в 3D Tiles 1.1 может быть только GLB.
             const asset = await loadContainerAsset(app, blobUrl, `${uri.split('/').pop() ?? 'tile'}.glb`);
             assets.push(asset);
-            return { asset, rtcCenter, bytes };
+            const resource = asset.resource as (ContainerResource & ContainerResourceLike) | null;
+            const entity = resource?.instantiateRenderEntity?.() ?? new Entity();
+            let isHdr = false;
+            if (embeddedHdr && resource) {
+                const materials = (resource.materials ?? []).map(matAsset => matAsset.resource as StandardMaterial);
+                const meshInstances = (entity.findComponents('render') as RenderComponent[]).flatMap(rc => rc.meshInstances);
+                const signal = token.controller?.signal ?? new AbortController().signal;
+                const surface = await HdrSurface.loadData(app.graphicsDevice, embeddedHdr.manifest, materials, meshInstances, signal, embeddedHdr.read);
+                extraCleanups.push(() => surface.destroy());
+                isHdr = true;
+            }
+            return { entity, rtcCenter, bytes, isHdr };
         }));
 
         if (token.cancelled) {
@@ -180,10 +339,9 @@ export async function loadTileContent(
         }
 
         const bytes = parts.reduce((sum, part) => sum + part.bytes, 0);
+        const isHdr = parts.some(part => part.isHdr);
         const root = new Entity('tileContent');
-        parts.forEach(({ asset, rtcCenter }) => {
-            const resource = asset.resource as ContainerResourceLike | null;
-            const entity = resource?.instantiateRenderEntity?.() ?? new Entity();
+        parts.forEach(({ entity, rtcCenter }) => {
             if (rtcCenter) {
                 // RTC_CENTER задан в системе тайла (Z-вверх), а контент под ним уже
                 // повёрнут в Y-вверх, поэтому сдвиг ставится НАД поворотом — на
@@ -197,7 +355,13 @@ export async function loadTileContent(
             }
         });
 
-        return { entity: root, assets, bytes };
+        return {
+            entity: root,
+            assets,
+            bytes,
+            isHdr,
+            cleanup: extraCleanups.length ? () => extraCleanups.forEach(fn => fn()) : undefined
+        };
     } catch (err) {
         cleanup();
         throw err;
@@ -220,9 +384,11 @@ export async function loadTileContent(
  * @param app - Приложение.
  * @param entity - Entity контента.
  * @param assets - Ассеты контента.
+ * @param cleanup - Дополнительный освобождатель процедурных GPU-ресурсов.
  */
-export function destroyTileContent(app: AppBase, entity: Entity | null, assets: Asset[]) {
+export function destroyTileContent(app: AppBase, entity: Entity | null, assets: Asset[], cleanup?: (() => void) | null) {
     entity?.destroy();
+    cleanup?.();
     assets.forEach((asset) => {
         app.assets.remove(asset);
         asset.unload();

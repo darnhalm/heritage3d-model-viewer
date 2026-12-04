@@ -363,6 +363,12 @@ const observerData: ObserverData = {
         hasGsplat: false,
         unlit: false,
         isTileset: false,
+        image2d: false,
+        imageHd: true,
+        imageFilter: 'auto',
+        imageView: '',
+        imagePreview: '',
+        imageDetails: '',
         tilesetLit: null,
         tilesetMaxDepth: 0,
         tilesetLoadCount: 0,
@@ -535,6 +541,7 @@ const saveOptions = (observer: Observer, name: string) => {
         delete camera.position;
         delete camera.focus;
         delete camera.ortho;
+        if (camera.mode === '2d') delete camera.mode;
         delete camera.viewCube;
         // Navigation preferences have their own versioned, model-independent cookie.
         // Keeping another copy here would let stale defaults override a later rollout.
@@ -628,8 +635,8 @@ const loadOptions = (observer: Observer, name: string, skyboxUrls: Map<string, s
     const options = window.localStorage.getItem(`model-viewer-${name}`);
     if (options) {
         try {
-            const { version = 1, ...saved } = JSON.parse(options);
-            void version;
+            const saved = JSON.parse(options);
+            delete saved.version;
             loadRec('', saved);
         } catch { }
     }

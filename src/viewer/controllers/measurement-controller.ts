@@ -721,6 +721,7 @@ class MeasurementController {
      * @returns Точка в координатах сцены либо `null`.
      */
     pickSurfacePoint(x: number, y: number) {
+        if (this.picker.planePick) return this.picker.planePick(x, y);
         const { origin, direction } = this.getPickRay(x, y);
         const candidates: Array<{ mi: MeshInstance, tEnter: number }> = [];
 

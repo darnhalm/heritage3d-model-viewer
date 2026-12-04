@@ -116,6 +116,8 @@ class PopupButtonControls extends React.Component <{ observerData: ObserverData,
         const showMeasureButton = (!(embed?.enabled) || embed.measure) && !isMobileLayout();
         const showFitButton = !(embed?.enabled) || embed.fit;
         const showFullscreenButton = !(embed?.enabled) || embed.fullscreen;
+        const image = cameraMode === '2d';
+        const hd = image ? this.props.observerData.scene.imageHd : this.props.observerData.camera.hq;
         const showHdButton = !(embed?.enabled) || embed.hd;
         const showShareButton = !(embed?.enabled) || embed.share;
         const showCameraModeButton = !(embed?.enabled) || embed.cameraMode;
@@ -129,9 +131,9 @@ class PopupButtonControls extends React.Component <{ observerData: ObserverData,
         return (
             <div id='popup-buttons-parent'>
                 {showAnimationControls && (
-                    <AnimationControls animationData={this.props.observerData.animation} setProperty={this.props.setProperty} lang={this.props.observerData?.ui?.language} />
+                    <AnimationControls key='anim' animationData={this.props.observerData.animation} setProperty={this.props.setProperty} lang={this.props.observerData?.ui?.language} />
                 )}
-                {showInfoButton && wrap(t('Info', lang), (
+                {showInfoButton && <React.Fragment key='info'>{wrap(t('Info', lang), (
                     <Button
                         class={buildClass('info').concat('info-button')}
                         id='info-button'
@@ -139,19 +141,21 @@ class PopupButtonControls extends React.Component <{ observerData: ObserverData,
                         height={40}
                         onClick={() => this.handleClick('info')}
                     />
-                ))}
-                {showHdButton && wrap(this.props.observerData.camera.hq ? t('HD mode', lang) : t('SD mode', lang), (
+                ))}</React.Fragment>}
+                {showHdButton && <React.Fragment key='hd'>{wrap(hd ? t('HD mode', lang) : t('SD mode', lang), (
                     <Button
-                        class={['popup-button', 'hd-button', this.props.observerData.camera.hq ? 'hd-mode' : 'sd-mode']}
+                        class={['popup-button', 'hd-button', hd ? 'hd-mode' : 'sd-mode']}
                         id='hd-button'
                         width={40}
                         height={40}
                         onClick={() => {
-                            this.props.setProperty('camera.hq', !this.props.observerData.camera.hq);
+                            // PCUI retains the handler installed before the dataset is loaded.
+                            if (window.viewer?.orthoCanvas) window.viewer.toggleImageHd();
+                            else this.props.setProperty('camera.hq', !this.props.observerData.camera.hq);
                         }}
                     />
-                ))}
-                {showHdButton && this.props.observerData.runtime.hdrSource && wrap(t(
+                ))}</React.Fragment>}
+                {showHdButton && this.props.observerData.runtime.hdrSource && <React.Fragment key='hdr'>{wrap(t(
                     this.props.observerData.runtime.hdrAvailable ?
                         (this.props.observerData.runtime.hdrActive ? 'HDR output: on. Click for SDR preview.' : 'SDR preview: click for HDR output.') :
                         'HDR output is unavailable in this session. The HDR texture is shown in SDR.', lang), (
@@ -159,8 +163,8 @@ class PopupButtonControls extends React.Component <{ observerData: ObserverData,
                         class={['popup-button', 'hdr-button', this.props.observerData.runtime.hdrActive ? 'hdr-active' : 'hdr-inactive']}
                         enabled={this.props.observerData.runtime.hdrAvailable === true}
                         onClick={() => this.props.setProperty('runtime.hdrRequested', !this.props.observerData.runtime.hdrActive)} />
-                ))}
-                {showMeasureButton && wrap(t('Measurement', lang), (
+                ))}</React.Fragment>}
+                {showMeasureButton && <React.Fragment key='measurement'>{wrap(t('Measurement', lang), (
                     <Button
                         class={buildClass('measurement')
                         .concat('measurement-button')
@@ -176,8 +180,8 @@ class PopupButtonControls extends React.Component <{ observerData: ObserverData,
                             }
                         }}
                     />
-                ))}
-                {showFragmentButton && wrap(t('Fragment view', lang), (
+                ))}</React.Fragment>}
+                {showFragmentButton && <React.Fragment key='fragment'>{wrap(t('Fragment view', lang), (
                     <Button
                         class={buildClass('fragment')
                         .concat('fragment-button')
@@ -193,11 +197,11 @@ class PopupButtonControls extends React.Component <{ observerData: ObserverData,
                             }
                         }}
                     />
-                ))}
-                {showShareButton && wrap(t('View & share', lang), (
+                ))}</React.Fragment>}
+                {showShareButton && <React.Fragment key='view'>{wrap(t('View & share', lang), (
                     <Button class={buildClass('view').concat('view-button')} id='view-button' width={40} height={40} onClick={() => this.handleClick('view')} />
-                ))}
-                {showFitButton && wrap(t('Frame scene', lang), (
+                ))}</React.Fragment>}
+                {showFitButton && <React.Fragment key='fit-screen'>{wrap(t('Frame scene', lang), (
                     <Button
                         class={['popup-button', 'fit-screen-button']}
                         id='fit-screen-button'
@@ -205,20 +209,29 @@ class PopupButtonControls extends React.Component <{ observerData: ObserverData,
                         height={40}
                         onClick={() => window.viewer?.frameScene?.()}
                     />
-                ))}
-                {showCameraModeButton && wrap(t({
+                ))}</React.Fragment>}
+                {showCameraModeButton && <React.Fragment key='camera-mode'>{wrap(t({
                     orbit: 'Orbit mode',
                     fly: 'Fly mode',
-                    walk: 'Walk mode'
+                    walk: 'Walk mode',
+                    '2d': '2D mode'
                 }[cameraMode] ?? 'Orbit mode', lang), (
                     <Button
-                        class={['popup-button', 'camera-mode-button', ...(cameraMode ? [cameraMode] : [])]}
+                        class={['popup-button', 'camera-mode-button', image ? 'mode-2d' : cameraMode]}
                         id='camera-mode-button'
                         width={40}
                         height={40}
                         onClick={() => {
                             const modes = ['orbit', 'fly', 'walk'] as const;
                             const currentMode = this.props.observerData.ui.walkPlacement ? 'walk' : this.props.observerData.camera.mode;
+                            if (currentMode === '2d') {
+                                window.viewer?.orbitImage();
+                                return;
+                            }
+                            if (currentMode === 'walk' && this.props.observerData.scene.image2d) {
+                                window.viewer?.enter2dMode();
+                                return;
+                            }
                             const current = modes.indexOf(currentMode);
                             const mode = modes[(current + 1) % modes.length];
                             if (mode === 'walk' && window.viewer) {
@@ -229,8 +242,8 @@ class PopupButtonControls extends React.Component <{ observerData: ObserverData,
                             }
                         }}
                     />
-                ))}
-                {showFullscreenButton && wrap(this.props.observerData.ui.fullscreen ? t('Exit fullscreen', lang) : t('Fullscreen', lang), (
+                ))}</React.Fragment>}
+                {showFullscreenButton && <React.Fragment key='fullscreen'>{wrap(this.props.observerData.ui.fullscreen ? t('Exit fullscreen', lang) : t('Fullscreen', lang), (
                     <Button
                         class={['popup-button', 'fullscreen-button', this.props.observerData.ui.fullscreen ? 'fullscreen-exit' : 'fullscreen-enter']}
                         id='fullscreen-button'
@@ -246,7 +259,7 @@ class PopupButtonControls extends React.Component <{ observerData: ObserverData,
                             }
                         }}
                     />
-                ))}
+                ))}</React.Fragment>}
             </div>
         );
     }

@@ -11,6 +11,7 @@ import { ObserverData } from '../types';
 import { ErrorBox, WarningsBox } from './errors';
 import LeftPanel from './left-panel';
 import LoadControls from './load-controls';
+import { OrthoHud } from './ortho-hud';
 import PopupPanel from './popup-panel';
 import RepresentationSwitcher from './representation-switcher';
 import SelectedNode from './selected-node';
@@ -652,6 +653,7 @@ class App extends React.Component<{ observer: Observer }> {
                 {showLoadControls && <LoadControls observerData={this.state} setProperty={this._setStateProperty}/>}
                 {showSelectedNode && <SelectedNode observerData={this.state} setProperty={this._setStateProperty} />}
                 <div className={`viewport-switcher-stack${this.state.scene.nodes === '[]' ? ' empty' : ''}`}>
+                    <OrthoHud observerData={this.state} setProperty={this._setStateProperty} />
                     <RepresentationSwitcher observerData={this.state} />
                     <SpectralVariantSwitcher observerData={this.state} setProperty={this._setStateProperty} />
                 </div>

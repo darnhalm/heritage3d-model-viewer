@@ -534,6 +534,9 @@ class CameraPanel extends React.Component <{ observerData: ObserverData, setProp
         return a.ui?.language !== b.ui?.language ||
                a.scene?.cameras !== b.scene?.cameras ||
                a.scene?.selectedCamera !== b.scene?.selectedCamera ||
+               a.scene?.imageHd !== b.scene?.imageHd ||
+               a.scene?.imageFilter !== b.scene?.imageFilter ||
+               a.camera?.mode !== b.camera?.mode ||
                a.camera?.fov !== b.camera?.fov ||
                a.camera?.tonemapping !== b.camera?.tonemapping ||
                a.camera?.pixelScale !== b.camera?.pixelScale ||
@@ -557,48 +560,73 @@ class CameraPanel extends React.Component <{ observerData: ObserverData, setProp
         const isViewerCamera = selectedCamera === 'viewer';
 
         const lang = props.observerData?.ui?.language;
+        const is2d = props.observerData.camera.mode === '2d';
         return (
             <Panel headerText={t('Camera', lang)} id='camera-panel' flexShrink={'0'} flexGrow={'0'} collapsible={false}>
-                <Select
-                    selectKey={props.observerData.scene?.cameras}
-                    label={t('Active Camera', lang)}
-                    type='string'
-                    options={cameraOptions}
-                    value={selectedCamera}
-                    setProperty={(value: string) => props.setProperty('scene.selectedCamera', value === 'viewer' ? '' : value)}
-                    enabled={sceneCameras.length > 0} />
-                <Slider
-                    label={t('Fov', lang)}
-                    precision={0}
-                    min={35}
-                    max={150}
-                    value={props.observerData.camera.fov}
-                    setProperty={(value: number) => props.setProperty('camera.fov', value)}
-                    enabled={isViewerCamera} />
-                <Select
-                    label={t('Tonemap', lang)}
-                    type='string'
-                    options={(props.observerData.runtime.hdrSource ? ['Linear'] : ['None', 'Linear', 'Neutral', 'Filmic', 'Hejl', 'ACES', 'ACES2']).map(v => ({ v, t: v }))}
-                    enabled={!props.observerData.runtime.hdrSource}
-                    value={props.observerData.runtime.hdrSource ? 'Linear' : props.observerData.camera.tonemapping}
-                    setProperty={(value: string) => props.setProperty('camera.tonemapping', value)} />
-                <Select
-                    label={t('Pixel Scale', lang)}
-                    value={String(props.observerData.camera.pixelScale)}
-                    type='string'
-                    options={PIXEL_SCALES}
-                    setProperty={(value: string) => props.setProperty('camera.pixelScale', Number(value))} />
-                <Toggle
-                    label={t('Lower while moving', lang)}
-                    value={props.observerData.camera.dynamicScale !== false}
-                    setProperty={(value: boolean) => props.setProperty('camera.dynamicScale', value)}
-                />
-                <Detail label={t('Viewport', lang)} value={`${props.observerData.runtime?.viewportWidth ?? 0} x ${props.observerData.runtime?.viewportHeight ?? 0}`} />
-                <Toggle
-                    label={t('HD', lang)}
-                    value={props.observerData.camera.hq}
-                    setProperty={(value: boolean) => props.setProperty('camera.hq', value)}
-                />
+                {is2d ? (
+                    <>
+                        <Detail label={t('Viewport', lang)} value={`${props.observerData.runtime?.viewportWidth ?? 0} x ${props.observerData.runtime?.viewportHeight ?? 0}`} />
+                        <Toggle
+                            label={t('HD', lang)}
+                            value={props.observerData.scene.imageHd !== false}
+                            setProperty={(value: boolean) => props.setProperty('scene.imageHd', value)}
+                        />
+                        <Select
+                            label={t('Texture Filter', lang)}
+                            type='string'
+                            options={[
+                                { v: 'auto', t: t('Auto', lang) },
+                                { v: 'nearest', t: t('Nearest', lang) },
+                                { v: 'linear', t: t('Linear', lang) }
+                            ]}
+                            value={props.observerData.scene.imageFilter ?? 'auto'}
+                            setProperty={(value: string) => props.setProperty('scene.imageFilter', value)}
+                        />
+                    </>
+                ) : (
+                    <>
+                        <Select
+                            selectKey={props.observerData.scene?.cameras}
+                            label={t('Active Camera', lang)}
+                            type='string'
+                            options={cameraOptions}
+                            value={selectedCamera}
+                            setProperty={(value: string) => props.setProperty('scene.selectedCamera', value === 'viewer' ? '' : value)}
+                            enabled={sceneCameras.length > 0} />
+                        <Slider
+                            label={t('Fov', lang)}
+                            precision={0}
+                            min={35}
+                            max={150}
+                            value={props.observerData.camera.fov}
+                            setProperty={(value: number) => props.setProperty('camera.fov', value)}
+                            enabled={isViewerCamera} />
+                        <Select
+                            label={t('Tonemap', lang)}
+                            type='string'
+                            options={(props.observerData.runtime.hdrSource ? ['Linear'] : ['None', 'Linear', 'Neutral', 'Filmic', 'Hejl', 'ACES', 'ACES2']).map(v => ({ v, t: v }))}
+                            enabled={!props.observerData.runtime.hdrSource}
+                            value={props.observerData.runtime.hdrSource ? 'Linear' : props.observerData.camera.tonemapping}
+                            setProperty={(value: string) => props.setProperty('camera.tonemapping', value)} />
+                        <Select
+                            label={t('Pixel Scale', lang)}
+                            value={String(props.observerData.camera.pixelScale)}
+                            type='string'
+                            options={PIXEL_SCALES}
+                            setProperty={(value: string) => props.setProperty('camera.pixelScale', Number(value))} />
+                        <Toggle
+                            label={t('Lower while moving', lang)}
+                            value={props.observerData.camera.dynamicScale !== false}
+                            setProperty={(value: boolean) => props.setProperty('camera.dynamicScale', value)}
+                        />
+                        <Detail label={t('Viewport', lang)} value={`${props.observerData.runtime?.viewportWidth ?? 0} x ${props.observerData.runtime?.viewportHeight ?? 0}`} />
+                        <Toggle
+                            label={t('HD', lang)}
+                            value={props.observerData.camera.hq}
+                            setProperty={(value: boolean) => props.setProperty('camera.hq', value)}
+                        />
+                    </>
+                )}
             </Panel>
         );
     }
@@ -1388,7 +1416,7 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
     private previousAlignmentVisibilitySaved = false;
 
     shouldComponentUpdate(nextProps: Readonly<{ observerData: ObserverData; setProperty: SetProperty; }>, nextState: { tab: LeftPanelTab, poiSaved: boolean, draggingPoiId: string | null, dragOverPoiId: string | null, dragX: number, dragY: number, activePoiCardId: string | null }): boolean {
-        const keys = ['camera', 'debug', 'measure.unit', 'measure.calibrated', 'scene.cameras', 'scene.selectedCamera', 'scene.selectedNode', 'scene.hasGsplat', 'scene.unlit', 'scene.isTileset', 'scene.tilesetLit', 'scene.tilesetMaxDepth', 'scene.representations', 'scene.materialChannelsWithTextures', 'scene.materialChannelFilenames', 'scene.materialChannelFormats', 'scene.selectedMaterialNames', 'scene.selectedMaterialFactors', 'scene.selectedMaterialColor', 'scene.selectedSpecularColor', 'scene.availableUvSets', 'scene.variants', 'scene.variant', 'scene.texelDensitySummary', 'scene.texelDensityReport', 'runtime', 'poi', 'skybox', 'light', 'shadowCatcher', 'ui.language', 'animation.list'];
+        const keys = ['camera', 'debug', 'measure.unit', 'measure.calibrated', 'scene.cameras', 'scene.selectedCamera', 'scene.selectedNode', 'scene.hasGsplat', 'scene.unlit', 'scene.isTileset', 'scene.image2d', 'scene.imageHd', 'scene.imageFilter', 'scene.tilesetLit', 'scene.tilesetMaxDepth', 'scene.representations', 'scene.materialChannelsWithTextures', 'scene.materialChannelFilenames', 'scene.materialChannelFormats', 'scene.selectedMaterialNames', 'scene.selectedMaterialFactors', 'scene.selectedMaterialColor', 'scene.selectedSpecularColor', 'scene.availableUvSets', 'scene.variants', 'scene.variant', 'scene.texelDensitySummary', 'scene.texelDensityReport', 'runtime', 'poi', 'skybox', 'light', 'shadowCatcher', 'ui.language', 'animation.list'];
         const a = extract(nextProps.observerData, keys);
         const b = extract(this.props.observerData, keys);
         return JSON.stringify(a) !== JSON.stringify(b) ||
@@ -1738,7 +1766,7 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
                             <RepresentationPanel observerData={observerData} />
                             <CameraPanel observerData={observerData} setProperty={setProperty} />
                             <LimitsPanel observerData={observerData} setProperty={setProperty} />
-                            {!embedEnabled && !observerData?.scene?.hasGsplat && (
+                            {!embedEnabled && !observerData?.scene?.hasGsplat && observerData?.camera?.mode !== '2d' && (
                                 <>
                                     {/* Окружение остаётся и для unlit: модель его не учитывает,
                                         но фон и HDRI-подложка сцены им по-прежнему задаются. */}
@@ -1751,7 +1779,7 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
                             {(!embedEnabled || embedPreset === 'full') && (
                                 <SettingsPanel observerData={observerData} setProperty={setProperty} />
                             )}
-                            {(!embedEnabled || embedPreset === 'full') && (
+                            {(!embedEnabled || embedPreset === 'full') && observerData?.camera?.mode !== '2d' && (
                                 <PostProcessingPanel observerData={observerData} setProperty={setProperty} />
                             )}
                             {!embedEnabled && (

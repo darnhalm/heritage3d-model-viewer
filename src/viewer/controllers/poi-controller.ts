@@ -357,13 +357,15 @@ class PoiController {
     }
 
     private async pickPoiPlacement(x: number, y: number) {
-        const hit = this.pickSurfaceHit(x, y);
-        if (hit) {
-            const offset = Math.max(0.001, Math.min(0.02, hit.t * 0.0005));
-            return {
-                point: hit.point.clone().add(hit.normal.clone().mulScalar(offset)),
-                normal: hit.normal.clone()
-            };
+        if (!this.picker.planePick) {
+            const hit = this.pickSurfaceHit(x, y);
+            if (hit) {
+                const offset = Math.max(0.001, Math.min(0.02, hit.t * 0.0005));
+                return {
+                    point: hit.point.clone().add(hit.normal.clone().mulScalar(offset)),
+                    normal: hit.normal.clone()
+                };
+            }
         }
 
         const pickedPoint = await this.picker.pick(x, y);

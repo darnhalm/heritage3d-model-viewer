@@ -19,8 +19,9 @@
  */
 
 import {
-    BoundingBox, Entity, Frustum, Mat4, Quat, Vec3,
-    type AppBase, type CameraComponent, type MeshInstance, type RenderComponent
+    BoundingBox, Entity, Frustum, Layer, Mat4, PROJECTION_ORTHOGRAPHIC, Quat, SEMANTIC_TEXCOORD0, SORTMODE_MANUAL, StandardMaterial, Vec3,
+    FILTER_NEAREST, FILTER_LINEAR, FILTER_LINEAR_MIPMAP_LINEAR,
+    type AppBase, type CameraComponent, type MeshInstance, type RenderComponent, type Texture
 } from 'playcanvas';
 
 import { StreamedClayMaterials } from '../clay-material';
@@ -28,11 +29,13 @@ import type { DebugLines, DebugSolid } from '../debug-lines';
 import type { SourceFrame } from '../embed-scene-view';
 import { lodColorAbgr } from '../lod-palette';
 import { expandSubtree, loadSubtreeAt, readImplicitTiling } from './implicit-tiling';
+import { readOrthoProfile, readOrthoRasterDetails, type OrthoProfile, type OrthoRasterDetails } from './ortho-profile';
 import { destroyTileContent, gltfUpAxisTransform, loadTileContent, type TileContentResult } from './tile-content';
 import { TileMaterialLighting } from './tile-material-lighting';
 import { distanceToObb, makeWorldObb, screenSpaceError } from './tile-math';
 import { resolutionColorAbgr } from '../resolution-palette';
 import { TileDebugTrace, type TileDebugContext } from './tile-debug-trace';
+import { isCentralInView } from './tile-focus';
 import { TileRequestQueue, compareTilePriority } from './tile-request-queue';
 import { networkTileResourceProvider, type TileResourceProvider } from './tile-resource';
 import {
@@ -41,6 +44,7 @@ import {
 } from './tile-types';
 import { buildTileTree, fetchTilesetJson, findTightBoundingBox, forEachTile, recomputeWorldVolumes } from './tileset-loader';
 import { WalkTileStreaming, type WalkTileView } from './walk-tile-streaming';
+import { isMobileLayout } from '../helpers';
 
 /** Режим раскраски отладочных OBB тайлов. */
 // Режима «по состоянию» здесь нет намеренно: рисуются только выбранные тайлы, и красить их
@@ -341,14 +345,6 @@ const tmpVec = new Vec3();
 const tmpVecCentral = new Vec3();
 
 /**
- * Доля вертикального полуугла камеры, которую считаем «центром кадра».
- *
- * Половина: конус достаточно узкий, чтобы центр что-то значил, и достаточно широкий, чтобы под
- * него попадало не одно ядро кадра.
- */
-const CENTRAL_CONE_FRACTION = 0.5;
-
-/**
  * Разложить матрицу в позицию/поворот/масштаб и применить к entity.
  *
  * Своё разложение, а не `Quat.setFromMat4` напрямую: у тайлов бывает масштаб в
@@ -357,6 +353,111 @@ const CENTRAL_CONE_FRACTION = 0.5;
  * @param entity - Куда применить.
  * @param m - Матрица в системе родителя.
  */
+const MINIMAP_MAX_SIZE = 224;
+
+function halfToLinear(word: number): number {
+    if ((word & 0x8000) !== 0) return 0;
+    const exp = (word >>> 10) & 0x1f;
+    const frac = word & 0x03ff;
+    if (exp === 0) return Math.pow(2, -14) * (frac / 1024);
+    if (exp === 0x1f) return frac ? 0 : 65504;
+    return Math.pow(2, exp - 15) * (1 + frac / 1024);
+}
+
+function linearToReinhardSrgbByte(linear: number): number {
+    const mapped = linear / (1 + Math.max(0, linear));
+    const srgb = mapped <= 0.0031308 ? mapped * 12.92 : 1.055 * Math.pow(mapped, 1 / 2.4) - 0.055;
+    return Math.max(0, Math.min(255, Math.round(srgb * 255)));
+}
+
+/**
+ * Downsample the coarsest loaded 2D overview tile into a lightweight minimap preview URL,
+ * cropping away any padding/border UV regions present in COG or 3TZ quads.
+ *
+ * @param meshInstance - Root tile quad mesh instance.
+ * @param map - Root tile base color/emissive texture.
+ * @param widthPx - Logical full-resolution image width in pixels.
+ * @param heightPx - Logical full-resolution image height in pixels.
+ * @returns WebP/PNG data URL, or empty string if no CPU-accessible texture source exists.
+ */
+function captureOrthoPreview(
+    meshInstance: MeshInstance,
+    map: Texture,
+    widthPx: number,
+    heightPx: number
+): string {
+    if (typeof document === 'undefined') return '';
+    const src = (map as unknown as { _levels?: unknown[] })._levels?.[0];
+    if (!src) return '';
+    const isHalfArray = src instanceof Uint16Array;
+    const isBitmap = typeof ImageBitmap !== 'undefined' && src instanceof ImageBitmap;
+    const isImage = typeof HTMLImageElement !== 'undefined' && src instanceof HTMLImageElement;
+    const isCanvas = typeof HTMLCanvasElement !== 'undefined' && src instanceof HTMLCanvasElement;
+    if (!isHalfArray && !isBitmap && !isImage && !isCanvas) return '';
+
+    const imgW = isHalfArray ? map.width : (isImage ? (src.naturalWidth || src.width) : src.width);
+    const imgH = isHalfArray ? map.height : (isImage ? (src.naturalHeight || src.height) : src.height);
+    if (!(imgW > 0) || !(imgH > 0)) return '';
+
+    let uMin = 0, uMax = 1, vMin = 0, vMax = 1;
+    const mesh = meshInstance.mesh;
+    const vertexCount = mesh?.vertexBuffer?.numVertices ?? 0;
+    if (mesh?.getVertexStream && vertexCount > 0) {
+        const uvs = new Float32Array(vertexCount * 2);
+        if (mesh.getVertexStream(SEMANTIC_TEXCOORD0, uvs) > 0) {
+            uMin = Infinity; uMax = -Infinity; vMin = Infinity; vMax = -Infinity;
+            for (let i = 0; i < uvs.length; i += 2) {
+                const u = uvs[i], v = uvs[i + 1];
+                if (u < uMin) uMin = u;
+                if (u > uMax) uMax = u;
+                if (v < vMin) vMin = v;
+                if (v > vMax) vMax = v;
+            }
+            if (!(uMax > uMin) || !(vMax > vMin)) {
+                uMin = 0; uMax = 1; vMin = 0; vMax = 1;
+            }
+        }
+    }
+
+    const scale = Math.min(1, MINIMAP_MAX_SIZE / Math.max(1, widthPx, heightPx));
+    const dstW = Math.max(1, Math.round(widthPx * scale));
+    const dstH = Math.max(1, Math.round(heightPx * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = dstW;
+    canvas.height = dstH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return '';
+
+    if (isHalfArray) {
+        if (src.length < imgW * imgH * 4) return '';
+        const imageData = ctx.createImageData(dstW, dstH);
+        const dst = imageData.data;
+        for (let y = 0; y < dstH; y++) {
+            const v = vMin + ((y + 0.5) / dstH) * (vMax - vMin);
+            const sy = Math.max(0, Math.min(imgH - 1, Math.floor(v * imgH)));
+            for (let x = 0; x < dstW; x++) {
+                const u = uMin + ((x + 0.5) / dstW) * (uMax - uMin);
+                const sx = Math.max(0, Math.min(imgW - 1, Math.floor(u * imgW)));
+                const sIdx = (sy * imgW + sx) * 4;
+                const dIdx = (y * dstW + x) * 4;
+                dst[dIdx] = linearToReinhardSrgbByte(halfToLinear(src[sIdx]));
+                dst[dIdx + 1] = linearToReinhardSrgbByte(halfToLinear(src[sIdx + 1]));
+                dst[dIdx + 2] = linearToReinhardSrgbByte(halfToLinear(src[sIdx + 2]));
+                dst[dIdx + 3] = Math.max(0, Math.min(255, Math.round(halfToLinear(src[sIdx + 3]) * 255)));
+            }
+        }
+        ctx.putImageData(imageData, 0, 0);
+    } else {
+        ctx.drawImage(
+            src,
+            uMin * imgW, vMin * imgH, (uMax - uMin) * imgW, (vMax - vMin) * imgH,
+            0, 0, dstW, dstH
+        );
+    }
+    const webp = canvas.toDataURL('image/webp', 0.82);
+    return webp.startsWith('data:image/webp') ? webp : canvas.toDataURL('image/png');
+}
+
 function setLocalFromMat4(entity: Entity, m: Mat4) {
     const d = m.data;
     const sx = Math.hypot(d[0], d[1], d[2]) || 1;
@@ -429,7 +530,25 @@ export class TileManager {
     private options: Required<Pick<TileManagerOptions, 'errorTarget' | 'maxConcurrent' | 'maxCachedTiles'>>;
 
     /** Явный потолок кэша в байтах; `null` — считать от вьюпорта. */
-    private readonly maxCachedBytes: number | null;
+    private maxCachedBytes: number | null;
+
+    orthoProfile: OrthoProfile | null = null;
+
+    orthoRaster: OrthoRasterDetails | null = null;
+
+    isHdrSource = false;
+
+    onHdrDetected?: () => void;
+
+    imagePreviewUrl = '';
+
+    private imageLayer: Layer | null = null;
+
+    private lastOrthoHeight = 0;
+
+    private nearest = false;
+
+    private imageFilterMode: 'auto' | 'nearest' | 'linear' = 'auto';
 
     /** Во сколько раз порог экранной ошибки сейчас загрублен под нехватку памяти. */
     private errorTargetScale = 1;
@@ -769,6 +888,12 @@ export class TileManager {
      */
     focusDirection: Vec3 | null = null;
 
+    /**
+     * Начало луча фокуса в мировых координатах (для ортографической проекции / 2D,
+     * где все лучи параллельны и смещается точка на ближней плоскости); задаётся вьюером.
+     */
+    focusOrigin: Vec3 | null = null;
+
     private disposed = false;
 
     private stats: TileStats = {
@@ -857,6 +982,25 @@ export class TileManager {
 
         const warnings: string[] = [];
 
+        this.orthoProfile = readOrthoProfile(json.asset?.extras);
+        this.orthoRaster = readOrthoRasterDetails(json.asset?.extras);
+        const colorExtras = (json.asset?.extras as { color?: { range?: string } } | undefined)?.color;
+        if (colorExtras?.range === 'hdr') {
+            this.isHdrSource = true;
+            if (this.orthoRaster) this.orthoRaster.colorRange = 'hdr';
+        }
+        if (this.orthoProfile) {
+            this.options.errorTarget = 1;
+            this.options.maxCachedTiles = 512;
+            this.maxCachedBytes = (isMobileLayout() ? 128 : 320) * 1024 ** 2;
+            this.materialLighting.setMode('unlit');
+            const layer = new Layer({ name: 'Heritage 2D', opaqueSortMode: SORTMODE_MANUAL });
+            this.imageLayer = layer;
+            // After the sky, before depth capture and overlays.
+            this.app.scene.layers.insertOpaque(layer, 2);
+            this.camera.camera.layers = [...this.camera.camera.layers, layer.id];
+        }
+
         // Рецентровка считается по корневому тайлу ДО построения дерева: она входит в
         // матрицу «тайлсет → мир», по которой считаются габариты всех тайлов.
         this.setupRootTransform(json.root.transform, json.root.boundingVolume?.box, json.root.boundingVolume?.sphere);
@@ -891,6 +1035,9 @@ export class TileManager {
         const contentBox = json.root.content?.boundingVolume?.box;
         if (!this.tightRootBox && this.frameRootContent && contentBox?.length === 12 && contentBox.every(Number.isFinite)) {
             this.tightRootBox = contentBox.slice();
+        }
+        if (this.orthoRaster && this.orthoRaster.levels === undefined) {
+            this.orthoRaster.levels = this.getTreeDepth() + 1;
         }
 
         // Корневой геометрической ошибкой тайлсета (`json.geometricError`) считается ошибка
@@ -1098,6 +1245,21 @@ export class TileManager {
 
         this.frame++;
         this.queue.setFrame(this.frame);
+        if (this.orthoProfile && (cameraComponent.projection === PROJECTION_ORTHOGRAPHIC || this.imageFilterMode !== 'auto')) {
+            const gsd = this.orthoProfile.gsdMeters * this.tilesetToWorld.transformVector(this.orthoProfile.up, tmpVecCentral).length();
+            const autoNearest = cameraComponent.projection === PROJECTION_ORTHOGRAPHIC &&
+                gsd * this.renderHeight() > 2 * cameraComponent.orthoHeight;
+            const nearest = this.imageFilterMode === 'nearest' ? true :
+                (this.imageFilterMode === 'linear' ? false : autoNearest);
+            if (nearest !== this.nearest) {
+                this.nearest = nearest;
+                for (const { material } of this.getLoadedMeshInstances()) {
+                    if (!(material instanceof StandardMaterial)) continue;
+                    const map = material.emissiveMap ?? material.diffuseMap;
+                    if (map) map.magFilter = nearest ? FILTER_NEAREST : FILTER_LINEAR;
+                }
+            }
+        }
 
         // На заморозке держим фрустум и параметры камеры с момента заморозки: обход считает
         // ошибку и отбор от «первой» камеры, а живую можно свободно двигать.
@@ -1153,6 +1315,9 @@ export class TileManager {
         const selection: Tile[] = [];
         const traversalStart = performance.now();
         this.visit(this.rootTile, selection);
+        if (this.imageLayer && this.rootTile.state === TILE_READY && !selection.includes(this.rootTile)) {
+            selection.unshift(this.rootTile);
+        }
         this.frameTraversalMs = performance.now() - traversalStart;
         if (this.walkingActive) {
             const scale = this.root.getWorldTransform().getScale();
@@ -1259,7 +1424,7 @@ export class TileManager {
         tile.distance = tile.obb ? distanceToObb(tile.obb, this.view.cameraPos) : 0;
         tile.central = this.isCentral(tile);
         tile.error = terminal ? 0 : (tile.obb ?
-            screenSpaceError(tile.geometricError, tile.distance, this.view.sseDenominator, this.view.viewportHeight) :
+            this.projectedError(tile) :
             Infinity);
 
         if (this.interactive && tile.implicit && !tile.implicit.expanded && !tile.implicit.pending) {
@@ -1267,6 +1432,13 @@ export class TileManager {
         }
 
         this.requestContent(tile);
+
+        // Present the preview before descendants compete for Range reads and decoding.
+        // A missing preview must never block traversal of the remaining pyramid.
+        if (this.imageLayer && tile === this.rootTile && tile.contentUris.length &&
+            tile.state !== TILE_FAILED && !this.prevSelection.length && !this.minimumRenderableDepth && this.lodIsolate === null) {
+            return this.selectSelf(tile, selection);
+        }
 
         if (terminal) {
             tile.wasRefined = false;
@@ -1489,13 +1661,19 @@ export class TileManager {
     private attachContent(tile: Tile, content: TileContentResult | null) {
         const attachStart = performance.now();
         if (!content || this.disposed) {
+            if (content) destroyTileContent(this.app, content.entity, content.assets, content.cleanup);
             tile.state = TILE_UNLOADED;
             return;
         }
 
         tile.entity = content.entity;
         tile.assets = content.assets;
+        tile.cleanup = content.cleanup ?? null;
         tile.bytes = content.bytes;
+        if (content.isHdr && !this.isHdrSource) {
+            this.isHdrSource = true;
+            this.onHdrDetected?.();
+        }
 
         // Трансформация тайла задана в системе тайлсета (Z-вверх), а контент под ней —
         // glTF (Y-вверх), отсюда поправка справа.
@@ -1503,9 +1681,34 @@ export class TileManager {
         setLocalFromMat4(tile.entity, tmpMat);
         tile.entity.enabled = false;
         this.root.addChild(tile.entity);
+        if (this.imageLayer) {
+            const id = this.imageLayer.id;
+            for (const render of tile.entity.findComponents('render') as RenderComponent[]) render.layers = [id];
+        }
 
         this.getTileMeshInstances(tile).forEach((meshInstance) => {
             this.materialLighting.apply(meshInstance.material);
+            if (this.imageLayer) {
+                meshInstance.drawOrder = tile.depth;
+                const material = meshInstance.material;
+                material.depthTest = false;
+                material.depthWrite = false;
+                if (material instanceof StandardMaterial) {
+                    material.useSkybox = false;
+                    const map = material.emissiveMap ?? material.diffuseMap;
+                    if (map) {
+                        map.magFilter = this.nearest ? FILTER_NEAREST : FILTER_LINEAR;
+                        map.minFilter = map.mipmaps ? FILTER_LINEAR_MIPMAP_LINEAR : FILTER_LINEAR;
+                        tile.bytes += map.gpuSize;
+                        if (tile === this.rootTile && !this.imagePreviewUrl && this.orthoProfile) {
+                            this.imagePreviewUrl = captureOrthoPreview(
+                                meshInstance, map, this.orthoProfile.widthPx, this.orthoProfile.heightPx
+                            );
+                        }
+                    }
+                }
+                material.update();
+            }
             if (this.clayEnabled) this.clayMaterials.apply(meshInstance);
             this.meshToTile.set(meshInstance, tile);
         });
@@ -1679,7 +1882,12 @@ export class TileManager {
         const position = this.camera.getPosition();
         const forward = this.camera.forward;
         let moved = 0;
-        if (this.hasLastCamera && !this.frozen) {
+        const height = this.camera.camera.projection === PROJECTION_ORTHOGRAPHIC ? this.camera.camera.orthoHeight : 0;
+        if (height > 0 && this.hasLastCamera && !this.frozen) {
+            tmpVecCentral.sub2(position, this.lastCameraPos);
+            const pan = Math.hypot(tmpVecCentral.dot(this.camera.right), tmpVecCentral.dot(this.camera.up));
+            moved = (pan + Math.abs(height - this.lastOrthoHeight)) * this.view.viewportHeight / (2 * height);
+        } else if (this.hasLastCamera && !this.frozen) {
             // Пикселей на радиан в центре кадра.
             const pixelsPerRadian = this.view.viewportHeight / Math.max(this.view.sseDenominator, 1e-6);
             const cos = Math.min(1, Math.max(-1, forward.dot(this.lastCameraForward)));
@@ -1694,6 +1902,7 @@ export class TileManager {
 
             moved = (turn + shift) * pixelsPerRadian;
         }
+        this.lastOrthoHeight = height;
         this.lastCameraPos.copy(position);
         this.lastCameraForward.copy(forward);
         this.hasLastCamera = true;
@@ -1922,18 +2131,28 @@ export class TileManager {
      * @returns `true`, если тайл центральный либо режим приоритета выключен.
      */
     private isCentral(tile: Tile): boolean {
-        const dir = this.focusDirection;
-        if (!dir || !tile.obb) return true;
+        if (!tile.obb) return true;
+        const { orthoHeight, aspectRatio, projection } = this.camera.camera;
+        return isCentralInView(
+            tile.obb.center,
+            tile.obb.sphere.radius,
+            projection,
+            this.view.cameraPos,
+            this.camera.right,
+            this.camera.up,
+            orthoHeight,
+            aspectRatio,
+            this.view.sseDenominator,
+            this.focusDirection,
+            this.focusOrigin
+        );
+    }
 
-        tmpVecCentral.sub2(tile.obb.center, this.view.cameraPos);
-        const length = tmpVecCentral.length();
-        // Камера внутри габаритов — тайл вокруг нас, направление бессмысленно.
-        if (length <= 1e-6) return true;
-        tmpVecCentral.mulScalar(1 / length);
-
-        // `sseDenominator` это 2*tan(fovY/2), отсюда и полуугол.
-        const halfFov = Math.atan(0.5 * this.view.sseDenominator);
-        return tmpVecCentral.dot(dir) >= Math.cos(halfFov * CENTRAL_CONE_FRACTION);
+    private projectedError(tile: Tile): number {
+        const camera = this.camera.camera;
+        return camera.projection === PROJECTION_ORTHOGRAPHIC ?
+            tile.geometricError * this.view.viewportHeight / (2 * camera.orthoHeight) :
+            screenSpaceError(tile.geometricError, tile.distance, this.view.sseDenominator, this.view.viewportHeight);
     }
 
     private renderHeight(): number {
@@ -2051,7 +2270,7 @@ export class TileManager {
             return;
         }
 
-        const candidates = [...this.loaded].filter(tile => tile !== this.debugPickedTile &&
+        const candidates = [...this.loaded].filter(tile => (!this.imageLayer || tile.depth > 1) && tile !== this.debugPickedTile &&
             !this.recordedTiles.has(tile) && !this.walking.protectedTiles.has(tile) && !tile.selected && tile.lastUsedFrame !== this.frame);
         candidates.sort((a, b) => compareTilePriority(b, a, this.frame));
 
@@ -2082,9 +2301,10 @@ export class TileManager {
         if (this.debugPickedTile === tile) {
             this.debugPickedTile = null;
         }
-        destroyTileContent(this.app, tile.entity, tile.assets as never[]);
+        destroyTileContent(this.app, tile.entity, tile.assets as never[], tile.cleanup);
         tile.entity = null;
         tile.assets = [];
+        tile.cleanup = null;
         tile.bytes = 0;
         tile.state = TILE_UNLOADED;
         tile.selected = false;
@@ -2243,11 +2463,27 @@ export class TileManager {
         this.setLightingMode(enabled ? 'unlit' : 'source');
     }
 
+    setImageFilterMode(mode: 'auto' | 'nearest' | 'linear') {
+        if (this.imageFilterMode === mode) return;
+        this.imageFilterMode = mode;
+        if (!this.orthoProfile) return;
+        if (mode !== 'auto') {
+            this.nearest = mode === 'nearest';
+            for (const { material } of this.getLoadedMeshInstances()) {
+                if (!(material instanceof StandardMaterial)) continue;
+                const map = material.emissiveMap ?? material.diffuseMap;
+                if (map) map.magFilter = this.nearest ? FILTER_NEAREST : FILTER_LINEAR;
+            }
+        }
+        this.onChange();
+    }
+
     /**
      * Override existing and future materials without losing their authored appearance.
      * @param mode - Explicit lighting, baked colour, or original material policy.
      */
     setLightingMode(mode: 'source' | 'lit' | 'unlit') {
+        if (this.imageLayer) mode = 'unlit';
         this.clayMaterials.clear();
         this.materialLighting.setMode(mode);
         this.getLoadedMeshInstances().forEach((mesh) => {
@@ -2830,12 +3066,7 @@ export class TileManager {
     private debugErrorRatio(tile: Tile): number {
         const target = this.errorTarget();
         if (!(target > 0) || !tile.obb) return 0;
-        const sse = screenSpaceError(
-            tile.geometricError,
-            tile.distance,
-            this.view.sseDenominator,
-            this.view.viewportHeight
-        );
+        const sse = this.projectedError(tile);
         return sse / target;
     }
 
@@ -2880,6 +3111,12 @@ export class TileManager {
         this.lodCounters.clear();
         this.prevSelection = [];
         this.root.destroy();
+        if (this.imageLayer) {
+            const layer = this.imageLayer;
+            this.camera.camera.layers = this.camera.camera.layers.filter(id => id !== layer.id);
+            this.app.scene.layers.removeOpaque(layer);
+            this.imageLayer = null;
+        }
         const closing = this.resourceProvider.close?.();
         if (closing instanceof Promise) {
             closing.catch(err => console.warn('Не удалось закрыть источник тайлсета', err));

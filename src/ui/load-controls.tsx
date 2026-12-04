@@ -67,7 +67,7 @@ const LoadControls = (props: { observerData: ObserverData; setProperty: SetPrope
                         window.open('https://github.com/playcanvas/model-viewer', '_blank').focus();
                     }} icon='E259'/>
                 </div>
-                <input type='file' id='file' accept='.glb,.gltf,.ply,.sog,.spz,.json,.3tz,.3dtiles.zip,.hdr,.env' multiple onChange={onFileSelected} ref={inputFile} style={{ display: 'none' }} />
+                <input type='file' id='file' accept='.glb,.gltf,.ply,.sog,.spz,.json,.3tz,.3dtiles.zip,.tif,.tiff,.geotiff,.hdr,.env' multiple onChange={onFileSelected} ref={inputFile} style={{ display: 'none' }} />
                 <div id="drag-drop" onClick={onLoadButtonClick}>
                     <Button id="drag-drop-search-icon" icon='E129' />
                     <Label class='desktop' text={t('Drag & drop .glb, .gltf, .ply, .sog, .spz or .3tz files, or click to open files', lang)} />
