@@ -78,6 +78,7 @@ export class OrthoCanvas {
         const { signal } = this.abort;
         canvas.addEventListener('wheel', (e) => {
             e.preventDefault();
+            if (!canPan()) return;
             const delta = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? canvas.clientHeight : 1);
             this.zoom(e.offsetX, e.offsetY, Math.exp(-Math.max(-1, Math.min(1, delta * (e.ctrlKey ? 0.01 : 0.002)))));
         }, { signal, passive: false });
@@ -212,12 +213,19 @@ export class OrthoCanvas {
         this.apply();
     }
 
-    focusWorldPoint(point: Vec3, halfHeight?: number) {
+    clampHalfHeight(halfHeight: number) {
+        return Math.min(this.fitHeight, Math.max(this.nativeHeight / 8, halfHeight));
+    }
+
+    focusWorldPoint(point: Vec3, halfHeight?: number, rotationDeg?: number) {
+        if (typeof rotationDeg === 'number' && Number.isFinite(rotationDeg)) {
+            this.angle = normalizeAngle(rotationDeg);
+        }
         const delta = point.clone().sub(this.origin);
         this.x = delta.dot(this.right);
         this.y = delta.dot(this.up);
         if (typeof halfHeight === 'number' && Number.isFinite(halfHeight) && halfHeight > 0) {
-            this.half = Math.min(this.fitHeight, Math.max(this.nativeHeight / 8, halfHeight));
+            this.half = this.clampHalfHeight(halfHeight);
             this.fitted = false;
         }
         this.apply();
@@ -225,6 +233,38 @@ export class OrthoCanvas {
 
     getCameraTarget() {
         return this.origin.clone().addScaled(this.right, this.x).addScaled(this.up, this.y);
+    }
+
+    /**
+     * Snapshot current 2D center in world space, physical half-height, rotation and fit flag.
+     *
+     * @returns Captured 2D camera state in world meters.
+     */
+    getCameraState() {
+        return {
+            point: this.getCameraTarget(),
+            halfHeight: this.half,
+            rotation: this.angle,
+            fitted: this.fitted
+        };
+    }
+
+    /**
+     * Restore a snapshot from another calibrated 2D layer at matching physical scale and position.
+     *
+     * @param state - Snapshot returned by {@link getCameraState}.
+     * @param state.point - Target point on the 2D plane in world space.
+     * @param state.halfHeight - Orthographic half-height in world meters.
+     * @param state.rotation - Canvas roll angle in degrees.
+     * @param state.fitted - Whether the source view was fit-to-screen.
+     */
+    restoreCameraState(state: { point: Vec3; halfHeight: number; rotation: number; fitted: boolean }) {
+        this.angle = normalizeAngle(state.rotation);
+        if (state.fitted) {
+            this.fit();
+            return;
+        }
+        this.focusWorldPoint(state.point, state.halfHeight);
     }
 
     getViewState(): EmbedImage2dView {

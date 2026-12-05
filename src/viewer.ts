@@ -1533,6 +1533,12 @@ class Viewer {
         endFov: number;
         startRoll: number;
         endRoll: number;
+        ortho?: {
+            startPoint: Vec3;
+            startHalf: number;
+            endPoint: Vec3;
+            endHalf: number;
+        };
         onComplete?: () => void;
     } | null = null;
 
@@ -6238,21 +6244,7 @@ class Viewer {
     }
 
     private applyPoiCameraView(view: PoiCameraView, duration = 1.0, onComplete?: () => void) {
-        if (this.orthoCanvas) {
-            const target = this.normalizePoiCameraView(view, this.camera.camera.fov);
-            if (target) {
-                const dist = target.position.distance(target.focus);
-                const halfHeight = dist > 1e-6 ? dist * Math.tan(target.fov * Math.PI / 360) : undefined;
-                if (typeof view.roll === 'number' && Number.isFinite(view.roll)) {
-                    this.orthoCanvas.setRotation(view.roll);
-                }
-                this.orthoCanvas.focusWorldPoint(target.focus, halfHeight);
-            }
-            onComplete?.();
-            this.renderNextFrame();
-            return;
-        }
-        if (this.poiObserverMode) {
+        if (this.poiObserverMode && !this.orthoCanvas) {
             this.flyPoiObserverCameraTo(view, duration, onComplete);
         } else {
             this.flyToCameraView(view, duration, onComplete);
@@ -6309,6 +6301,34 @@ class Viewer {
         }
 
         this.stopCameraFlyTransition();
+        if (this.orthoCanvas) {
+            const current = this.orthoCanvas.getCameraState();
+            const dist = target.position.distance(target.focus);
+            const rawHalf = dist > 1e-6 ? dist * Math.tan(target.fov * Math.PI / 360) : current.halfHeight;
+            const endHalf = this.orthoCanvas.clampHalfHeight(rawHalf);
+            this.cameraFlyTransition = {
+                elapsed: 0,
+                duration: Math.max(0.01, Number.isFinite(duration) ? duration : 1),
+                startPosition: this.camera.getPosition().clone(),
+                startFocus: current.point.clone(),
+                startFov: target.fov,
+                endPosition: target.position,
+                endFocus: target.focus,
+                endFov: target.fov,
+                startRoll: current.rotation,
+                endRoll: target.roll,
+                ortho: {
+                    startPoint: current.point,
+                    startHalf: Math.max(1e-9, current.halfHeight),
+                    endPoint: target.focus.clone(),
+                    endHalf: Math.max(1e-9, endHalf)
+                },
+                onComplete
+            };
+            this.cameraControls.enabled = false;
+            this.renderNextFrame();
+            return;
+        }
         this.cameraFlyTransition = {
             elapsed: 0,
             duration: Math.max(0.01, Number.isFinite(duration) ? duration : 1),
@@ -6414,6 +6434,22 @@ class Viewer {
         transition.elapsed = Math.min(transition.elapsed + dt, transition.duration);
         const alpha = transition.elapsed / transition.duration;
         const eased = alpha * alpha * (3 - 2 * alpha);
+
+        if (transition.ortho && this.orthoCanvas) {
+            const point = transition.ortho.startPoint.clone().lerp(transition.ortho.startPoint, transition.ortho.endPoint, eased);
+            const zoomRatio = transition.ortho.endHalf / transition.ortho.startHalf;
+            const halfHeight = transition.ortho.startHalf * Math.pow(zoomRatio, eased);
+            const roll = math.lerpAngle(transition.startRoll, transition.endRoll, eased);
+            this.orthoCanvas.focusWorldPoint(point, halfHeight, roll);
+            this.renderNextFrame();
+
+            if (alpha >= 1) {
+                this.fitCameraClipPlanes();
+                this.stopCameraFlyTransition();
+                transition.onComplete?.();
+            }
+            return;
+        }
 
         const position = transition.startPosition.clone().lerp(transition.startPosition, transition.endPosition, eased);
         const focus = transition.startFocus.clone().lerp(transition.startFocus, transition.endFocus, eased);
@@ -8217,12 +8253,17 @@ class Viewer {
         return hasModelFilename;
     }
 
-    private importGeoscanTour(url: string, manager: TileManager, signal: AbortSignal) {
+    private importGeoscanTour(url: string, manager: TileManager, signal: AbortSignal, localCoordinates = false) {
         // A tour is optional: it must neither delay the first tiles nor invalidate a model.
         loadGeoscanTour(url, this.observer.get('ui.language'), signal)
         .then((points) => {
             if (this.tileManager !== manager || signal.aborted) return;
-            const imported = convertGeoscanTour(points, manager.getSourceToWorldTransform());
+            const ortho = manager.orthoProfile ? {
+                profile: manager.orthoProfile,
+                center: manager.bounds.center,
+                localCoordinates
+            } : undefined;
+            const imported = convertGeoscanTour(points, manager.getSourceToWorldTransform(), ortho);
             const existing = JSON.parse(String(this.observer.get('poi.list') ?? '[]'));
             const ids = new Set(existing.map((point: { id: string }) => point.id));
             const added = imported.filter(point => !ids.has(point.id));
@@ -8466,12 +8507,16 @@ class Viewer {
             this.calcSceneBounds(this.sceneBounds);
             this.calcSceneBounds(this.dynamicSceneBounds);
             const hadCanvas = !!this.orthoCanvas;
+            const prev2dCamera = this.orthoCanvas?.getCameraState() ?? null;
             this.syncOrthoCanvas(manager);
+            if (prev2dCamera && this.orthoCanvas) {
+                this.orthoCanvas.restoreCameraState(prev2dCamera);
+            }
             this.syncTileHdrOutput();
             if (hadCanvas && !this.orthoCanvas) this.focus(false);
             this.fitCameraClipPlanes();
             this.updateViewCubeVisibility();
-            if (geoscan) this.importGeoscanTour(file.url, manager, request.signal);
+            if (geoscan) this.importGeoscanTour(file.url, manager, request.signal, !!file.geoscanLocalCoordinates);
             this.renderNextFrame();
         } catch (error) {
             manager?.destroy();
@@ -8693,7 +8738,7 @@ class Viewer {
             this.fitCameraClipPlanes();
 
             if (geoscan) {
-                this.importGeoscanTour(url, manager, loadAbortController.signal);
+                this.importGeoscanTour(url, manager, loadAbortController.signal, !!file.geoscanLocalCoordinates);
             }
 
             if (warnings.length > 0) {
@@ -9195,19 +9240,23 @@ class Viewer {
 
     toggleImageZoomFitNative() {
         if (!this.orthoCanvas) return;
+        if (this.cameraFlyTransition?.ortho) this.stopCameraFlyTransition();
         this.observer.set('scene.imageHd', true);
         this.orthoCanvas.toggleFitNative();
     }
 
     rotateImage(deltaDeg: number) {
+        if (this.cameraFlyTransition?.ortho) this.stopCameraFlyTransition();
         this.orthoCanvas?.rotateBy(deltaDeg);
     }
 
     resetImageRotation() {
+        if (this.cameraFlyTransition?.ortho) this.stopCameraFlyTransition();
         this.orthoCanvas?.resetRotation();
     }
 
     panImageNormalized(nx: number, ny: number) {
+        if (this.cameraFlyTransition?.ortho) this.stopCameraFlyTransition();
         this.orthoCanvas?.panToNormalized(nx, ny);
     }
 
@@ -9215,6 +9264,7 @@ class Viewer {
         this.observer.set('scene.image2d', !!manager?.orthoProfile);
         this.syncImageDetails(manager);
         if (this.orthoCanvas) {
+            if (this.cameraFlyTransition?.ortho) this.stopCameraFlyTransition();
             this.orthoCanvas.destroy();
             this.orthoCanvas = null;
             this.observer.set('scene.imageView', '');

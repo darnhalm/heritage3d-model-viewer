@@ -294,7 +294,7 @@ export async function parseTiff(reader: ByteRangeReader, signal?: AbortSignal): 
         const tableBytes = await reader.read(tableStart, tableStart + entryCount * entrySize + nextOffBytesLen, signal);
         const tableView = new DataView(tableBytes.buffer, tableBytes.byteOffset, tableBytes.byteLength);
 
-        const rawTags = new Map<number, { type: number; count: number; inline: Uint8Array; extOffset: number }>();
+        const rawTags = new Map<number, { type: number; count: number; inline: Uint8Array; extFieldOff: number }>();
         for (let i = 0; i < entryCount; i++) {
             const off = i * entrySize;
             const tag = tableView.getUint16(off, littleEndian);
@@ -302,13 +302,16 @@ export async function parseTiff(reader: ByteRangeReader, signal?: AbortSignal): 
             const count = bigTiff ? readU64(tableView, off + 4, littleEndian) : tableView.getUint32(off + 4, littleEndian);
             const valFieldOff = off + (bigTiff ? 12 : 8);
             const inline = tableBytes.subarray(valFieldOff, valFieldOff + inlineLimit);
-            const extOffset = bigTiff ? readU64(tableView, valFieldOff, littleEndian) : tableView.getUint32(valFieldOff, littleEndian);
-            rawTags.set(tag, { type, count, inline, extOffset });
+            rawTags.set(tag, { type, count, inline, extFieldOff: valFieldOff });
         }
 
         const nextIfdOff = bigTiff ?
             readU64(tableView, entryCount * entrySize, littleEndian) :
             tableView.getUint32(entryCount * entrySize, littleEndian);
+
+        const readExtOffset = (extFieldOff: number) => (bigTiff ?
+            readU64(tableView, extFieldOff, littleEndian) :
+            tableView.getUint32(extFieldOff, littleEndian));
 
         const readTagNumbers = async (tagId: number): Promise<number[] | undefined> => {
             const entry = rawTags.get(tagId);
@@ -317,9 +320,13 @@ export async function parseTiff(reader: ByteRangeReader, signal?: AbortSignal): 
             if (!elemSize) return undefined;
             const totalBytes = elemSize * entry.count;
             if (totalBytes > 16 * 1024 * 1024) throw new Error(`TIFF tag ${tagId} exceeds size limit`);
-            const raw = totalBytes <= inlineLimit ?
-                entry.inline.subarray(0, totalBytes) :
-                await reader.read(entry.extOffset, entry.extOffset + totalBytes, signal);
+            let raw: Uint8Array;
+            if (totalBytes <= inlineLimit) {
+                raw = entry.inline.subarray(0, totalBytes);
+            } else {
+                const extOffset = readExtOffset(entry.extFieldOff);
+                raw = await reader.read(extOffset, extOffset + totalBytes, signal);
+            }
             return decodeNumericArray(raw, entry.type, entry.count, littleEndian);
         };
 
@@ -329,9 +336,13 @@ export async function parseTiff(reader: ByteRangeReader, signal?: AbortSignal): 
             const elemSize = TIFF_TYPE_SIZES[entry.type] ?? 1;
             const totalBytes = elemSize * entry.count;
             if (totalBytes > 1024 * 1024) return undefined;
-            const raw = totalBytes <= inlineLimit ?
-                entry.inline.subarray(0, totalBytes) :
-                await reader.read(entry.extOffset, entry.extOffset + totalBytes, signal);
+            let raw: Uint8Array;
+            if (totalBytes <= inlineLimit) {
+                raw = entry.inline.subarray(0, totalBytes);
+            } else {
+                const extOffset = readExtOffset(entry.extFieldOff);
+                raw = await reader.read(extOffset, extOffset + totalBytes, signal);
+            }
             return new Uint8Array(raw);
         };
 
@@ -1063,6 +1074,20 @@ const buildTilesetFromLevels = (levels: TiffIfd[], gsdMeters: number, fileBytes:
     const sourceFormat = hasGeo ?
         (bigTiff ? 'BigTIFF (GeoTIFF)' : 'GeoTIFF') :
         (bigTiff ? 'BigTIFF' : 'TIFF');
+    const crs = describeGeoCrs(primary);
+    const scale = primary.modelPixelScale;
+    const tie = primary.modelTiepoint;
+    const hasGeoTransform = !!(scale && scale.length >= 2 && scale[0] > 0 && scale[1] > 0 &&
+        tie && tie.length >= 6 && tie.slice(0, 6).every(Number.isFinite));
+    const sx = hasGeoTransform ? Math.abs(scale[0]) : 0;
+    const sy = hasGeoTransform ? Math.abs(scale[1]) : 0;
+    const geo = hasGeoTransform ? {
+        ...(crs ? { crs } : {}),
+        originX: tie[3] - tie[0] * sx,
+        originY: tie[4] + tie[1] * sy,
+        scaleX: sx,
+        scaleY: sy
+    } : undefined;
     const raster = {
         sourceFormat,
         levels: levels.length,
@@ -1074,7 +1099,7 @@ const buildTilesetFromLevels = (levels: TiffIfd[], gsdMeters: number, fileBytes:
         compression: describeTiffCompression(primary.compression),
         colorRange: isHdr ? 'hdr' : 'sdr',
         ...(isHdr ? { colorSpace: 'linear-srgb' } : {}),
-        ...(describeGeoCrs(primary) ? { crs: describeGeoCrs(primary) } : {})
+        ...(crs ? { crs } : {})
     };
     const tileset: TilesetJson = {
         asset: {
@@ -1086,6 +1111,7 @@ const buildTilesetFromLevels = (levels: TiffIfd[], gsdMeters: number, fileBytes:
                 gsdMeters,
                 normal: [0, -1, 0],
                 up: [0, 0, 1],
+                ...(geo ? { geo } : {}),
                 raster,
                 ...(isHdr ? { color: { range: 'hdr', space: 'linear-srgb', format: 'rgba16f' } } : {})
             }
@@ -1184,38 +1210,86 @@ export class CogResourceProvider implements TileResourceProvider {
         encoded: Uint8Array<ArrayBuffer>,
         width: number,
         height: number,
-        bps: number
+        bps: number,
+        spp = ifd.samplesPerPixel
     ): Promise<{ raw: Uint8Array; littleEndian: boolean }> {
         const bytesPerSample = bps >> 3;
-        const expectedSize = width * height * ifd.samplesPerPixel * bytesPerSample;
+        const expectedSize = width * height * spp * bytesPerSample;
         let raw: Uint8Array = await decompressTileBytes(ifd.compression, encoded, expectedSize);
         let littleEndian = ifd.littleEndian;
         if (ifd.predictor === 2) {
-            unapplyHorizontalPredictor(raw, width, height, ifd.samplesPerPixel, bps, littleEndian);
+            unapplyHorizontalPredictor(raw, width, height, spp, bps, littleEndian);
         } else if (ifd.predictor === 3) {
-            raw = unapplyFloatingPointPredictor(raw, width, height, ifd.samplesPerPixel, bytesPerSample);
+            raw = unapplyFloatingPointPredictor(raw, width, height, spp, bytesPerSample);
             littleEndian = true;
         }
         return { raw, littleEndian };
+    }
+
+    private async readTiledChunkSamples(
+        ifd: TiffIfd,
+        slot: TileSlot,
+        bps: number,
+        signal?: AbortSignal
+    ): Promise<{ empty: boolean; raw: Uint8Array; littleEndian: boolean }> {
+        const cols = Math.ceil(ifd.width / ifd.tileWidth);
+        const rows = Math.ceil(ifd.height / ifd.tileHeight);
+        const tilesPerPlane = cols * rows;
+        const tileIndex = slot.ty * cols + slot.tx;
+
+        if (ifd.planarConfig === 1) {
+            const offset = ifd.offsets[tileIndex];
+            const byteCount = ifd.byteCounts[tileIndex];
+            const rawTile = await this.reader.read(offset, offset + byteCount, signal);
+            if (!byteCount || !rawTile.length) {
+                return { empty: true, raw: new Uint8Array(0), littleEndian: ifd.littleEndian };
+            }
+            const decoded = await this.decodeChunkSamples(ifd, new Uint8Array(rawTile), ifd.tileWidth, ifd.tileHeight, bps);
+            return { empty: false, ...decoded };
+        }
+
+        if (ifd.planarConfig !== 2) {
+            throw new Error(`Unsupported TIFF PlanarConfiguration: ${ifd.planarConfig}`);
+        }
+
+        const spp = ifd.samplesPerPixel;
+        const bytesPerSample = bps >> 3;
+        const pixelCount = ifd.tileWidth * ifd.tileHeight;
+        const interleaved = new Uint8Array(pixelCount * spp * bytesPerSample);
+        let anyNonEmpty = false;
+
+        await Promise.all(Array.from({ length: spp }, async (_, band) => {
+            const idx = band * tilesPerPlane + tileIndex;
+            const offset = ifd.offsets[idx] ?? 0;
+            const byteCount = ifd.byteCounts[idx] ?? 0;
+            if (!byteCount) return;
+            const rawTile = await this.reader.read(offset, offset + byteCount, signal);
+            if (!rawTile.length) return;
+            anyNonEmpty = true;
+            const { raw } = await this.decodeChunkSamples(ifd, new Uint8Array(rawTile), ifd.tileWidth, ifd.tileHeight, bps, 1);
+            for (let p = 0; p < pixelCount; p++) {
+                const srcOff = p * bytesPerSample;
+                const dstOff = (p * spp + band) * bytesPerSample;
+                for (let b = 0; b < bytesPerSample; b++) {
+                    interleaved[dstOff + b] = raw[srcOff + b] ?? 0;
+                }
+            }
+        }));
+
+        return { empty: !anyNonEmpty, raw: interleaved, littleEndian: ifd.predictor === 3 ? true : ifd.littleEndian };
     }
 
     private async encodeSlotHdr(slot: TileSlot, signal?: AbortSignal): Promise<ArrayBuffer> {
         const { ifd } = slot;
         const bps = ifd.bitsPerSample[0] ?? 8;
         if (!isHdrFloatIfd(ifd)) throw new Error(`Unsupported HDR TIFF SampleFormat/BitsPerSample: ${ifd.sampleFormat}/${bps}`);
-        if (ifd.planarConfig !== 1) throw new Error('Planar floating-point GeoTIFF is not supported');
 
         if (ifd.isTiled) {
-            const cols = Math.ceil(ifd.width / ifd.tileWidth);
-            const tileIndex = slot.ty * cols + slot.tx;
-            const offset = ifd.offsets[tileIndex];
-            const byteCount = ifd.byteCounts[tileIndex];
-            const rawTile = await this.reader.read(offset, offset + byteCount, signal);
-            if (!byteCount || !rawTile.length) {
-                const empty = new Uint16Array(slot.validW * slot.validH * 4);
-                return createHdrTilePayload({ ...slot, texW: slot.validW, texH: slot.validH, u0: 0, u1: 1, v0: 0, v1: 1 }, empty, true);
+            const { empty, raw, littleEndian } = await this.readTiledChunkSamples(ifd, slot, bps, signal);
+            if (empty) {
+                const emptyPixels = new Uint16Array(slot.validW * slot.validH * 4);
+                return createHdrTilePayload({ ...slot, texW: slot.validW, texH: slot.validH, u0: 0, u1: 1, v0: 0, v1: 1 }, emptyPixels, true);
             }
-            const { raw, littleEndian } = await this.decodeChunkSamples(ifd, new Uint8Array(rawTile), ifd.tileWidth, ifd.tileHeight, bps);
             const { hasAlpha, pixels } = samplesToHdrFloat16(raw, ifd.tileWidth, ifd.tileHeight, ifd.samplesPerPixel, bps, littleEndian);
             return createHdrTilePayload(slot, pixels, hasAlpha);
         }
@@ -1269,27 +1343,30 @@ export class CogResourceProvider implements TileResourceProvider {
         if (bps !== 8 && bps !== 16) throw new Error(`Unsupported TIFF BitsPerSample: ${bps}`);
 
         if (ifd.isTiled) {
-            const cols = Math.ceil(ifd.width / ifd.tileWidth);
-            const tileIndex = slot.ty * cols + slot.tx;
-            const offset = ifd.offsets[tileIndex];
-            const byteCount = ifd.byteCounts[tileIndex];
-            const rawTile = await this.reader.read(offset, offset + byteCount, signal);
-            if (!byteCount || !rawTile.length) {
-                const empty = new Uint8Array(slot.validW * slot.validH * 4);
-                const png = await encodePng(slot.validW, slot.validH, 4, empty);
-                return createQuadGlb({ ...slot, u0: 0, u1: 1, v0: 0, v1: 1 }, png, 'image/png', true);
-            }
-
-            if (ifd.compression === 50001 && ifd.planarConfig === 1) {
-                return createQuadGlb(slot, rawTile, 'image/webp', ifd.samplesPerPixel >= 4);
-            }
-            if ((ifd.compression === 7 || ifd.compression === 6) && ifd.planarConfig === 1) {
+            if ((ifd.compression === 50001 || ifd.compression === 7 || ifd.compression === 6) && ifd.planarConfig === 1) {
+                const cols = Math.ceil(ifd.width / ifd.tileWidth);
+                const tileIndex = slot.ty * cols + slot.tx;
+                const offset = ifd.offsets[tileIndex];
+                const byteCount = ifd.byteCounts[tileIndex];
+                const rawTile = await this.reader.read(offset, offset + byteCount, signal);
+                if (!byteCount || !rawTile.length) {
+                    const empty = new Uint8Array(slot.validW * slot.validH * 4);
+                    const png = await encodePng(slot.validW, slot.validH, 4, empty);
+                    return createQuadGlb({ ...slot, u0: 0, u1: 1, v0: 0, v1: 1 }, png, 'image/png', true);
+                }
+                if (ifd.compression === 50001) {
+                    return createQuadGlb(slot, rawTile, 'image/webp', ifd.samplesPerPixel >= 4);
+                }
                 const jpeg = mergeJpegTables(new Uint8Array(rawTile), ifd.jpegTables);
                 return createQuadGlb(slot, jpeg, 'image/jpeg', false);
             }
 
-            if (ifd.planarConfig !== 1) throw new Error('Planar tiled GeoTIFF is not supported');
-            const { raw } = await this.decodeChunkSamples(ifd, new Uint8Array(rawTile), ifd.tileWidth, ifd.tileHeight, bps);
+            const { empty, raw } = await this.readTiledChunkSamples(ifd, slot, bps, signal);
+            if (empty) {
+                const emptyPixels = new Uint8Array(slot.validW * slot.validH * 4);
+                const png = await encodePng(slot.validW, slot.validH, 4, emptyPixels);
+                return createQuadGlb({ ...slot, u0: 0, u1: 1, v0: 0, v1: 1 }, png, 'image/png', true);
+            }
             const { channels, pixels } = samplesToImageChannels(raw, ifd.tileWidth, ifd.tileHeight, ifd.samplesPerPixel, bps, ifd.photometric);
             const png = await encodePng(ifd.tileWidth, ifd.tileHeight, channels, pixels);
             return createQuadGlb(slot, png, 'image/png', channels === 4);

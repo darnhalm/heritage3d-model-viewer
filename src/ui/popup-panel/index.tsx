@@ -6,6 +6,110 @@ import { FragmentPanel, MeasurementsPanel, ViewPanel, InfoPanel } from './panels
 import { addEventListenerOnClickOnly, isMobileLayout } from '../../helpers';
 import { t } from '../../i18n/translations';
 import { SetProperty, ObserverData } from '../../types';
+import { HdrExposureHud } from '../hdr-exposure-hud';
+
+const HdrToolbarControl = ({ observerData, setProperty }: {
+    observerData: ObserverData;
+    setProperty: SetProperty;
+}) => {
+    const slotRef = React.useRef<HTMLDivElement>(null);
+    const closeTimerRef = React.useRef<number | null>(null);
+    const [hovered, setHovered] = React.useState(false);
+    const [pinned, setPinned] = React.useState(false);
+    const [dragging, setDragging] = React.useState(false);
+
+    const clearCloseTimer = React.useCallback(() => {
+        if (closeTimerRef.current !== null) {
+            window.clearTimeout(closeTimerRef.current);
+            closeTimerRef.current = null;
+        }
+    }, []);
+
+    const handleEnter = () => {
+        clearCloseTimer();
+        setHovered(true);
+    };
+
+    const handleLeave = () => {
+        clearCloseTimer();
+        closeTimerRef.current = window.setTimeout(() => {
+            setHovered(false);
+        }, 180);
+    };
+
+    React.useEffect(() => clearCloseTimer, [clearCloseTimer]);
+
+    React.useEffect(() => {
+        if (!pinned) return;
+        const onPointerDown = (e: PointerEvent) => {
+            if (e.target instanceof Node && slotRef.current?.contains(e.target)) return;
+            setPinned(false);
+        };
+        document.addEventListener('pointerdown', onPointerDown, true);
+        return () => document.removeEventListener('pointerdown', onPointerDown, true);
+    }, [pinned]);
+
+    const lang = observerData.ui?.language;
+    const hdrAvailable = observerData.runtime?.hdrAvailable === true;
+    const hdrActive = !!observerData.runtime?.hdrActive;
+    const stateRef = React.useRef({ hdrAvailable, hdrActive });
+    stateRef.current = { hdrAvailable, hdrActive };
+    const statusText = t(
+        hdrAvailable ?
+            (hdrActive ? 'HDR output: on. Click for SDR preview.' : 'SDR preview: click for HDR output.') :
+            'HDR output is unavailable in this session. The HDR texture is shown in SDR.',
+        lang
+    );
+    const open = hovered || pinned || dragging;
+
+    return (
+        <div
+            ref={slotRef}
+            className='hdr-button-slot'
+            onMouseEnter={handleEnter}
+            onMouseLeave={handleLeave}
+        >
+            {open && (
+                <div
+                    className='hdr-exposure-tooltip'
+                    role='dialog'
+                    aria-label={t('Exposure (EV)', lang)}
+                    onMouseEnter={handleEnter}
+                    onMouseLeave={handleLeave}
+                >
+                    <HdrExposureHud
+                        observerData={observerData}
+                        setProperty={setProperty}
+                        embedded
+                        onDragChange={setDragging}
+                    />
+                </div>
+            )}
+            <span title={statusText} style={{ display: 'contents' }}>
+                <Button
+                    text='HDR'
+                    id='hdr-button'
+                    width={40}
+                    height={40}
+                    class={[
+                        'popup-button',
+                        'hdr-button',
+                        hdrActive ? 'hdr-active' : 'hdr-inactive',
+                        ...(pinned && !hdrAvailable ? ['selected'] : [])
+                    ]}
+                    onClick={() => {
+                        // PCUI binds Button.onClick once on mount, so read live state from ref.
+                        if (stateRef.current.hdrAvailable) {
+                            setProperty('runtime.hdrRequested', !stateRef.current.hdrActive);
+                        } else {
+                            setPinned(prev => !prev);
+                        }
+                    }}
+                />
+            </span>
+        </div>
+    );
+};
 
 const PopupPanelControls = (props: { observerData: ObserverData, setProperty: SetProperty }) => {
     return (<>
@@ -155,15 +259,13 @@ class PopupButtonControls extends React.Component <{ observerData: ObserverData,
                         }}
                     />
                 ))}</React.Fragment>}
-                {showHdButton && this.props.observerData.runtime.hdrSource && <React.Fragment key='hdr'>{wrap(t(
-                    this.props.observerData.runtime.hdrAvailable ?
-                        (this.props.observerData.runtime.hdrActive ? 'HDR output: on. Click for SDR preview.' : 'SDR preview: click for HDR output.') :
-                        'HDR output is unavailable in this session. The HDR texture is shown in SDR.', lang), (
-                    <Button text='HDR' id='hdr-button' width={40} height={40}
-                        class={['popup-button', 'hdr-button', this.props.observerData.runtime.hdrActive ? 'hdr-active' : 'hdr-inactive']}
-                        enabled={this.props.observerData.runtime.hdrAvailable === true}
-                        onClick={() => this.props.setProperty('runtime.hdrRequested', !this.props.observerData.runtime.hdrActive)} />
-                ))}</React.Fragment>}
+                {showHdButton && this.props.observerData.runtime.hdrSource && (
+                    <HdrToolbarControl
+                        key='hdr'
+                        observerData={this.props.observerData}
+                        setProperty={this.props.setProperty}
+                    />
+                )}
                 {showMeasureButton && <React.Fragment key='measurement'>{wrap(t('Measurement', lang), (
                     <Button
                         class={buildClass('measurement')

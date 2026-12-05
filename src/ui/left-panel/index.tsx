@@ -545,6 +545,8 @@ class CameraPanel extends React.Component <{ observerData: ObserverData, setProp
                a.camera?.distanceMin !== b.camera?.distanceMin ||
                a.camera?.distanceMax !== b.camera?.distanceMax ||
                a.camera?.hq !== b.camera?.hq ||
+               a.camera?.hdrExposure !== b.camera?.hdrExposure ||
+               a.runtime?.hdrSource !== b.runtime?.hdrSource ||
                a.runtime?.cameraDistance !== b.runtime?.cameraDistance ||
                a.runtime?.viewportWidth !== b.runtime?.viewportWidth ||
                a.runtime?.viewportHeight !== b.runtime?.viewportHeight;
@@ -582,6 +584,17 @@ class CameraPanel extends React.Component <{ observerData: ObserverData, setProp
                             value={props.observerData.scene.imageFilter ?? 'auto'}
                             setProperty={(value: string) => props.setProperty('scene.imageFilter', value)}
                         />
+                        {props.observerData.runtime?.hdrSource && (
+                            <Slider
+                                label={t('Exposure (EV)', lang)}
+                                min={-16}
+                                max={16}
+                                precision={2}
+                                step={0.25}
+                                value={props.observerData.camera.hdrExposure ?? 0}
+                                setProperty={(value: number) => props.setProperty('camera.hdrExposure', value)}
+                            />
+                        )}
                     </>
                 ) : (
                     <>

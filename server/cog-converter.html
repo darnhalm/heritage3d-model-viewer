@@ -1,0 +1,575 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>H3D COG Studio — Конвертер 2D / COG / HDR</title>
+    <style>
+        :root {
+            color-scheme: dark;
+            --bg: #141619;
+            --panel: #1d2025;
+            --panel-2: #242830;
+            --border: rgba(255, 255, 255, 0.1);
+            --text: #eef1f5;
+            --muted: #98a2b3;
+            --accent: #4c8dff;
+            --accent-hover: #649eff;
+            --ok: #38c172;
+            --warn: #f6ad55;
+            --err: #f56565;
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            line-height: 1.45;
+        }
+        .wrap {
+            max-width: 1120px;
+            margin: 0 auto;
+            padding: 24px 20px 48px;
+        }
+        header {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            margin-bottom: 20px;
+            padding-bottom: 16px;
+            border-bottom: 1px solid var(--border);
+        }
+        h1 {
+            margin: 0;
+            font-size: 20px;
+            font-weight: 650;
+            letter-spacing: -0.01em;
+        }
+        .subtitle {
+            margin: 3px 0 0;
+            font-size: 13px;
+            color: var(--muted);
+        }
+        .btn-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+        button, .btn-link {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            padding: 8px 14px;
+            border-radius: 7px;
+            border: 1px solid var(--border);
+            background: var(--panel-2);
+            color: var(--text);
+            font-size: 13px;
+            font-weight: 550;
+            cursor: pointer;
+            text-decoration: none;
+            transition: background 120ms ease, border-color 120ms ease;
+        }
+        button:hover, .btn-link:hover { background: #2d323c; border-color: rgba(255, 255, 255, 0.22); }
+        button:disabled { opacity: 0.45; cursor: not-allowed; }
+        button.primary {
+            background: var(--accent);
+            border-color: transparent;
+            color: #fff;
+        }
+        button.primary:hover:not(:disabled) { background: var(--accent-hover); }
+        button.danger { color: #feb2b2; }
+        .grid {
+            display: grid;
+            grid-template-columns: 1.2fr 0.85fr;
+            gap: 16px;
+            align-items: start;
+        }
+        @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+        .card {
+            background: var(--panel);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 16px;
+        }
+        .card h2 {
+            margin: 0 0 12px;
+            font-size: 14px;
+            font-weight: 650;
+            color: #fff;
+        }
+        .field { margin-bottom: 12px; }
+        .field:last-child { margin-bottom: 0; }
+        label.lbl {
+            display: block;
+            margin-bottom: 5px;
+            font-size: 12px;
+            font-weight: 550;
+            color: var(--muted);
+        }
+        input[type="text"], input[type="number"], select, textarea {
+            width: 100%;
+            padding: 8px 10px;
+            border-radius: 6px;
+            border: 1px solid var(--border);
+            background: #121417;
+            color: var(--text);
+            font-size: 13px;
+            font-family: inherit;
+        }
+        textarea { min-height: 64px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+        .inline-2 {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+        }
+        .check {
+            display: flex;
+            align-items: flex-start;
+            gap: 8px;
+            font-size: 13px;
+            cursor: pointer;
+            margin-bottom: 8px;
+        }
+        .check input { margin-top: 3px; }
+        .hint { font-size: 11.5px; color: var(--muted); margin-top: 4px; }
+        .path-row { display: flex; gap: 8px; }
+        .path-row input { flex: 1; }
+        .file-list {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            margin-top: 12px;
+        }
+        .file-item {
+            background: var(--panel-2);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 10px 12px;
+        }
+        .file-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 8px;
+        }
+        .file-name {
+            font-size: 13px;
+            font-weight: 600;
+            word-break: break-all;
+        }
+        .file-meta {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px 12px;
+            margin-top: 6px;
+            font-size: 12px;
+            color: var(--muted);
+        }
+        .badge {
+            display: inline-block;
+            padding: 1px 6px;
+            border-radius: 4px;
+            font-size: 11px;
+            font-weight: 600;
+            background: rgba(255, 255, 255, 0.08);
+            color: var(--text);
+        }
+        .badge.ok { background: rgba(56, 193, 114, 0.16); color: #8be0ad; }
+        .badge.warn { background: rgba(246, 173, 85, 0.18); color: #fbd38d; }
+        .badge.err { background: rgba(245, 101, 101, 0.18); color: #feb2b2; }
+        .jobs-card { margin-top: 16px; }
+        .progress-track {
+            width: 100%;
+            height: 7px;
+            border-radius: 999px;
+            background: #121417;
+            overflow: hidden;
+            margin: 8px 0;
+        }
+        .progress-fill {
+            height: 100%;
+            width: 0%;
+            background: var(--accent);
+            transition: width 160ms linear;
+        }
+        .progress-fill.done { background: var(--ok); }
+        .progress-fill.err { background: var(--err); }
+        .empty {
+            padding: 20px;
+            text-align: center;
+            color: var(--muted);
+            font-size: 13px;
+            border: 1px dashed var(--border);
+            border-radius: 8px;
+        }
+        .env-bar {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            font-size: 12px;
+            color: var(--muted);
+            margin-bottom: 14px;
+        }
+        .log-box {
+            margin-top: 8px;
+            padding: 8px 10px;
+            border-radius: 6px;
+            background: #101215;
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+            font-size: 11.5px;
+            color: #c7d0dc;
+            white-space: pre-wrap;
+            max-height: 140px;
+            overflow-y: auto;
+        }
+    </style>
+</head>
+<body>
+    <div class="wrap">
+        <header>
+            <div>
+                <h1>H3D COG Studio — Конвертер 2D / COG / HDR</h1>
+                <p class="subtitle">Потоковая подготовка гигапиксельных TIFF/PNG/EXR в тайлизированный Cloud Optimized GeoTIFF</p>
+            </div>
+            <div class="btn-row">
+                <a class="btn-link" href="/" target="_blank" rel="noopener">Открыть плеер</a>
+            </div>
+        </header>
+
+        <div class="env-bar" id="env-bar">Проверка libvips...</div>
+
+        <div class="grid">
+            <section class="card">
+                <h2>1. Исходные файлы</h2>
+                <div class="btn-row">
+                    <button type="button" class="primary" id="pick-files-btn">Выбрать файлы на диске…</button>
+                    <button type="button" id="clear-files-btn">Очистить список</button>
+                </div>
+                <div class="field" style="margin-top: 12px;">
+                    <label class="lbl" for="manual-paths">Или вставьте полные пути к файлам (по одному в строке):</label>
+                    <div class="path-row">
+                        <textarea id="manual-paths" placeholder="/Volumes/.../01 - 104000x64000 - VIS.tif"></textarea>
+                    </div>
+                    <div style="margin-top: 6px;">
+                        <button type="button" id="add-paths-btn">Добавить и проверить</button>
+                    </div>
+                </div>
+                <div id="file-list" class="file-list">
+                    <div class="empty">Файлы пока не выбраны. Потоковая обработка поддерживает файлы > 4 ГБ (BigTIFF) без загрузки целиком в RAM.</div>
+                </div>
+            </section>
+
+            <section class="card">
+                <h2>2. Настройки COG</h2>
+
+                <div class="field">
+                    <label class="lbl" for="preset">Режим сжатия и битности</label>
+                    <select id="preset">
+                        <option value="painting">Живопись 2D — WebP Q95 (быстрый стриминг, лучший баланс)</option>
+                        <option value="lossless">Без потерь — Deflate (сохраняет 8/16-bit, для рентгена / ИК)</option>
+                        <option value="hdr">HDR 2D — Float16/32 Deflate Predictor 3 (линейный динамический диапазон)</option>
+                    </select>
+                </div>
+
+                <div class="inline-2">
+                    <div class="field" id="quality-wrap">
+                        <label class="lbl" for="quality">Качество WebP (1–100)</label>
+                        <input id="quality" type="number" min="50" max="100" value="95" />
+                    </div>
+                    <div class="field">
+                        <label class="lbl" for="tile-size">Размер тайла (px)</label>
+                        <select id="tile-size">
+                            <option value="512" selected>512 × 512</option>
+                            <option value="256">256 × 256</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="field">
+                    <label class="check">
+                        <input type="checkbox" id="icc-srgb" checked />
+                        <span>
+                            <strong>Конвертировать ICC-профиль → sRGB</strong> (через libvips + LittleCMS, если есть встроенный AdobeRGB / Display P3 / ProPhoto)
+                        </span>
+                    </label>
+                </div>
+
+                <hr style="border: 0; border-top: 1px solid var(--border); margin: 12px 0;" />
+
+                <div class="field">
+                    <label class="lbl" for="scale-mode">Физический масштаб и границы</label>
+                    <select id="scale-mode">
+                        <option value="keep">Сохранить привязку исходного файла (если есть)</option>
+                        <option value="widthMeters">Задать ширину холста (м)</option>
+                        <option value="gsdMm">Задать размер пикселя (мм / px)</option>
+                    </select>
+                </div>
+
+                <div class="field" id="scale-value-wrap" hidden>
+                    <label class="lbl" id="scale-value-label" for="scale-value">Ширина картины (м)</label>
+                    <input id="scale-value" type="number" step="any" min="0.0001" value="1.5" />
+                    <div class="hint" id="scale-preview"></div>
+                </div>
+
+                <div class="field">
+                    <label class="check">
+                        <input type="checkbox" id="geoscan-compat" checked />
+                        <span>
+                            <strong>Добавить метровую СК EPSG:32637 для Geoscan Cloud</strong>
+                            <div class="hint">Убирает ошибку Geoscan Cloud «Local coordinate system is not supported», сохраняя точные метры для измерений.</div>
+                        </span>
+                    </label>
+                </div>
+
+                <div class="field">
+                    <label class="lbl" for="output-dir">Папка для готовых файлов (по умолчанию — рядом с исходником)</label>
+                    <div class="path-row">
+                        <input id="output-dir" type="text" placeholder="Рядом с исходным файлом (*.cog.tif)" />
+                        <button type="button" id="pick-dir-btn">Обзор…</button>
+                    </div>
+                </div>
+
+                <div class="btn-row" style="margin-top: 14px;">
+                    <button type="button" class="primary" id="start-btn" disabled>Конвертировать в COG</button>
+                </div>
+            </section>
+        </div>
+
+        <section class="card jobs-card">
+            <div class="file-head" style="margin-bottom: 10px;">
+                <h2 style="margin: 0;">3. Очередь и результаты</h2>
+                <button type="button" id="clear-jobs-btn">Очистить завершённые</button>
+            </div>
+            <div id="jobs-list">
+                <div class="empty">Задачи ещё не запускались.</div>
+            </div>
+        </section>
+    </div>
+
+    <script>
+        const state = { files: [], jobs: [], env: null };
+        const el = (id) => document.getElementById(id);
+
+        const formatBytes = (b) => {
+            if (!b) return '0 Б';
+            const u = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'];
+            const i = Math.min(Math.floor(Math.log(b) / Math.log(1024)), u.length - 1);
+            return i === 0 ? `${b} Б` : `${(b / (1024 ** i)).toFixed(i >= 2 ? 2 : 1)} ${u[i]}`;
+        };
+
+        const postJson = async (url, body) => {
+            const res = await fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body ?? {})
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+            return data;
+        };
+
+        const syncControls = () => {
+            const preset = el('preset').value;
+            el('quality-wrap').style.display = preset === 'painting' ? '' : 'none';
+            if (preset === 'hdr') {
+                el('icc-srgb').checked = false;
+                el('icc-srgb').disabled = true;
+            } else {
+                el('icc-srgb').disabled = false;
+            }
+            const mode = el('scale-mode').value;
+            el('scale-value-wrap').hidden = mode === 'keep';
+            el('scale-value-label').textContent = mode === 'widthMeters' ? 'Ширина объекта по горизонтали (метры)' : 'Размер 1 пикселя (миллиметры / px)';
+            const first = state.files.find(f => f.width > 0);
+            const val = Number(el('scale-value').value) || 0;
+            if (first && val > 0 && mode !== 'keep') {
+                const gsdMm = mode === 'widthMeters' ? (val / first.width) * 1000 : val;
+                const wM = mode === 'widthMeters' ? val : (first.width * val) / 1000;
+                const hM = first.height * (gsdMm / 1000);
+                el('scale-preview').textContent = `Для ${first.name}: ≈ ${wM.toFixed(2)} × ${hM.toFixed(2)} м (шаг ${gsdMm.toFixed(3)} мм/px)`;
+            } else {
+                el('scale-preview').textContent = '';
+            }
+            el('start-btn').disabled = state.files.length === 0 || !state.env?.vips;
+        };
+
+        const renderFiles = () => {
+            const box = el('file-list');
+            if (!state.files.length) {
+                box.innerHTML = '<div class="empty">Файлы пока не выбраны. Потоковая обработка поддерживает файлы > 4 ГБ (BigTIFF) без загрузки целиком в RAM.</div>';
+                syncControls();
+                return;
+            }
+            box.innerHTML = state.files.map((f, idx) => {
+                const badges = [];
+                if (f.width && f.height) badges.push(`<span class="badge">${f.width.toLocaleString('ru-RU')} × ${f.height.toLocaleString('ru-RU')} px</span>`);
+                if (f.sizeBytes) badges.push(`<span class="badge">${formatBytes(f.sizeBytes)}</span>`);
+                if (f.dataType) badges.push(`<span class="badge ${/float/i.test(f.dataType) ? 'ok' : ''}">${f.bands} ch · ${f.dataType}</span>`);
+                if (f.compression) badges.push(`<span class="badge">${f.compression}</span>`);
+                if (f.isCog || (f.tiled && f.overviews > 0)) badges.push('<span class="badge ok">Уже тайловый с пирамидой</span>');
+                else badges.push('<span class="badge warn">Нужна перепаковка в COG</span>');
+                if (f.crs) badges.push(`<span class="badge">${f.crs}</span>`);
+                else badges.push('<span class="badge warn">Нет гео-СК (будет добавлена при выборе EPSG)</span>');
+                if (f.hasIcc) badges.push(`<span class="badge">${f.iccName || 'ICC профиль'}</span>`);
+                if (f.error) badges.push(`<span class="badge err">${f.error}</span>`);
+                return `
+                    <div class="file-item">
+                        <div class="file-head">
+                            <span class="file-name">${f.name}</span>
+                            <button type="button" data-remove="${idx}">Убрать</button>
+                        </div>
+                        <div class="hint">${f.path}</div>
+                        <div class="file-meta">${badges.join('')}</div>
+                    </div>
+                `;
+            }).join('');
+            box.querySelectorAll('[data-remove]').forEach(btn => {
+                btn.onclick = () => {
+                    state.files.splice(Number(btn.dataset.remove), 1);
+                    renderFiles();
+                };
+            });
+            syncControls();
+        };
+
+        const addAndInspectPaths = async (paths) => {
+            for (const rawPath of paths) {
+                const p = String(rawPath || '').trim().replace(/^["']|["']$/g, '');
+                if (!p || state.files.some(f => f.path === p)) continue;
+                try {
+                    const info = await postJson('/api/converter/inspect', { path: p });
+                    state.files.push(info);
+                    if (/float/i.test(info.dataType || '')) el('preset').value = 'hdr';
+                } catch (err) {
+                    state.files.push({ name: p.split('/').pop() || p, path: p, error: err.message });
+                }
+            }
+            renderFiles();
+        };
+
+        const renderJobs = () => {
+            const box = el('jobs-list');
+            if (!state.jobs.length) {
+                box.innerHTML = '<div class="empty">Задачи ещё не запускались.</div>';
+                return;
+            }
+            box.innerHTML = state.jobs.map(j => {
+                const statusBadge = j.status === 'done'
+                    ? '<span class="badge ok">Готово</span>'
+                    : j.status === 'error'
+                        ? '<span class="badge err">Ошибка</span>'
+                        : j.status === 'cancelled'
+                            ? '<span class="badge warn">Отменено</span>'
+                            : j.status === 'running'
+                                ? `<span class="badge">${Math.round(j.progress || 0)}% · ${j.stage || 'обработка'}</span>`
+                                : '<span class="badge">В очереди</span>';
+                const viewerHref = j.viewerUrl ? `<a class="btn-link" href="${j.viewerUrl}" target="_blank" rel="noopener">Открыть во вьюере</a>` : '';
+                const cancelBtn = (j.status === 'running' || j.status === 'queued')
+                    ? `<button type="button" class="danger" data-cancel="${j.id}">Отменить</button>` : '';
+                const sizeInfo = j.outputBytes ? ` → ${formatBytes(j.outputBytes)}` : '';
+                return `
+                    <div class="file-item">
+                        <div class="file-head">
+                            <span class="file-name">${j.inputName}${sizeInfo}</span>
+                            <div class="btn-row">${statusBadge}${viewerHref}${cancelBtn}</div>
+                        </div>
+                        <div class="hint">${j.outputPath || j.inputPath}</div>
+                        <div class="progress-track">
+                            <div class="progress-fill ${j.status === 'done' ? 'done' : j.status === 'error' ? 'err' : ''}" style="width: ${j.status === 'done' ? 100 : (j.progress || 0)}%"></div>
+                        </div>
+                        ${j.error ? `<div class="hint" style="color: var(--err);">${j.error}</div>` : ''}
+                        ${j.log ? `<div class="log-box">${j.log}</div>` : ''}
+                    </div>
+                `;
+            }).join('');
+            box.querySelectorAll('[data-cancel]').forEach(btn => {
+                btn.onclick = () => postJson('/api/converter/cancel', { id: btn.dataset.cancel }).catch(console.error);
+            });
+        };
+
+        const refreshJobs = async () => {
+            try {
+                const res = await fetch('/api/converter/jobs');
+                const data = await res.json();
+                state.jobs = data.jobs || [];
+                renderJobs();
+            } catch { }
+        };
+
+        const init = async () => {
+            try {
+                const res = await fetch('/api/converter/env');
+                state.env = await res.json();
+                const vipsTxt = state.env.vips ? `${state.env.vipsVersion || 'libvips готов'} (потоковый BigTIFF / WebP / Deflate / ICC)` : 'libvips не найден (brew install vips)';
+                el('env-bar').innerHTML = `
+                    <span class="badge ${state.env.vips ? 'ok' : 'err'}">${vipsTxt}</span>
+                `;
+                if (!state.env.vips) {
+                    el('icc-srgb').checked = false;
+                }
+            } catch (err) {
+                el('env-bar').textContent = 'Не удалось проверить окружение: ' + err.message;
+            }
+            syncControls();
+            await refreshJobs();
+        };
+
+        el('preset').onchange = syncControls;
+        el('scale-mode').onchange = syncControls;
+        el('scale-value').oninput = syncControls;
+        el('pick-files-btn').onclick = async () => {
+            const btn = el('pick-files-btn');
+            btn.disabled = true;
+            try {
+                const data = await postJson('/api/converter/pick', { mode: 'files' });
+                if (data.paths?.length) await addAndInspectPaths(data.paths);
+            } catch (err) {
+                alert(err.message);
+            } finally {
+                btn.disabled = false;
+            }
+        };
+        el('pick-dir-btn').onclick = async () => {
+            try {
+                const data = await postJson('/api/converter/pick', { mode: 'folder' });
+                if (data.paths?.[0]) el('output-dir').value = data.paths[0];
+            } catch (err) {
+                alert(err.message);
+            }
+        };
+        el('add-paths-btn').onclick = async () => {
+            const lines = el('manual-paths').value.split(/\r?\n/).filter(Boolean);
+            await addAndInspectPaths(lines);
+            el('manual-paths').value = '';
+        };
+        el('clear-files-btn').onclick = () => {
+            state.files = [];
+            renderFiles();
+        };
+        el('clear-jobs-btn').onclick = async () => {
+            await postJson('/api/converter/clear-finished', {});
+            await refreshJobs();
+        };
+        el('start-btn').onclick = async () => {
+            const files = state.files.filter(f => !f.error).map(f => f.path);
+            if (!files.length) return;
+            await postJson('/api/converter/start', {
+                files,
+                preset: el('preset').value,
+                quality: Number(el('quality').value) || 95,
+                tileSize: Number(el('tile-size').value) || 512,
+                convertIccToSrgb: el('icc-srgb').checked,
+                scaleMode: el('scale-mode').value,
+                scaleValue: Number(el('scale-value').value) || 1,
+                geoscanCompat: el('geoscan-compat').checked,
+                outputDir: el('output-dir').value.trim()
+            });
+            await refreshJobs();
+        };
+
+        setInterval(refreshJobs, 900);
+        init();
+    </script>
+</body>
+</html>

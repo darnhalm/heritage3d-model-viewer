@@ -1,11 +1,20 @@
 import { Vec3 } from 'playcanvas';
 
+export type OrthoGeoReference = {
+    crs?: string;
+    originX: number;
+    originY: number;
+    scaleX: number;
+    scaleY: number;
+};
+
 export type OrthoProfile = {
     widthPx: number;
     heightPx: number;
     gsdMeters: number;
     normal: Vec3;
     up: Vec3;
+    geo?: OrthoGeoReference;
 };
 
 export type OrthoRasterDetails = {
@@ -52,12 +61,25 @@ const readBaseOrthoFields = (extras: unknown) => {
 export const readOrthoProfile = (extras: unknown): OrthoProfile | null => {
     const base = readBaseOrthoFields(extras);
     if (!base) return null;
+    const rawGeo = (extras as Record<string, unknown>)?.geo as Record<string, unknown> | undefined;
+    const geo = rawGeo &&
+        typeof rawGeo.originX === 'number' && Number.isFinite(rawGeo.originX) &&
+        typeof rawGeo.originY === 'number' && Number.isFinite(rawGeo.originY) &&
+        typeof rawGeo.scaleX === 'number' && Number.isFinite(rawGeo.scaleX) && rawGeo.scaleX > 0 &&
+        typeof rawGeo.scaleY === 'number' && Number.isFinite(rawGeo.scaleY) && rawGeo.scaleY > 0 ? {
+            ...(typeof rawGeo.crs === 'string' && rawGeo.crs.trim() ? { crs: rawGeo.crs.trim() } : {}),
+            originX: rawGeo.originX,
+            originY: rawGeo.originY,
+            scaleX: rawGeo.scaleX,
+            scaleY: rawGeo.scaleY
+        } : undefined;
     return {
         widthPx: base.widthPx,
         heightPx: base.heightPx,
         gsdMeters: base.gsdMeters,
         normal: new Vec3(base.normal[0], base.normal[1], base.normal[2]),
-        up: new Vec3(base.up[0], base.up[1], base.up[2])
+        up: new Vec3(base.up[0], base.up[1], base.up[2]),
+        ...(geo ? { geo } : {})
     };
 };
 

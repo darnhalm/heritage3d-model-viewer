@@ -5,6 +5,7 @@ import { t } from '../i18n/translations';
 import { lodColorCss } from '../lod-palette';
 import type { SceneRepresentation } from '../representations';
 import { ObserverData } from '../types';
+import { syncSelectInputTooltips } from './components';
 
 type ViewerApi = {
     switchRepresentation?: (id: string) => Promise<void>;
@@ -54,23 +55,30 @@ const RepresentationSwitcher = (props: { observerData: ObserverData }) => {
     const representations = React.useMemo(() => parseRepresentations(state?.list), [state?.list]);
     const options = React.useMemo(() => representations.map(item => ({ v: item.id, t: item.label })), [representations]);
     const tileStats = React.useMemo(() => parseTileStats(props.observerData.scene?.tilesetStats), [props.observerData.scene?.tilesetStats]);
+    const selected = state?.loading || state?.selected || representations[0]?.id || '';
+    const selectedLabel = representations.find(item => item.id === selected)?.label ?? '';
+    const selectRef = React.useRef<SelectInput>(null);
+
+    React.useEffect(() => {
+        syncSelectInputTooltips(selectRef.current?.element?.dom as HTMLElement | undefined, selectedLabel);
+    }, [options, selectedLabel]);
+
     if (props.observerData.ui?.embed?.enabled && props.observerData.ui.embed.models === false) return null;
     if (representations.length < 2 && !state?.loading && !state?.error) return null;
 
     const lang = props.observerData.ui?.language;
     const recording = props.observerData.debug?.tileRecording === true;
-    const selected = state?.loading || state?.selected || representations[0]?.id || '';
     const levels = tileStats.depthCounts
     .map((count, lod) => ({ lod, count }))
     .filter(level => level.count > 0);
     const streaming = !!state?.loading || tileStats.loading > 0 || tileStats.queued > 0;
-
 
     return (
         <Container class='viewport-representation-switcher' aria-label={t('Model representations', lang)}>
             <Label class='viewport-representation-label' text={t('Project model', lang)} />
             {representations.length > 1 && (
                 <SelectInput
+                    ref={selectRef}
                     class='viewport-representation-select'
                     type='string'
                     options={options}

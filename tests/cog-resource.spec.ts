@@ -175,6 +175,13 @@ test('CogResourceProvider parses BigTIFF WebP COG via Range and synthesizes heri
         expect(tileset.asset.extras.heightPx).toBe(703);
         expect(tileset.asset.extras.gsdMeters).toBeGreaterThan(0.11);
         expect(tileset.asset.extras.gsdMeters).toBeLessThan(0.13);
+        expect(tileset.asset.extras.geo).toEqual({
+            crs: 'EPSG:4326',
+            originX: 39.89,
+            originY: 57.628,
+            scaleX: 2e-6,
+            scaleY: 1.07e-6
+        });
         expect(readOrthoRasterDetails(tileset.asset.extras)).toMatchObject({
             widthPx: 1025,
             heightPx: 703,
@@ -327,5 +334,88 @@ test('CogResourceProvider opens float32 IEEEFP GeoTIFF as linear RGBA16F .h3hdr 
     expect(rgba[4]).toBe(0); // negative clamped to 0
     expect(rgba[5]).toBe(0); // NaN clamped to 0
     expect(rgba[6]).toBe(0x4400); // 4.0 in IEEE float16
+    provider.close();
+});
+
+test('CogResourceProvider opens planar BigTIFF float32 HDR COG with inline 4-channel tags', async () => {
+    const w = 2, h = 2, spp = 4;
+    const tileW = 2, tileH = 2;
+    const planeR = new Float32Array([2.5, 0.5, 1.0, 4.0]);
+    const planeG = new Float32Array([0.25, 0.5, 1.0, 4.0]);
+    const planeB = new Float32Array([0.5, 0.5, 1.0, 4.0]);
+    const planeA = new Float32Array([1.0, 1.0, 1.0, 0.5]);
+    const planes = [planeR, planeG, planeB, planeA].map(a => new Uint8Array(a.buffer));
+
+    const offOffsets = 16;
+    const offCounts = offOffsets + 4 * 8;
+    const offPlanes = offCounts + 4 * 8;
+    const ifdOff = offPlanes + planes.reduce((s, p) => s + p.length, 0);
+    const numEntries = 13;
+    const buf = new Uint8Array(ifdOff + 8 + numEntries * 20 + 8);
+    const view = new DataView(buf.buffer);
+
+    // BigTIFF header: II, version 43, offset size 8, 0, IFD0 offset.
+    view.setUint16(0, 0x4949, true);
+    view.setUint16(2, 43, true);
+    view.setUint16(4, 8, true);
+    view.setUint16(6, 0, true);
+    view.setBigUint64(8, BigInt(ifdOff), true);
+
+    let cursor = offPlanes;
+    planes.forEach((plane, idx) => {
+        buf.set(plane, cursor);
+        view.setBigUint64(offOffsets + idx * 8, BigInt(cursor), true);
+        view.setBigUint64(offCounts + idx * 8, BigInt(plane.length), true);
+        cursor += plane.length;
+    });
+
+    view.setBigUint64(ifdOff, BigInt(numEntries), true);
+    let i = 0;
+    const entry = (tag: number, typ: number, cnt: number, val: number) => {
+        const p = ifdOff + 8 + i++ * 20;
+        view.setUint16(p, tag, true);
+        view.setUint16(p + 2, typ, true);
+        view.setBigUint64(p + 4, BigInt(cnt), true);
+        if (typ === 3 && cnt === 1) view.setUint16(p + 12, val, true);
+        else view.setBigUint64(p + 12, BigInt(val), true);
+    };
+    const inlineShorts = (tag: number, vals: [number, number, number, number]) => {
+        const p = ifdOff + 8 + i++ * 20;
+        view.setUint16(p, tag, true);
+        view.setUint16(p + 2, 3, true);
+        view.setBigUint64(p + 4, 4n, true);
+        vals.forEach((v, k) => view.setUint16(p + 12 + k * 2, v, true));
+    };
+
+    entry(256, 4, 1, w);
+    entry(257, 4, 1, h);
+    inlineShorts(258, [32, 32, 32, 32]); // triggers > MAX_SAFE_INTEGER if read eagerly as u64
+    entry(259, 3, 1, 1); // Uncompressed
+    entry(262, 3, 1, 2); // RGB
+    entry(277, 3, 1, spp);
+    entry(284, 3, 1, 2); // PlanarConfiguration = 2 (band-separate)
+    entry(317, 3, 1, 1); // Predictor 1
+    entry(322, 4, 1, tileW);
+    entry(323, 4, 1, tileH);
+    entry(324, 16, 4, offOffsets);
+    entry(325, 16, 4, offCounts);
+    inlineShorts(339, [3, 3, 3, 3]); // SampleFormat = IEEEFP
+    view.setBigUint64(ifdOff + 8 + numEntries * 20, 0n, true);
+
+    const provider = await CogResourceProvider.open({
+        url: 'blob:hdr-planar-test',
+        filename: 'hdr-planar.cog.tif',
+        blob: new Blob([buf])
+    });
+    const tileset = await (await provider.fetch(provider.tilesetUrl)).json();
+    const tileResp = await provider.fetch(provider.resolve(tileset.root.content.uri, provider.tilesetUrl));
+    expect(tileResp.ok).toBe(true);
+    const rgba = new Uint16Array(await tileResp.arrayBuffer(), 48);
+    expect(rgba[0]).toBe(0x4100); // 2.5 R
+    expect(rgba[1]).toBe(0x3400); // 0.25 G
+    expect(rgba[2]).toBe(0x3800); // 0.5 B
+    expect(rgba[3]).toBe(0x3c00); // 1.0 A
+    expect(rgba[12]).toBe(0x4400); // 4.0 R
+    expect(rgba[15]).toBe(0x3800); // 0.5 A
     provider.close();
 });

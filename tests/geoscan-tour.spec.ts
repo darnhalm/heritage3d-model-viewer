@@ -65,3 +65,104 @@ test('malformed or duplicate tour points cannot poison the viewer pose', () => {
     expect(points[1].visible).toBe(false);
     expect(convertGeoscanTour(null, new Mat4())).toEqual([]);
 });
+
+test('2D COG tours project EPSG:4326, UTM and LOCALCS markers and cameras onto the canvas', () => {
+    const { convertGeoscanTour, geodeticToEcef } = tour;
+    const { Mat4, Vec3 } = engine;
+    const sourceToWorld = new Mat4().setFromAxisAngle(Vec3.RIGHT, -90);
+
+    // 1) Geographic EPSG:4326 raster (like Van Eyck uploaded in WGS84).
+    const geo4326 = {
+        crs: 'EPSG:4326',
+        originX: -0.08,
+        originY: 1.48,
+        scaleX: 0.0001,
+        scaleY: 0.0001
+    };
+    const [marker4326] = convertGeoscanTour([{
+        id: 'p1',
+        title: 'Fountain',
+        description: '',
+        color: '#e042d8',
+        visible: true,
+        holdTime: 5,
+        coordinates: [1.22, 0.28, -4800],
+        camera: {
+            position: [6393845, 134422, -10862],
+            direction: [-0.547, 0.024, 0.836],
+            up: [0.836, 0.041, 0.546]
+        }
+    }], sourceToWorld, {
+        profile: {
+            widthPx: 26000,
+            heightPx: 16000,
+            gsdMeters: 11.131949,
+            normal: new Vec3(0, -1, 0),
+            up: new Vec3(0, 0, 1),
+            geo: geo4326
+        },
+        center: new Vec3(0, 0, 0)
+    });
+    const widthM = 26000 * 11.131949;
+    const heightM = 16000 * 11.131949;
+    // u = (1.22 - (-0.08)) / 2.6 = 0.5 -> x = 0; v = (1.48 - 0.28) / 1.6 = 0.75 -> y = -0.25 * heightM
+    expect(marker4326.position[0]).toBeCloseTo(0, 1);
+    expect(marker4326.position[1]).toBeCloseTo(-0.25 * heightM, 1);
+    expect(marker4326.position[2]).toBeCloseTo(0, 5);
+    expect(marker4326.normal).toEqual([0, 0, 1].map(n => expect.closeTo(n, 5)));
+    expect(marker4326.camera!.position[2]).toBeGreaterThan(heightM * 0.02);
+    expect(marker4326.camera!.focus[2]).toBeCloseTo(0, 5);
+    expect(Math.abs(marker4326.camera!.focus[0])).toBeLessThan(widthM);
+
+    // 2) Metric UTM 37N (EPSG:32637) raster with WGS84 tour point near central meridian 39E (x = 500000m, y = 0m).
+    const [markerUtm] = convertGeoscanTour([{
+        id: 'utm1',
+        title: 'Center',
+        description: '',
+        color: '#ff0101',
+        visible: true,
+        holdTime: 5,
+        coordinates: [39, 0, 0]
+    }], sourceToWorld, {
+        profile: {
+            widthPx: 2000,
+            heightPx: 1000,
+            gsdMeters: 0.001,
+            normal: new Vec3(0, -1, 0),
+            up: new Vec3(0, 0, 1),
+            geo: { crs: 'EPSG:32637', originX: 499999, originY: 0.5, scaleX: 0.001, scaleY: 0.001 }
+        },
+        center: new Vec3(0, 0, 0)
+    });
+    expect(markerUtm.position[0]).toBeCloseTo(0, 2);
+    expect(markerUtm.position[1]).toBeCloseTo(0, 2);
+    expect(markerUtm.position[2]).toBeCloseTo(0, 5);
+
+    // 3) LOCALCS metric raster where Geoscan places local (0.5m, -0.25m) in ENU around (0, 0).
+    const ecefCenter = geodeticToEcef([0, 0, 0]);
+    const localLon = (0.5 / ecefCenter.x) * 180 / Math.PI;
+    const localLat = (-0.25 / ecefCenter.x) * 180 / Math.PI;
+    const [markerLocal] = convertGeoscanTour([{
+        id: 'loc1',
+        title: 'Local',
+        description: '',
+        color: '#ff0101',
+        visible: true,
+        holdTime: 5,
+        coordinates: [localLon, localLat, 0]
+    }], sourceToWorld, {
+        profile: {
+            widthPx: 2000,
+            heightPx: 1000,
+            gsdMeters: 0.001,
+            normal: new Vec3(0, -1, 0),
+            up: new Vec3(0, 0, 1),
+            geo: { originX: -1, originY: 0.5, scaleX: 0.001, scaleY: 0.001 }
+        },
+        center: new Vec3(0, 0, 0),
+        localCoordinates: true
+    });
+    expect(markerLocal.position[0]).toBeCloseTo(0.5, 2);
+    expect(markerLocal.position[1]).toBeCloseTo(-0.25, 2);
+    expect(markerLocal.position[2]).toBeCloseTo(0, 5);
+});

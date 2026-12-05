@@ -6,11 +6,13 @@ import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 
+import { createCogConverterHandler } from './cog-converter.mjs';
 import { createGeoscanHandler } from './geoscan.mjs';
 
 const root = path.resolve(fileURLToPath(new URL('../dist/', import.meta.url)));
 const port = Number(process.env.PORT ?? 43498);
 const handle = createGeoscanHandler({ allowedOrigins: [`http://127.0.0.1:${port}`, `http://localhost:${port}`] });
+const handleConverter = createCogConverterHandler();
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.wasm': 'application/wasm', '.png': 'image/png', '.jpg': 'image/jpeg', '.glb': 'model/gltf-binary', '.woff2': 'font/woff2' };
 const server = createServer(async (req, res) => {
     try {
@@ -20,6 +22,17 @@ const server = createServer(async (req, res) => {
             res.writeHead(response.status, Object.fromEntries(response.headers));
             res.end(Buffer.from(await response.arrayBuffer()));
             return;
+        }
+        if (url.pathname === '/converter' || url.pathname.startsWith('/api/converter/') || url.pathname.startsWith('/converter-file/')) {
+            try {
+                if (await handleConverter(req, res, url)) return;
+            } catch (err) {
+                if (!res.headersSent) {
+                    res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' });
+                    res.end(JSON.stringify({ error: err?.message || String(err) }));
+                }
+                return;
+            }
         }
         if (!['GET', 'HEAD'].includes(req.method)) { res.writeHead(405).end(); return; }
         const filename = path.resolve(root, `.${decodeURIComponent(url.pathname)}`);
@@ -49,4 +62,8 @@ const server = createServer(async (req, res) => {
         else res.destroy();
     }
 });
-server.listen(port, '127.0.0.1', () => console.log(`Viewer: http://127.0.0.1:${server.address().port}`));
+server.listen(port, '127.0.0.1', () => {
+    const p = server.address().port;
+    console.log(`Viewer: http://127.0.0.1:${p}`);
+    console.log(`COG Converter: http://127.0.0.1:${p}/converter`);
+});

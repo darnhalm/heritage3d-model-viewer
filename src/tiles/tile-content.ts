@@ -9,7 +9,7 @@
 
 import {
     ADDRESS_CLAMP_TO_EDGE, Asset, CULLFACE_NONE, Color, Entity, FILTER_LINEAR, Mat4, Mesh, MeshInstance,
-    PIXELFORMAT_RGBA16F, Quat, RenderComponent, SEMANTIC_NORMAL, SEMANTIC_POSITION, SEMANTIC_TEXCOORD0,
+    PIXELFORMAT_RGBA16F, PRIMITIVE_TRIANGLES, Quat, RenderComponent, SEMANTIC_NORMAL, SEMANTIC_POSITION, SEMANTIC_TEXCOORD0,
     StandardMaterial, Texture, Vec3, type AppBase, type ContainerResource
 } from 'playcanvas';
 
@@ -212,7 +212,7 @@ function buildH3drTileEntity(app: AppBase, buffer: ArrayBuffer): { entity: Entit
         u1, v0
     ]);
     mesh.setIndices([0, 1, 2, 0, 2, 3]);
-    mesh.update(0);
+    mesh.update(PRIMITIVE_TRIANGLES);
 
     const entity = new Entity('hdrTile');
     entity.addComponent('render', {

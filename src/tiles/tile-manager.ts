@@ -1375,7 +1375,10 @@ export class TileManager {
         this.queue.setCollecting(false);
 
         this.applySelection(selection);
-        this.evictStale(cachedBytes, byteBudget);
+        const postEvictBytes = this.evictStale(cachedBytes, byteBudget);
+        if (!this.frozen && this.errorTargetScale > 1.001 && postEvictBytes < byteBudget * MEMORY_RELEASE_FRACTION) {
+            this.onChange();
+        }
         this.queue.dispatch();
         this.updateStats(selection, byteBudget);
     }
@@ -2203,11 +2206,10 @@ export class TileManager {
                 MEMORY_ERROR_SCALE_MAX,
                 this.errorTargetScale * (1 + MEMORY_ERROR_SCALE_STEP)
             );
-        } else if (cachedBytes < byteBudget * MEMORY_RELEASE_FRACTION) {
-            this.errorTargetScale = Math.max(
-                1,
-                this.errorTargetScale / (1 + MEMORY_ERROR_RELAX_STEP)
-            );
+        } else if (cachedBytes < byteBudget * MEMORY_RELEASE_FRACTION && this.errorTargetScale > 1) {
+            const step = this.imageLayer ? 0.08 : MEMORY_ERROR_RELAX_STEP;
+            const next = this.errorTargetScale / (1 + step);
+            this.errorTargetScale = next < 1.005 ? 1 : next;
         }
     }
 
@@ -2262,12 +2264,18 @@ export class TileManager {
      *
      * @param cachedBytes - Сколько байт сейчас в памяти.
      * @param byteBudget - Текущий потолок кэша.
+     * @returns Остаток кэшированных байт после вытеснения.
      */
-    private evictStale(cachedBytes: number, byteBudget: number) {
+    private evictStale(cachedBytes: number, byteBudget: number): number {
         let excessTiles = this.loaded.size - this.options.maxCachedTiles;
-        let excessBytes = cachedBytes - byteBudget;
+        // When memory pressure coarsened LOD, evict stale tiles past the release threshold so errorTargetScale can recover.
+        const targetBytes = this.errorTargetScale > 1.001 ?
+            Math.floor(byteBudget * MEMORY_RELEASE_FRACTION * 0.95) :
+            byteBudget;
+        let excessBytes = cachedBytes - targetBytes;
+        let remainingBytes = cachedBytes;
         if (excessTiles <= 0 && excessBytes <= 0) {
-            return;
+            return remainingBytes;
         }
 
         const candidates = [...this.loaded].filter(tile => (!this.imageLayer || tile.depth > 1) && tile !== this.debugPickedTile &&
@@ -2283,7 +2291,9 @@ export class TileManager {
             this.unloadTile(tile);
             excessTiles--;
             excessBytes -= bytes;
+            remainingBytes -= bytes;
         }
+        return remainingBytes;
     }
 
     private unloadTile(tile: Tile) {

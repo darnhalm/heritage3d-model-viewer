@@ -231,6 +231,21 @@ export const MorphSlider = (props: {
     </Container>;
 };
 
+/**
+ * Sync native full-text tooltips on a PCUI SelectInput's value box and dropdown option labels.
+ *
+ * @param root - Root DOM node of the PCUI SelectInput.
+ * @param selectedLabel - Full label of the currently selected option.
+ */
+export const syncSelectInputTooltips = (root: HTMLElement | null | undefined, selectedLabel: string) => {
+    if (!root) return;
+    const valueContainer = root.querySelector<HTMLElement>('.pcui-select-input-container-value');
+    if (valueContainer) valueContainer.title = selectedLabel;
+    root.querySelectorAll<HTMLElement>('.pcui-select-input-list > .pcui-label').forEach((item) => {
+        item.title = item.textContent ?? '';
+    });
+};
+
 export const Select = (props: {
     label: string,
     value: SelectValue,
@@ -240,9 +255,17 @@ export const Select = (props: {
     enabled?: boolean,
     selectKey?: string }) => {
 
+    const selectRef = React.useRef<SelectInput>(null);
+    const selectedLabel = props.options.find(option => option.v === props.value)?.t ?? '';
+
+    React.useEffect(() => {
+        syncSelectInputTooltips(selectRef.current?.element?.dom as HTMLElement | undefined, selectedLabel);
+    }, [props.options, selectedLabel]);
+
     return <Container class='panel-option' enabled={props.enabled ?? true}>
         <PanelLabel text={props.label} />
         <SelectInput
+            ref={selectRef}
             key={props.selectKey}
             class='panel-value'
             type={props.type}

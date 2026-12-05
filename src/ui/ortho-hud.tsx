@@ -55,8 +55,8 @@ export const OrthoHud = ({ observerData, setProperty }: {
     }[filter], lang);
 
     const aspect = Math.max(0.25, Math.min(4, state.aspect || 1));
-    const vw = Math.min(100, Math.max(6, state.nw * 100));
-    const vh = Math.min(100, Math.max(6, state.nh * 100));
+    const vw = Math.min(100, Math.max(0, state.nw * 100));
+    const vh = Math.min(100, Math.max(0, state.nh * 100));
     const vx = Math.min(100 - vw, Math.max(0, state.nx * 100 - vw / 2));
     const vy = Math.min(100 - vh, Math.max(0, state.ny * 100 - vh / 2));
 
@@ -81,7 +81,7 @@ export const OrthoHud = ({ observerData, setProperty }: {
                 >
                     <div
                         ref={mapRef}
-                        className={`ortho-minimap-surface${aspect < 1 ? ' is-portrait' : ''}`}
+                        className={`ortho-minimap-surface${aspect < 1.35 ? ' is-portrait' : ''}`}
                         style={{
                             aspectRatio: String(aspect),
                             ...(previewUrl ? { backgroundImage: `url("${previewUrl}")` } : {})
@@ -106,7 +106,12 @@ export const OrthoHud = ({ observerData, setProperty }: {
                     >
                         <div
                             className='ortho-minimap-viewport'
-                            style={{ left: `${vx}%`, top: `${vy}%`, width: `${vw}%`, height: `${vh}%` }}
+                            style={{
+                                left: `min(${vx}%, calc(100% - 4px))`,
+                                top: `min(${vy}%, calc(100% - 4px))`,
+                                width: `${vw}%`,
+                                height: `${vh}%`
+                            }}
                         />
                     </div>
                 </div>
