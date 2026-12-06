@@ -1343,6 +1343,8 @@ class Viewer {
 
     private tilePriorityBeforeWalk: 'default' | 'foveated' | 'cursor' | 'surface' = 'default';
 
+    private tilePriorityBefore2d: 'default' | 'foveated' | 'cursor' | 'surface' = 'default';
+
     microphoneController: MicrophoneController;
 
     settingsService: SettingsService;
@@ -2347,6 +2349,10 @@ class Viewer {
             this.pointerFocus.y = event.clientY - rect.top;
             this.pointerFocus.at = performance.now();
             this.pointerFocus.over = true;
+            if (this.orthoCanvas && this.observer.get('camera.tilePriority') === 'cursor' &&
+                (this.observer.get('debug.tileDebug') || this.observer.get('debug.tileOrderLabels') || this.observer.get('debug.tileIdLabels'))) {
+                this.renderNextFrame();
+            }
         }, { passive: true });
         this.canvas.addEventListener('pointerleave', () => {
             this.pointerFocus.over = false;
@@ -3492,8 +3498,13 @@ class Viewer {
                 }
             },
             'camera.tilePriority': (priority: string) => {
+                if (priority === '2d' && !this.orthoCanvas) {
+                    this.observer.set('camera.tilePriority', this.tilePriorityBefore2d);
+                    return;
+                }
                 if (priority === 'default' || priority === 'foveated' || priority === 'cursor' || priority === 'surface') {
                     this.tilePriorityBeforeWalk = priority;
+                    this.tilePriorityBefore2d = priority;
                 }
                 this.renderNextFrame();
             },
@@ -9299,6 +9310,9 @@ class Viewer {
             this.observer.set('scene.imagePreview', '');
             this.picker.planePick = undefined;
             this.cameraControls.mode = 'orbit';
+            if (this.observer.get('camera.tilePriority') === '2d') {
+                this.observer.set('camera.tilePriority', this.tilePriorityBefore2d);
+            }
             this.setCameraProjection(false);
             this.multiframe.enabled = !!this.observer.get('camera.hq') && !this.observer.get('camera.taa');
             this.multiframe.sharpness = this.observer.get('camera.sharpness');
@@ -9328,6 +9342,11 @@ class Viewer {
         publishView();
         this.picker.planePick = (x, y) => this.orthoCanvas?.pick(x, y) ?? null;
         this.cameraControls.mode = '2d';
+        const prevPriority = this.observer.get('camera.tilePriority');
+        if (prevPriority === 'default' || prevPriority === 'foveated' || prevPriority === 'cursor' || prevPriority === 'surface') {
+            this.tilePriorityBefore2d = prevPriority;
+        }
+        this.observer.set('camera.tilePriority', '2d');
         this.observer.set('camera.ortho', true);
         this.observer.set('measure.unitScale', 1);
         this.observer.set('measure.calibrated', true);
@@ -11703,8 +11722,9 @@ class Viewer {
             foveated: 'Center of view first',
             cursor: 'Under the cursor first',
             surface: 'Around the grab point first',
-            walk: 'Walk mode' } as Record<string, string>)[order] ?? order;
-        const navigationKey = ({ orbit: 'Orbit mode', fly: 'Fly mode', walk: 'Walk mode' } as Record<string, string>)[navigation] ?? navigation;
+            walk: 'Walk mode',
+            '2d': '2D mode' } as Record<string, string>)[order] ?? order;
+        const navigationKey = ({ orbit: 'Orbit mode', fly: 'Fly mode', walk: 'Walk mode', '2d': '2D mode' } as Record<string, string>)[navigation] ?? navigation;
         const flags = [
             this.observer.get('debug.tileRecording') ? 'RECORDING' :
                 (this.observer.get('debug.tileFreeze') ? 'TIMELINE' : ''),
@@ -11782,10 +11802,12 @@ class Viewer {
      */
     private updateTileOrderLabels() {
         // Не требуем включённых границ тайлов: номера — самостоятельный режим, и смотреть их
-        // поверх чистой сцены обычно удобнее, чем поверх сетки рамок.
+        // поверх чистой сцены обычно удобнее, чем поверх сетки рамок. В 2D-режиме при
+        // отладке границ тайлов здесь же рисуется эллипс приоритета фокуса.
         const showIds = !!this.observer.get('debug.tileIdLabels');
-        const enabled = !!this.tileManager &&
-            (!!this.observer.get('debug.tileOrderLabels') || showIds);
+        const showOrder = !!this.observer.get('debug.tileOrderLabels');
+        const show2dFocus = !!this.orthoCanvas && !!this.observer.get('debug.tileDebug');
+        const enabled = !!this.tileManager && (showOrder || showIds || show2dFocus);
 
         if (!enabled) {
             if (this.tileOrderCanvas) this.tileOrderCanvas.style.display = 'none';
@@ -11825,6 +11847,48 @@ class Viewer {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.clearRect(0, 0, width, height);
 
+        if (this.orthoCanvas) {
+            const order = String(this.observer.get('camera.tilePriority') ?? '2d');
+            const lang = this.observer.get('ui.language');
+            ctx.save();
+            const badgeText = order === 'default' ? t('2D · uniform', lang) :
+                (order === 'cursor' ? t('2D · cursor', lang) : t('2D · center', lang));
+            let badgeX = width * 0.5;
+            let badgeY = 16;
+            if (order === '2d' || order === 'foveated' || order === 'cursor') {
+                const pointerFresh = this.pointerFocus.over && performance.now() - this.pointerFocus.at < CURSOR_FOCUS_STALE_MS;
+                const cx = order === 'cursor' && pointerFresh ? this.pointerFocus.x : width * 0.5;
+                const cy = order === 'cursor' && pointerFresh ? this.pointerFocus.y : height * 0.5;
+                const rx = width * 0.25;
+                const ry = height * 0.25;
+                ctx.strokeStyle = 'rgba(232, 163, 61, 0.88)';
+                ctx.lineWidth = 1.5;
+                ctx.setLineDash([6, 4]);
+                ctx.beginPath();
+                ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+                ctx.stroke();
+                ctx.setLineDash([]);
+                badgeX = Math.max(52, Math.min(width - 52, cx));
+                badgeY = Math.max(16, cy - ry - 12);
+            }
+            ctx.font = '600 11px ui-monospace, Menlo, monospace';
+            const badgeW = ctx.measureText(badgeText).width + 12;
+            const badgeH = 18;
+            ctx.fillStyle = 'rgba(20, 24, 28, 0.78)';
+            ctx.beginPath();
+            ctx.roundRect(badgeX - badgeW * 0.5, badgeY - badgeH * 0.5, badgeW, badgeH, 4);
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(232, 163, 61, 0.75)';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            ctx.fillStyle = '#ffd58d';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(badgeText, badgeX, badgeY);
+            ctx.restore();
+        }
+
+        if (!showOrder && !showIds) return;
         this.tileManager?.collectOrderLabels(this.tileOrderLabels);
         if (this.tileOrderLabels.length === 0) return;
 

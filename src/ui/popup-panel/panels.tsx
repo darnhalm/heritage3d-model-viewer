@@ -341,29 +341,7 @@ const CURSOR_WAYPOINTS = [
  * @param props.mode - Выбранный режим очереди.
  * @returns Канвас с проигрыванием очереди.
  */
-const WalkTileIllustration = React.memo(({ lang }: { lang?: string }) => (
-    <svg viewBox='0 0 320 144' className='tile-order-illustration walk-tile-illustration' role='img'
-        aria-label={t('Walking tile loading: support underfoot, path ahead and surroundings.', lang)}>
-        <rect width='320' height='144' rx='6' fill='#202427' />
-        {Array.from({ length: 180 }, (_, i) => {
-            const x = i % 18, y = Math.floor(i / 18);
-            const radius = Math.hypot((x - 8.5) / 1.4, y - 6.3);
-            const support = radius < 1.45;
-            const ahead = Math.abs(x - 8.5) < 2 && y > 0 && y < 6;
-            const surrounding = radius < 4.7;
-            return <rect key={i} x={8 + x * 17} y={8 + y * 12} width='15' height='10' rx='1'
-                fill={support ? '#e8a33d' : ahead ? '#79bca0' : surrounding ? '#568fad' : '#343d43'}
-                opacity={support || ahead ? 0.95 : surrounding ? 0.6 : 0.45} />;
-        })}
-        <path d='M160 89 L126 26 Q160 10 194 26 Z' fill='#fff' fillOpacity='.09' stroke='#fff' strokeOpacity='.3' strokeDasharray='3 3' />
-        <ellipse cx='160' cy='89' rx='105' ry='50' fill='none' stroke='#86bad6' strokeOpacity='.55' strokeDasharray='4 4' />
-        <ellipse cx='160' cy='89' rx='31' ry='17' fill='none' stroke='#ffd58d' strokeWidth='1.5' />
-        <path d='M160 74 V39 M154 46 L160 38 L166 46' fill='none' stroke='#c6f5dc' strokeWidth='2' strokeLinecap='round' />
-        <circle cx='160' cy='89' r='7' fill='#fff' stroke='#252c30' strokeWidth='3' />
-    </svg>
-));
-
-const TileOrderIllustration = (props: { mode: string; lang?: string }) => {
+const WalkTileIllustration = React.memo(({ lang }: { lang?: string }) => {
     const ref = React.useRef<HTMLCanvasElement>(null);
 
     React.useEffect(() => {
@@ -371,6 +349,174 @@ const TileOrderIllustration = (props: { mode: string; lang?: string }) => {
         const ctx = canvas?.getContext('2d');
         if (!canvas || !ctx) return;
 
+        const COLS = 18, ROWS = 10;
+        const W = canvas.width, H = canvas.height;
+        const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const pathAt = (t: number) => {
+            // Плавный маршрут прогулки: пешеход идёт по дуге, а зоны опоры и упреждения
+            // перестраиваются вокруг него по ходу движения.
+            const angle = (t * Math.PI * 2) - Math.PI * 0.5;
+            const px = 160 + Math.sin(angle) * 62;
+            const py = 74 + Math.sin(angle * 2) * 10;
+            const dx = Math.cos(angle) * 62 * Math.PI * 2;
+            const dy = Math.cos(angle * 2) * 20 * Math.PI * 2;
+            const len = Math.max(1e-4, Math.hypot(dx, dy));
+            return { px, py, vx: dx / len, vy: dy / len };
+        };
+
+        const renderPose = (t: number, phase: number) => {
+            const { px, py, vx, vy } = pathAt(t);
+            const rx = -vy, ry = vx;
+            const aheadX = px + vx * 42;
+            const aheadY = py + vy * 42;
+
+            ctx.clearRect(0, 0, W, H);
+            ctx.fillStyle = '#202427';
+            ctx.beginPath();
+            ctx.roundRect(0, 0, W, H, 6);
+            ctx.fill();
+
+            // Опора под ногами всегда горит ярко (высший приоритет), коридор упреждения
+            // и окружение плавно перестраиваются и пульсируют по ходу шага.
+            for (let r = 0; r < ROWS; r++) {
+                for (let c = 0; c < COLS; c++) {
+                    const cx = 8 + c * 17 + 7.5;
+                    const cy = 8 + r * 12 + 5;
+                    const dx = cx - px;
+                    const dy = cy - py;
+                    const dist = Math.hypot(dx, dy);
+                    const along = dx * vx + dy * vy;
+                    const side = Math.abs(dx * rx + dy * ry);
+                    const distAhead = Math.hypot(cx - aheadX, cy - aheadY);
+
+                    const support = dist < 23;
+                    const ahead = !support && ((along > 6 && along < 64 && side < 18) || distAhead < 22);
+                    const surrounding = !support && !ahead && dist < 58;
+
+                    let fill = '#343d43';
+                    let alpha = 0.45;
+                    if (support) {
+                        fill = '#e8a33d';
+                        alpha = 0.96;
+                    } else if (ahead) {
+                        const wave = 0.72 + 0.25 * Math.sin(phase - Math.max(0, along) * 0.08);
+                        fill = '#79bca0';
+                        alpha = wave;
+                    } else if (surrounding) {
+                        const fade = Math.max(0.35, 0.78 - dist / 110);
+                        fill = '#568fad';
+                        alpha = fade;
+                    }
+                    ctx.fillStyle = fill;
+                    ctx.globalAlpha = alpha;
+                    ctx.fillRect(8 + c * 17, 8 + r * 12, 15, 10);
+                }
+            }
+            ctx.globalAlpha = 1;
+
+            // Конус взгляда/движения.
+            const dirAngle = Math.atan2(vy, vx);
+            ctx.save();
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
+            ctx.lineWidth = 1;
+            ctx.setLineDash([3, 3]);
+            ctx.beginPath();
+            ctx.moveTo(px, py);
+            ctx.arc(px, py, 64, dirAngle - 0.42, dirAngle + 0.42);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+
+            // Сфера окружения.
+            ctx.strokeStyle = 'rgba(134, 186, 214, 0.58)';
+            ctx.setLineDash([4, 4]);
+            ctx.beginPath();
+            ctx.ellipse(px, py, 58, 42, 0, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            // Область упреждения по вектору скорости.
+            ctx.strokeStyle = 'rgba(121, 188, 160, 0.78)';
+            ctx.setLineDash([3, 3]);
+            ctx.beginPath();
+            ctx.arc(aheadX, aheadY, 20, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            // Жёсткое кольцо опоры под ногами.
+            ctx.strokeStyle = '#ffd58d';
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.ellipse(px, py, 23, 15, 0, 0, Math.PI * 2);
+            ctx.stroke();
+
+            // Стрелка направления движения.
+            const tipX = px + vx * 34;
+            const tipY = py + vy * 34;
+            ctx.strokeStyle = '#c6f5dc';
+            ctx.lineWidth = 2;
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            ctx.beginPath();
+            ctx.moveTo(px + vx * 9, py + vy * 9);
+            ctx.lineTo(tipX, tipY);
+            ctx.moveTo(tipX - vx * 6 + rx * 4.5, tipY - vy * 6 + ry * 4.5);
+            ctx.lineTo(tipX, tipY);
+            ctx.lineTo(tipX - vx * 6 - rx * 4.5, tipY - vy * 6 - ry * 4.5);
+            ctx.stroke();
+
+            // Маркер пешехода.
+            ctx.fillStyle = '#ffffff';
+            ctx.strokeStyle = '#252c30';
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.arc(px, py, 6, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+            ctx.restore();
+        };
+
+        if (reduced) {
+            renderPose(0, 0);
+            return;
+        }
+
+        let raf = 0;
+        const start = performance.now();
+        const PERIOD_MS = 5200;
+        const tick = (now: number) => {
+            const elapsed = now - start;
+            const t = (elapsed % PERIOD_MS) / PERIOD_MS;
+            const phase = (elapsed * 0.006) % (Math.PI * 2);
+            renderPose(t, phase);
+            raf = window.requestAnimationFrame(tick);
+        };
+        raf = window.requestAnimationFrame(tick);
+        return () => window.cancelAnimationFrame(raf);
+    }, []);
+
+    return (
+        <canvas
+            ref={ref}
+            width={320}
+            height={144}
+            className='tile-order-illustration walk-tile-illustration'
+            role='img'
+            aria-label={t('Walking tile loading: support underfoot, path ahead and surroundings.', lang)}
+        />
+    );
+});
+
+const TileOrderIllustration = (props: { mode: string; is2d?: boolean; lang?: string }) => {
+    const ref = React.useRef<HTMLCanvasElement>(null);
+
+    React.useEffect(() => {
+        const canvas = ref.current;
+        const ctx = canvas?.getContext('2d');
+        if (!canvas || !ctx) return;
+
+        const is2d = !!props.is2d || props.mode === '2d';
         const COLS = 16, ROWS = 8, CONE = 0.24;
         const W = canvas.width, H = canvas.height;
         const cw = W / COLS, ch = H / ROWS;
@@ -380,16 +526,23 @@ const TileOrderIllustration = (props: { mode: string; lang?: string }) => {
             for (let c = 0; c < COLS; c++) {
                 const i = r * COLS + c;
                 const noise = Math.abs(Math.sin(i * 12.9898 + 4.1414) * 43758.5453 % 1);
-                // Верх кадра дальше от камеры: грубость на экране падает с расстоянием.
-                const distance = 1 + (ROWS - 1 - r) * 1.3;
-                cells.push({
-                    c,
-                    r,
-                    x: (c + 0.5) / COLS,
-                    y: (r + 0.5) / ROWS,
-                    distance,
-                    sse: (0.4 + noise * 1.6) / distance
-                });
+                if (is2d) {
+                    const x = (c + 0.5) / COLS;
+                    const y = (r + 0.5) / ROWS;
+                    const radial = Math.hypot(x - 0.5, (y - 0.5) * 0.5);
+                    cells.push({ c, r, x, y, distance: 1 + radial * 0.01, sse: 1 + noise * 0.05 });
+                } else {
+                    // Верх кадра дальше от камеры: грубость на экране падает с расстоянием.
+                    const distance = 1 + (ROWS - 1 - r) * 1.3;
+                    cells.push({
+                        c,
+                        r,
+                        x: (c + 0.5) / COLS,
+                        y: (r + 0.5) / ROWS,
+                        distance,
+                        sse: (0.4 + noise * 1.6) / distance
+                    });
+                }
             }
         }
 
@@ -411,6 +564,11 @@ const TileOrderIllustration = (props: { mode: string; lang?: string }) => {
                 const ca = central(a, focus) ? 1 : 0;
                 const cb = central(b, focus) ? 1 : 0;
                 if (ca !== cb) return cb - ca;
+                if (is2d) {
+                    const da = Math.hypot(a.x - focus.x, (a.y - focus.y) * 0.5);
+                    const db = Math.hypot(b.x - focus.x, (b.y - focus.y) * 0.5);
+                    if (Math.abs(da - db) > 1e-4) return da - db;
+                }
             }
             if (a.sse !== b.sse) return b.sse - a.sse;
             return a.distance - b.distance;
@@ -419,6 +577,11 @@ const TileOrderIllustration = (props: { mode: string; lang?: string }) => {
         const marker: 'arrow' | 'ring' = props.mode === 'surface' ? 'ring' : 'arrow';
         const draw = (seq: OrderCell[], upTo: number, focus: { x: number, y: number } | null, pointer: boolean) => {
             ctx.clearRect(0, 0, W, H);
+            if (is2d) {
+                // Подложка обзорного уровня `rootTile` на всём полотне до догрузки детальных тайлов.
+                ctx.fillStyle = 'rgba(86, 150, 184, 0.16)';
+                ctx.fillRect(0.5, 0.5, W - 1, H - 1);
+            }
             for (let k = 0; k < upTo; k++) {
                 const cell = seq[k];
                 const t = k / (seq.length - 1);
@@ -428,6 +591,17 @@ const TileOrderIllustration = (props: { mode: string; lang?: string }) => {
             ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
             ctx.lineWidth = 1;
             ctx.strokeRect(0.5, 0.5, W - 1, H - 1);
+            if (is2d) {
+                ctx.save();
+                ctx.fillStyle = 'rgba(20, 24, 28, 0.78)';
+                ctx.fillRect(5, 5, 24, 15);
+                ctx.fillStyle = '#ffd58d';
+                ctx.font = '700 10px ui-monospace, Menlo, monospace';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText('2D', 17, 13);
+                ctx.restore();
+            }
 
             if (!focus) return;
             ctx.strokeStyle = 'rgba(232, 163, 61, 0.9)';
@@ -544,7 +718,7 @@ const TileOrderIllustration = (props: { mode: string; lang?: string }) => {
             stopped = true;
             window.clearTimeout(timer);
         };
-    }, [props.mode]);
+    }, [props.mode, props.is2d]);
 
     return props.mode === 'walk' ? <WalkTileIllustration lang={props.lang} /> :
         <canvas ref={ref} width={320} height={120} className='tile-order-illustration' />;
@@ -803,27 +977,36 @@ class InfoPanel extends React.Component <{
                                         value={observerData?.debug?.stats ?? false}
                                         setProperty={(value: boolean) => setProperty('debug.stats', value)}
                                     />
-                                    {scene.isTileset ? (
-                                        <>
-                                            <Label text={t('Tiles', lang)} class='popup-panel-heading' />
-                                            <Select
-                                                label={t('Tile loading order', lang)}
-                                                type='string'
-                                                options={[
-                                                    { v: 'foveated', t: t('Center of view first', lang) },
-                                                    { v: 'cursor', t: t('Under the cursor first', lang) },
-                                                    { v: 'surface', t: t('Around the grab point first', lang) },
-                                                    { v: 'default', t: t('By error and distance', lang) },
-                                                    { v: 'walk', t: t('Walk mode', lang) }
-                                                ]}
-                                                value={String(observerData.camera?.tilePriority ?? 'foveated')}
-                                                setProperty={(value: string) => setProperty('camera.tilePriority', value)}
-                                            />
-                                            {observerData.ui?.active === 'info' && this.state.additionalOpen && (
-                                                <TileOrderIllustration mode={String(observerData.camera?.tilePriority ?? 'foveated')} lang={lang} />
-                                            )}
-                                        </>
-                                    ) : null}
+                                    {scene.isTileset ? (() => {
+                                        const is2d = observerData.camera?.mode === '2d';
+                                        const priorityOptions = is2d ? [
+                                            { v: '2d', t: t('2D mode', lang) },
+                                            { v: 'cursor', t: t('Under the cursor first', lang) },
+                                            { v: 'default', t: t('By error and distance', lang) }
+                                        ] : [
+                                            { v: 'foveated', t: t('Center of view first', lang) },
+                                            { v: 'cursor', t: t('Under the cursor first', lang) },
+                                            { v: 'surface', t: t('Around the grab point first', lang) },
+                                            { v: 'default', t: t('By error and distance', lang) },
+                                            { v: 'walk', t: t('Walk mode', lang) }
+                                        ];
+                                        const priorityValue = String(observerData.camera?.tilePriority ?? (is2d ? '2d' : 'foveated'));
+                                        return (
+                                            <>
+                                                <Label text={t('Tiles', lang)} class='popup-panel-heading' />
+                                                <Select
+                                                    label={t('Tile loading order', lang)}
+                                                    type='string'
+                                                    options={priorityOptions}
+                                                    value={priorityValue}
+                                                    setProperty={(value: string) => setProperty('camera.tilePriority', value)}
+                                                />
+                                                {observerData.ui?.active === 'info' && this.state.additionalOpen && (
+                                                    <TileOrderIllustration mode={priorityValue} is2d={is2d} lang={lang} />
+                                                )}
+                                            </>
+                                        );
+                                    })() : null}
                                 </div>
                             </details>
                         </div>

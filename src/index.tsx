@@ -504,8 +504,8 @@ const loadNavigationCookie = (observer: Observer) => {
         if (PERSISTED_TILE_PRIORITIES.includes(tilePriority)) {
             lastPersistentTilePriority = tilePriority;
             observer.set('camera.tilePriority', tilePriority);
-        } else if (tilePriority === 'walk') {
-            // Older builds stored walking without its preceding ordinary scheme.
+        } else if (tilePriority === 'walk' || tilePriority === '2d') {
+            // Walk/2D priority is automatic only while that mode is active: clear stale cookie value.
             lastPersistentTilePriority = 'default';
             observer.set('camera.tilePriority', 'default');
             saveNavigationCookie(observer);
