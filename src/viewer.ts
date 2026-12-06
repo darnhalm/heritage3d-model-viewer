@@ -127,7 +127,7 @@ import {
     type LazyMaterialVariantPlan,
     type LazyVariantGltfDocument
 } from './lazy-material-variants';
-import { lodColorAbgr, lodColorCss, lodColorRgb } from './lod-palette';
+import { lodColorAbgr, lodColorCss, lodColorRgb, lodContrastTextColor } from './lod-palette';
 import { Multiframe } from './multiframe';
 import { stackedBottom } from './overlay-stack';
 import { Picker } from './picker';
@@ -6002,6 +6002,25 @@ class Viewer {
             this.observer.set('skybox.background', 'Solid Color');
             this.observer.set('skybox.backgroundColor', { r, g, b });
         }
+        if (view.ortho !== undefined && !this.orthoCanvas && this.isOrthographic() !== view.ortho) {
+            this.setCameraProjection(view.ortho);
+        }
+        if (view.hdrExposure !== undefined) {
+            this.observer.set('camera.hdrExposure', view.hdrExposure);
+        }
+        if (view.imageHd !== undefined && this.orthoCanvas) {
+            this.observer.set('scene.imageHd', view.imageHd);
+        }
+        if (view.variant !== undefined && this.observer.get('scene.variant.selected') !== view.variant) {
+            try {
+                const list = JSON.parse(String(this.observer.get('scene.variants.list') ?? '[]'));
+                if (Array.isArray(list) && list.includes(view.variant)) {
+                    this.observer.set('scene.variant.selected', view.variant);
+                }
+            } catch {
+                // Ignore malformed variant lists.
+            }
+        }
     }
 
     /**
@@ -6012,13 +6031,22 @@ class Viewer {
         const position = this.cameraControls.getPosition();
         const focus = this.cameraControls.getFocus();
         const color = this.observer.get('skybox.backgroundColor');
+        const rawExposure = Number(this.observer.get('camera.hdrExposure') ?? 0);
+        const hdrExposure = this.observer.get('runtime.hdrSource') && Number.isFinite(rawExposure) && Math.abs(rawExposure) > 1e-6 ?
+            Math.round(rawExposure * 100) / 100 :
+            undefined;
+        const selectedVariant = String(this.observer.get('scene.variant.selected') ?? '');
         return parseEmbedSceneView(JSON.stringify({
             version: 1,
             camera: this.orthoCanvas ? undefined : { position: position.toArray(), focus: focus.toArray() },
             image2d: this.orthoCanvas ? this.orthoCanvas.getViewState() : undefined,
             sourceFrame: this.tilesetIsGeoscan ? this.tileManager?.getSourceFrame() : undefined,
             fov: this.orthoCanvas ? undefined : this.camera.camera.fov,
-            background: color ? [color.r, color.g, color.b] : undefined
+            background: color ? [color.r, color.g, color.b] : undefined,
+            ortho: !this.orthoCanvas && this.isOrthographic() ? true : undefined,
+            hdrExposure,
+            variant: selectedVariant || undefined,
+            imageHd: this.orthoCanvas && this.observer.get('scene.imageHd') === false ? false : undefined
         }));
     }
 
@@ -12097,11 +12125,9 @@ class Viewer {
             const color = lodColorCss(colorLod);
             // Подпись внутри квадрата: на жёлтом и голубом белый текст не читается,
             // поэтому цвет цифры выбираем по яркости фона.
-            const [r, g, b] = lodColorRgb(colorLod);
-            const luminance = 0.299 * r + 0.587 * g + 0.114 * b;
             swatch.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;' +
                 'width:15px;height:15px;border-radius:3px;font-size:10px;line-height:1;font-weight:700;' +
-                `background:${color};color:${luminance > 0.55 ? '#101010' : '#ffffff'};` +
+                `background:${color};color:${lodContrastTextColor(colorLod)};` +
                 'box-shadow:inset 0 0 0 1px rgba(255,255,255,0.35);';
             swatch.textContent = String(lod);
 

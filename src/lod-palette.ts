@@ -65,4 +65,17 @@ const lodColorCss = (lod: number, qualityMaxDepth?: number): string => {
     return `#${hex(r)}${hex(g)}${hex(b)}`;
 };
 
-export { LOD_PALETTE_SIZE, lodColorRgb, lodColorAbgr, lodColorCss };
+/**
+ * Контрастный цвет текста (`#101010` или `#ffffff`) для подписи поверх плашки LOD.
+ *
+ * @param lod - Номер уровня детализации.
+ * @param qualityMaxDepth - Deepest level of the optional tile-quality scale.
+ * @returns Цвет текста в hex-формате.
+ */
+const lodContrastTextColor = (lod: number, qualityMaxDepth?: number): string => {
+    const [r, g, b] = lodColorRgb(lod, qualityMaxDepth);
+    const luminance = 0.299 * r + 0.587 * g + 0.114 * b;
+    return luminance > 0.55 ? '#101010' : '#ffffff';
+};
+
+export { LOD_PALETTE_SIZE, lodColorRgb, lodColorAbgr, lodColorCss, lodContrastTextColor };

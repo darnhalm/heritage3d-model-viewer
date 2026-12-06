@@ -43,7 +43,7 @@ export const HdrExposureHud = ({ observerData, setProperty, embedded = false, on
     if (!observerData.runtime?.hdrSource) return null;
     if (!embedded) {
         const embed = observerData.ui.embed;
-        if (embed?.enabled && embed.preset === 'minimal') return null;
+        if (embed?.enabled && (embed.hdr === false || embed.preset === 'minimal' || embed.preset === 'none')) return null;
     }
 
     const lang = observerData.ui.language;

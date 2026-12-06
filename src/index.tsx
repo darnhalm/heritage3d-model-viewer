@@ -733,10 +733,10 @@ const main = () => {
         embedPresetParam :
         'full';
     const embedDefaults = {
-        full: { panel: true, poi: true, tour: true, measure: true, info: true, fragment: true, controls: true, hd: true, share: true, cameraMode: true, fullscreen: true, fit: true, reset: true, animAutoplay: true, animControls: true },
-        compact: { panel: false, poi: true, tour: true, measure: false, info: true, fragment: false, controls: true, hd: false, share: false, cameraMode: false, fullscreen: true, fit: true, reset: true, animAutoplay: true, animControls: true },
-        minimal: { panel: false, poi: true, tour: true, measure: false, info: false, fragment: false, controls: false, hd: false, share: false, cameraMode: false, fullscreen: true, fit: false, reset: true, animAutoplay: true, animControls: false },
-        none: { panel: false, poi: false, tour: false, measure: false, info: false, fragment: false, controls: false, hd: false, share: false, cameraMode: false, fullscreen: false, fit: false, reset: false, animAutoplay: true, animControls: false }
+        full: { panel: true, poi: true, tour: true, measure: true, info: true, fragment: true, controls: true, hd: true, hdr: true, minimap: true, share: true, cameraMode: true, fullscreen: true, fit: true, reset: true, animAutoplay: true, animControls: true },
+        compact: { panel: false, poi: true, tour: true, measure: false, info: true, fragment: false, controls: true, hd: false, hdr: true, minimap: true, share: false, cameraMode: false, fullscreen: true, fit: true, reset: true, animAutoplay: true, animControls: true },
+        minimal: { panel: false, poi: true, tour: true, measure: false, info: false, fragment: false, controls: false, hd: false, hdr: false, minimap: false, share: false, cameraMode: false, fullscreen: true, fit: false, reset: true, animAutoplay: true, animControls: false },
+        none: { panel: false, poi: false, tour: false, measure: false, info: false, fragment: false, controls: false, hd: false, hdr: false, minimap: false, share: false, cameraMode: false, fullscreen: false, fit: false, reset: false, animAutoplay: true, animControls: false }
     } as const;
     const embedConfig: NonNullable<ObserverData['ui']['embed']> = {
         enabled: embedEnabled,
@@ -758,6 +758,8 @@ const main = () => {
         fragment: parseBool('fragment', embedDefaults[embedPreset].fragment),
         controls: parseBool('controls', embedDefaults[embedPreset].controls),
         hd: parseBool('hd', embedDefaults[embedPreset].hd),
+        hdr: parseBool('hdr', embedDefaults[embedPreset].hdr),
+        minimap: parseBool('minimap', embedDefaults[embedPreset].minimap),
         share: parseBool('share', embedDefaults[embedPreset].share),
         cameraMode: parseBool('cameraMode', embedDefaults[embedPreset].cameraMode),
         fullscreen: parseBool('fullscreen', embedDefaults[embedPreset].fullscreen),
@@ -782,6 +784,8 @@ const main = () => {
         'fragment',
         'controls',
         'hd',
+        'hdr',
+        'minimap',
         'share',
         'cameraMode',
         'fullscreen',
@@ -1344,7 +1348,7 @@ const main = () => {
                     break;
                 }
                 case 'sceneView': {
-                    if (embedEnabled) viewer.initialEmbedSceneView = parseEmbedSceneView(value);
+                    viewer.initialEmbedSceneView = parseEmbedSceneView(value);
                     break;
                 }
                 case 'cameraFocus': {

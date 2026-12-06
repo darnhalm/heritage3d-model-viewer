@@ -588,6 +588,7 @@ type EmbedGeneratorState = {
     models: boolean,
     saveFov: boolean,
     saveBackground: boolean,
+    saveAppearance: boolean,
     embedType: 'responsive' | 'fixed',
     preset: 'full' | 'compact' | 'minimal' | 'none',
     width: number,
@@ -604,13 +605,15 @@ type EmbedGeneratorState = {
     fragment: boolean,
     controls: boolean,
     hd: boolean,
+    hdr: boolean,
+    minimap: boolean,
     share: boolean,
     cameraMode: boolean,
     animControls: boolean,
     fit: boolean,
     reset: boolean,
     language: 'auto' | 'en' | 'ru' | 'zh',
-    copied: boolean,
+    copied: 'link' | 'embed' | false,
     advancedOpen: boolean,
     codeOpen: boolean
 };
@@ -629,6 +632,8 @@ const SHARE_FLAG_ICONS: Record<string, string> = {
     fragment: 'static/icons/fragment-frame-icon.svg',
     controls: 'static/icons/mouse-icon.svg',
     hd: 'static/icons/hd-icon.svg',
+    hdr: 'static/icons/hdr-icon.svg',
+    minimap: 'static/icons/minimap-icon.svg',
     share: 'static/icons/share-icon.svg',
     cameraMode: 'static/icons/orbit-mode.svg',
     animControls: 'static/icons/embed-play.svg',
@@ -1158,6 +1163,7 @@ class ViewPanel extends React.Component <{
     uiData: ObserverData['ui'],
     measureData: ObserverData['measure'],
     runtimeData: ObserverData['runtime'],
+    cameraData: ObserverData['camera'],
     setProperty: SetProperty }> {
     declare state: EmbedGeneratorState;
 
@@ -1170,6 +1176,8 @@ class ViewPanel extends React.Component <{
         fragment: boolean,
         controls: boolean,
         hd: boolean,
+        hdr: boolean,
+        minimap: boolean,
         share: boolean,
         cameraMode: boolean,
         animControls: boolean,
@@ -1177,13 +1185,13 @@ class ViewPanel extends React.Component <{
         fit: boolean,
         reset: boolean
     }> = {
-            full: { panel: true, poi: true, tour: true, measure: true, info: true, fragment: true, controls: true, hd: true, share: true, cameraMode: true, animControls: true, allowFullscreen: true, fit: true, reset: true },
-            compact: { panel: false, poi: true, tour: true, measure: false, info: true, fragment: false, controls: true, hd: false, share: false, cameraMode: false, animControls: true, allowFullscreen: true, fit: true, reset: true },
-            minimal: { panel: false, poi: true, tour: true, measure: false, info: false, fragment: false, controls: false, hd: false, share: false, cameraMode: false, animControls: false, allowFullscreen: true, fit: false, reset: true },
-            none: { panel: false, poi: false, tour: false, measure: false, info: false, fragment: false, controls: false, hd: false, share: false, cameraMode: false, animControls: false, allowFullscreen: false, fit: false, reset: false }
+            full: { panel: true, poi: true, tour: true, measure: true, info: true, fragment: true, controls: true, hd: true, hdr: true, minimap: true, share: true, cameraMode: true, animControls: true, allowFullscreen: true, fit: true, reset: true },
+            compact: { panel: false, poi: true, tour: true, measure: false, info: true, fragment: false, controls: true, hd: false, hdr: true, minimap: true, share: false, cameraMode: false, animControls: true, allowFullscreen: true, fit: true, reset: true },
+            minimal: { panel: false, poi: true, tour: true, measure: false, info: false, fragment: false, controls: false, hd: false, hdr: false, minimap: false, share: false, cameraMode: false, animControls: false, allowFullscreen: true, fit: false, reset: true },
+            none: { panel: false, poi: false, tour: false, measure: false, info: false, fragment: false, controls: false, hd: false, hdr: false, minimap: false, share: false, cameraMode: false, animControls: false, allowFullscreen: false, fit: false, reset: false }
         };
 
-    get embedSrc() {
+    private buildBaseShareUrl(): URL {
         const url = new URL(window.location.href);
         url.search = '';
         const catalog = this.props.sceneData.representations;
@@ -1205,6 +1213,44 @@ class ViewPanel extends React.Component <{
             }
             url.searchParams.append('load', normalizedUrl);
         });
+        const saved = this.state.savedView;
+        const view: EmbedSceneView = { version: 1 };
+        if (this.state.saveCamera) {
+            if (saved?.camera) {
+                view.camera = saved.camera;
+                if (saved.sourceFrame) view.sourceFrame = saved.sourceFrame;
+            }
+            if (saved?.image2d) view.image2d = saved.image2d;
+            if (saved?.ortho !== undefined) view.ortho = saved.ortho;
+        }
+        if (this.state.saveFov && saved?.fov !== undefined) view.fov = saved.fov;
+        if (this.state.saveBackground && saved?.background) view.background = saved.background;
+        if (this.state.saveAppearance) {
+            if (saved?.hdrExposure !== undefined) view.hdrExposure = saved.hdrExposure;
+            if (saved?.variant !== undefined) view.variant = saved.variant;
+            if (saved?.imageHd !== undefined) view.imageHd = saved.imageHd;
+        }
+        if (view.camera || view.image2d || view.fov !== undefined || view.background ||
+            view.ortho !== undefined || view.hdrExposure !== undefined ||
+            view.variant !== undefined || view.imageHd !== undefined) {
+            url.searchParams.set('sceneView', JSON.stringify(view));
+        }
+        if (this.state.language !== 'auto') {
+            url.searchParams.set('lang', this.state.language);
+        }
+        return url;
+    }
+
+    get shareUrl() {
+        return this.buildBaseShareUrl().toString();
+    }
+
+    get embedSrc() {
+        const url = this.buildBaseShareUrl();
+        const sceneViewParam = url.searchParams.get('sceneView');
+        const langParam = url.searchParams.get('lang');
+        url.searchParams.delete('sceneView');
+        url.searchParams.delete('lang');
         url.searchParams.set('embed', '1');
         url.searchParams.set('ui', this.state.preset);
         url.searchParams.set('panel', this.state.panel ? '1' : '0');
@@ -1217,6 +1263,8 @@ class ViewPanel extends React.Component <{
         url.searchParams.set('fragment', this.state.fragment ? '1' : '0');
         url.searchParams.set('controls', this.state.controls ? '1' : '0');
         url.searchParams.set('hd', this.state.hd ? '1' : '0');
+        url.searchParams.set('hdr', this.state.hdr ? '1' : '0');
+        url.searchParams.set('minimap', this.state.minimap ? '1' : '0');
         url.searchParams.set('share', this.state.share ? '1' : '0');
         url.searchParams.set('cameraMode', this.state.cameraMode ? '1' : '0');
         url.searchParams.set('animControls', this.state.animControls ? '1' : '0');
@@ -1224,20 +1272,7 @@ class ViewPanel extends React.Component <{
         url.searchParams.set('fit', this.state.fit ? '1' : '0');
         url.searchParams.set('reset', this.state.reset ? '1' : '0');
         url.searchParams.set('models', this.state.models ? '1' : '0');
-        const saved = this.state.savedView;
-        const view: EmbedSceneView = { version: 1 };
-        if (this.state.saveCamera) {
-            if (saved?.camera) {
-                view.camera = saved.camera;
-                if (saved.sourceFrame) view.sourceFrame = saved.sourceFrame;
-            }
-            if (saved?.image2d) view.image2d = saved.image2d;
-        }
-        if (this.state.saveFov && saved?.fov !== undefined) view.fov = saved.fov;
-        if (this.state.saveBackground && saved?.background) view.background = saved.background;
-        if (view.camera || view.image2d || view.fov !== undefined || view.background) {
-            url.searchParams.set('sceneView', JSON.stringify(view));
-        }
+        if (sceneViewParam) url.searchParams.set('sceneView', sceneViewParam);
         const parentOrigin = this.state.parentOrigin.trim();
         if (parentOrigin) {
             try {
@@ -1249,8 +1284,8 @@ class ViewPanel extends React.Component <{
                 // Invalid values are omitted; document.referrer remains the runtime fallback.
             }
         }
-        if (this.state.language !== 'auto') {
-            url.searchParams.set('lang', this.state.language);
+        if (langParam) {
+            url.searchParams.set('lang', langParam);
         }
         return url.toString();
     }
@@ -1290,6 +1325,7 @@ class ViewPanel extends React.Component <{
         uiData: ObserverData['ui'],
         measureData: ObserverData['measure'],
         runtimeData: ObserverData['runtime'],
+        cameraData: ObserverData['camera'],
         setProperty: SetProperty
     }) {
         super(props);
@@ -1302,6 +1338,7 @@ class ViewPanel extends React.Component <{
             models: embed?.models ?? preset !== 'none',
             saveFov: true,
             saveBackground: true,
+            saveAppearance: true,
             embedType: 'responsive',
             preset,
             width: 960,
@@ -1318,6 +1355,8 @@ class ViewPanel extends React.Component <{
             fragment: embed?.fragment ?? defaults.fragment,
             controls: embed?.controls ?? defaults.controls,
             hd: embed?.hd ?? defaults.hd,
+            hdr: embed?.hdr ?? defaults.hdr,
+            minimap: embed?.minimap ?? defaults.minimap,
             share: embed?.share ?? defaults.share,
             cameraMode: embed?.cameraMode ?? defaults.cameraMode,
             animControls: embed?.animControls ?? defaults.animControls,
@@ -1334,6 +1373,8 @@ class ViewPanel extends React.Component <{
         sceneData: ObserverData['scene'];
         uiData: ObserverData['ui'];
         measureData: ObserverData['measure'];
+        runtimeData: ObserverData['runtime'];
+        cameraData: ObserverData['camera'];
         setProperty: SetProperty; }>, nextState: Readonly<EmbedGeneratorState>): boolean {
         const a = nextProps;
         const b = this.props;
@@ -1346,6 +1387,13 @@ class ViewPanel extends React.Component <{
         return a.uiData?.active !== b.uiData?.active ||
                a.uiData?.language !== b.uiData?.language ||
                a.measureData?.scaleBar !== b.measureData?.scaleBar ||
+               a.cameraData?.mode !== b.cameraData?.mode ||
+               a.runtimeData?.hdrSource !== b.runtimeData?.hdrSource ||
+               a.sceneData?.image2d !== b.sceneData?.image2d ||
+               a.sceneData?.imageHd !== b.sceneData?.imageHd ||
+               a.cameraData?.ortho !== b.cameraData?.ortho ||
+               a.cameraData?.hdrExposure !== b.cameraData?.hdrExposure ||
+               a.sceneData?.variant?.selected !== b.sceneData?.variant?.selected ||
                JSON.stringify(nextState) !== JSON.stringify(this.state);
     }
 
@@ -1371,6 +1419,8 @@ class ViewPanel extends React.Component <{
             fragment: defaults.fragment,
             controls: defaults.controls,
             hd: defaults.hd,
+            hdr: defaults.hdr,
+            minimap: defaults.minimap,
             share: defaults.share,
             cameraMode: defaults.cameraMode,
             animControls: defaults.animControls,
@@ -1419,21 +1469,29 @@ class ViewPanel extends React.Component <{
                     </div>
                     <Label text={t('Interface elements', lang)} class={['popup-panel-heading', 'share-flags-heading']} />
                     <div className='share-flags-grid'>
-                        <ShareFlagButton flagKey='panel' label={t('Left panel', lang)} on={this.state.panel} lang={lang} onToggle={() => this.setState({ panel: !this.state.panel })} />
-                        <ShareFlagButton flagKey='allowFullscreen' label={t('Fullscreen', lang)} on={this.state.allowFullscreen} lang={lang} onToggle={() => this.setState({ allowFullscreen: !this.state.allowFullscreen })} />
-                        <ShareFlagButton flagKey='poi' label={t('POI', lang)} on={this.state.poi} lang={lang} onToggle={() => this.setState({ poi: !this.state.poi })} />
-                        <ShareFlagButton flagKey='tour' label={t('Tour', lang)} on={this.state.tour} lang={lang} onToggle={() => this.setState({ tour: !this.state.tour })} />
-                        <ShareFlagButton flagKey='measure' label={t('Measure', lang)} on={this.state.measure} lang={lang} onToggle={() => this.setState({ measure: !this.state.measure })} />
-                        <ShareFlagButton flagKey='scaleBar' label={t('Scale bar', lang)} on={this.state.scaleBar} lang={lang} onToggle={() => this.setState({ scaleBar: !this.state.scaleBar })} />
-                        <ShareFlagButton flagKey='info' label={t('Info', lang)} on={this.state.info} lang={lang} onToggle={() => this.setState({ info: !this.state.info })} />
-                        <ShareFlagButton flagKey='fragment' label={t('Fragment view', lang)} on={this.state.fragment} lang={lang} onToggle={() => this.setState({ fragment: !this.state.fragment })} />
-                        <ShareFlagButton flagKey='controls' label={t('Controls', lang)} on={this.state.controls} lang={lang} onToggle={() => this.setState({ controls: !this.state.controls })} />
-                        <ShareFlagButton flagKey='hd' label={t('HD / SD', lang)} on={this.state.hd} lang={lang} onToggle={() => this.setState({ hd: !this.state.hd })} />
-                        <ShareFlagButton flagKey='share' label={t('View & share', lang)} on={this.state.share} lang={lang} onToggle={() => this.setState({ share: !this.state.share })} />
-                        <ShareFlagButton flagKey='cameraMode' label={t('Camera mode', lang)} on={this.state.cameraMode} lang={lang} onToggle={() => this.setState({ cameraMode: !this.state.cameraMode })} />
-                        <ShareFlagButton flagKey='animControls' label={t('Animation controls', lang)} on={this.state.animControls} lang={lang} onToggle={() => this.setState({ animControls: !this.state.animControls })} />
-                        <ShareFlagButton flagKey='fit' label={t('Fit', lang)} on={this.state.fit} lang={lang} onToggle={() => this.setState({ fit: !this.state.fit })} />
-                        <ShareFlagButton flagKey='reset' label={t('Reset', lang)} on={this.state.reset} lang={lang} onToggle={() => this.setState({ reset: !this.state.reset })} />
+                        <ShareFlagButton flagKey='panel' label={t('Left panel', lang)} on={this.state.panel} lang={lang} onToggle={() => this.setState({ panel: !this.state.panel, copied: false })} />
+                        <ShareFlagButton flagKey='allowFullscreen' label={t('Fullscreen', lang)} on={this.state.allowFullscreen} lang={lang} onToggle={() => this.setState({ allowFullscreen: !this.state.allowFullscreen, copied: false })} />
+                        <ShareFlagButton flagKey='poi' label={t('Points & tour', lang)} on={this.state.poi || this.state.tour} lang={lang} onToggle={() => {
+                            const next = !(this.state.poi || this.state.tour);
+                            this.setState({ poi: next, tour: next, copied: false });
+                        }} />
+                        <ShareFlagButton flagKey='measure' label={t('Measure', lang)} on={this.state.measure} lang={lang} onToggle={() => this.setState({ measure: !this.state.measure, copied: false })} />
+                        <ShareFlagButton flagKey='scaleBar' label={t('Scale bar', lang)} on={this.state.scaleBar} lang={lang} onToggle={() => this.setState({ scaleBar: !this.state.scaleBar, copied: false })} />
+                        <ShareFlagButton flagKey='info' label={t('Info', lang)} on={this.state.info} lang={lang} onToggle={() => this.setState({ info: !this.state.info, copied: false })} />
+                        <ShareFlagButton flagKey='fragment' label={t('Fragment view', lang)} on={this.state.fragment} lang={lang} onToggle={() => this.setState({ fragment: !this.state.fragment, copied: false })} />
+                        <ShareFlagButton flagKey='controls' label={t('Controls', lang)} on={this.state.controls} lang={lang} onToggle={() => this.setState({ controls: !this.state.controls, copied: false })} />
+                        <ShareFlagButton flagKey='hd' label={t('HD / SD', lang)} on={this.state.hd} lang={lang} onToggle={() => this.setState({ hd: !this.state.hd, copied: false })} />
+                        {!!this.props.runtimeData?.hdrSource && (
+                            <ShareFlagButton flagKey='hdr' label='HDR (EV)' on={this.state.hdr} lang={lang} onToggle={() => this.setState({ hdr: !this.state.hdr, copied: false })} />
+                        )}
+                        {this.props.cameraData?.mode === '2d' && !!this.props.sceneData.image2d && (
+                            <ShareFlagButton flagKey='minimap' label={t('Minimap', lang)} on={this.state.minimap} lang={lang} onToggle={() => this.setState({ minimap: !this.state.minimap, copied: false })} />
+                        )}
+                        <ShareFlagButton flagKey='share' label={t('View & share', lang)} on={this.state.share} lang={lang} onToggle={() => this.setState({ share: !this.state.share, copied: false })} />
+                        <ShareFlagButton flagKey='cameraMode' label={t('Camera mode', lang)} on={this.state.cameraMode} lang={lang} onToggle={() => this.setState({ cameraMode: !this.state.cameraMode, copied: false })} />
+                        <ShareFlagButton flagKey='animControls' label={t('Animation controls', lang)} on={this.state.animControls} lang={lang} onToggle={() => this.setState({ animControls: !this.state.animControls, copied: false })} />
+                        <ShareFlagButton flagKey='fit' label={t('Fit', lang)} on={this.state.fit} lang={lang} onToggle={() => this.setState({ fit: !this.state.fit, copied: false })} />
+                        <ShareFlagButton flagKey='reset' label={t('Reset', lang)} on={this.state.reset} lang={lang} onToggle={() => this.setState({ reset: !this.state.reset, copied: false })} />
                     </div>
                     <button
                         type='button'
@@ -1465,6 +1523,11 @@ class ViewPanel extends React.Component <{
                                 label={t('Save background color', lang)}
                                 value={this.state.saveBackground}
                                 setProperty={(value: boolean) => this.setState({ saveBackground: value, copied: false })}
+                            />
+                            <Toggle
+                                label={t('Save HDR & variant', lang)}
+                                value={this.state.saveAppearance}
+                                setProperty={(value: boolean) => this.setState({ saveAppearance: value, copied: false })}
                             />
                             <Toggle
                                 label={t('Autoplay', lang)}
@@ -1521,18 +1584,34 @@ class ViewPanel extends React.Component <{
                     ) : null}
                     <div id='copy-embed-row'>
                         <Button
+                            id='copy-link-button'
+                            class='secondary'
+                            text={t('Copy Link', lang)}
+                            onClick={() => {
+                                if (navigator.clipboard && window.isSecureContext) {
+                                    navigator.clipboard.writeText(this.shareUrl);
+                                    this.setState({ copied: 'link' });
+                                    window.setTimeout(() => this.setState({ copied: false }), 2000);
+                                }
+                            }}
+                        />
+                        <Button
                             id='copy-embed-button'
                             class='secondary'
                             text={t('Copy Embed Code', lang)}
                             onClick={() => {
                                 if (navigator.clipboard && window.isSecureContext) {
                                     navigator.clipboard.writeText(this.embedCode);
-                                    this.setState({ copied: true });
+                                    this.setState({ copied: 'embed' });
                                     window.setTimeout(() => this.setState({ copied: false }), 2000);
                                 }
                             }}
                         />
-                        {this.state.copied && <span className='metadata-saved-feedback'>✓ {t('Copied', lang)}</span>}
+                        {this.state.copied && (
+                            <span className='metadata-saved-feedback'>
+                                ✓ {t(this.state.copied === 'link' ? 'Link copied' : 'Copied', lang)}
+                            </span>
+                        )}
                     </div>
                     <button
                         type='button'

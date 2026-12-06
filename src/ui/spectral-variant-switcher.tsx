@@ -60,7 +60,9 @@ const spreadPositions = (variants: VariantDot[]): Map<string, number> => {
 
 const SpectralVariantSwitcher = (props: { observerData: ObserverData; setProperty: SetProperty }) => {
     const [tooltip, setTooltip] = React.useState('');
+    const embed = props.observerData.ui?.embed;
     const names = parseNames(props.observerData.scene?.variants?.list);
+    if (embed?.enabled && (embed.models === false || embed.preset === 'minimal' || embed.preset === 'none')) return null;
     if (names.length === 0) return null;
 
     const selected = props.observerData.scene?.variant?.selected ?? '';

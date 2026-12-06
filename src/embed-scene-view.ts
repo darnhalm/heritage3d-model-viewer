@@ -21,6 +21,10 @@ export type EmbedSceneView = {
     sourceFrame?: SourceFrame;
     fov?: number;
     background?: [number, number, number];
+    ortho?: boolean;
+    hdrExposure?: number;
+    variant?: string;
+    imageHd?: boolean;
 };
 
 export function parseEmbedSceneView(value: string | null): EmbedSceneView | null {
@@ -60,7 +64,17 @@ export function parseEmbedSceneView(value: string | null): EmbedSceneView | null
         }
         if (typeof data.fov === 'number' && Number.isFinite(data.fov) && data.fov >= 1 && data.fov <= 179) result.fov = data.fov;
         if (triple(data.background) && data.background.every((n: number) => n >= 0 && n <= 1)) result.background = data.background;
-        return result.camera || result.image2d || result.fov !== undefined || result.background ? result : null;
+        if (typeof data.ortho === 'boolean') result.ortho = data.ortho;
+        if (typeof data.hdrExposure === 'number' && Number.isFinite(data.hdrExposure) && data.hdrExposure >= -16 && data.hdrExposure <= 16) {
+            result.hdrExposure = data.hdrExposure;
+        }
+        if (typeof data.variant === 'string' && data.variant.length > 0 && data.variant.length <= 128) {
+            result.variant = data.variant;
+        }
+        if (typeof data.imageHd === 'boolean') result.imageHd = data.imageHd;
+        return result.camera || result.image2d || result.fov !== undefined || result.background ||
+            result.ortho !== undefined || result.hdrExposure !== undefined ||
+            result.variant !== undefined || result.imageHd !== undefined ? result : null;
     } catch {
         return null;
     }

@@ -36,7 +36,7 @@ export const OrthoHud = ({ observerData, setProperty }: {
 
     if (observerData.camera.mode !== '2d' || !observerData.scene.image2d) return null;
     const embed = observerData.ui.embed;
-    if (embed?.enabled && embed.preset === 'minimal') return null;
+    if (embed?.enabled && (embed.minimap === false || embed.preset === 'minimal' || embed.preset === 'none')) return null;
     const state = parseHudState(observerData.scene.imageView);
     if (!state) return null;
 

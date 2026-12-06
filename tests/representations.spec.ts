@@ -41,7 +41,8 @@ test('manifest models preserve their alignment and camera and remain available i
     const view = await page.evaluate(() => (window as any).viewer.getEmbedSceneView());
     await expect(page.locator('.viewport-representation-lod-strip')).toBeVisible();
     await expect.poll(() => page.locator('.viewport-representation-lod-segment').count()).toBeGreaterThan(0);
-    expect((await page.locator('.viewport-representation-lod-strip').boundingBox())!.height).toBe(6);
+    expect((await page.locator('.viewport-representation-lod-strip').boundingBox())!.height).toBe(12);
+    await expect(page.locator('.viewport-representation-lod-label').first()).toHaveText(/^\d+$/);
     await page.locator('#panel-toggle').click();
     const panel = page.locator('#representations-panel');
     await expect(panel).toBeVisible();

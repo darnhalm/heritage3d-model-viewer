@@ -78,6 +78,8 @@ export interface ObserverData {
             fragment: boolean,
             controls: boolean,
             hd: boolean,
+            hdr?: boolean,
+            minimap?: boolean,
             share: boolean,
             cameraMode: boolean,
             fullscreen: boolean,

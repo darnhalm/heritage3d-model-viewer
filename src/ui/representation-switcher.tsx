@@ -2,7 +2,7 @@ import { Container, Label, SelectInput } from '@playcanvas/pcui/react';
 import React from 'react';
 
 import { t } from '../i18n/translations';
-import { lodColorCss } from '../lod-palette';
+import { lodColorCss, lodContrastTextColor } from '../lod-palette';
 import type { SceneRepresentation } from '../representations';
 import { ObserverData } from '../types';
 import { syncSelectInputTooltips } from './components';
@@ -100,8 +100,15 @@ const RepresentationSwitcher = (props: { observerData: ObserverData }) => {
                     <span
                         key={lod}
                         className='viewport-representation-lod-segment'
-                        style={{ flexGrow: count, backgroundColor: lodColorCss(lod) }}
-                    />
+                        title={`LOD ${lod}: ${count}`}
+                        style={{
+                            flexGrow: count,
+                            backgroundColor: lodColorCss(lod),
+                            color: lodContrastTextColor(lod)
+                        }}
+                    >
+                        <span className='viewport-representation-lod-label'>{lod}</span>
+                    </span>
                 )) : <span className='viewport-representation-lod-pending' />}
             </div>
             {!!state?.loading && (

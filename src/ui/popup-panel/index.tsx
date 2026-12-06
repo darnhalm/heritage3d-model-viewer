@@ -116,7 +116,7 @@ const PopupPanelControls = (props: { observerData: ObserverData, setProperty: Se
         <InfoPanel setProperty={props.setProperty} observerData={props.observerData} />
         <MeasurementsPanel setProperty={props.setProperty} observerData={props.observerData} />
         <FragmentPanel setProperty={props.setProperty} observerData={props.observerData} />
-        <ViewPanel setProperty={props.setProperty} sceneData={props.observerData.scene} uiData={props.observerData.ui} measureData={props.observerData.measure} runtimeData={props.observerData.runtime}/>
+        <ViewPanel setProperty={props.setProperty} sceneData={props.observerData.scene} uiData={props.observerData.ui} measureData={props.observerData.measure} runtimeData={props.observerData.runtime} cameraData={props.observerData.camera}/>
     </>);
 };
 
@@ -223,6 +223,7 @@ class PopupButtonControls extends React.Component <{ observerData: ObserverData,
         const image = cameraMode === '2d';
         const hd = image ? this.props.observerData.scene.imageHd : this.props.observerData.camera.hq;
         const showHdButton = !(embed?.enabled) || embed.hd;
+        const showHdrButton = !(embed?.enabled) || (embed.hdr !== false && embed.preset !== 'minimal' && embed.preset !== 'none');
         const showShareButton = !(embed?.enabled) || embed.share;
         const showCameraModeButton = !(embed?.enabled) || embed.cameraMode;
         const showFragmentButton = !!this.props.observerData.scene.isTileset && (!(embed?.enabled) || embed.fragment);
@@ -259,7 +260,7 @@ class PopupButtonControls extends React.Component <{ observerData: ObserverData,
                         }}
                     />
                 ))}</React.Fragment>}
-                {showHdButton && this.props.observerData.runtime.hdrSource && (
+                {showHdrButton && this.props.observerData.runtime.hdrSource && (
                     <HdrToolbarControl
                         key='hdr'
                         observerData={this.props.observerData}
