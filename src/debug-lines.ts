@@ -6,6 +6,7 @@ import {
     FUNC_GREATER,
     PRIMITIVE_LINES,
     PRIMITIVE_TRIANGLES,
+    PROJECTION_ORTHOGRAPHIC,
     SEMANTIC_BLENDINDICES,
     SEMANTIC_BLENDWEIGHT,
     SEMANTIC_NORMAL,
@@ -226,6 +227,8 @@ function debugShaderArgs(uniqueName: string) {
 class DebugLines {
     app: App;
 
+    camera: Entity;
+
     mesh: Mesh;
 
     meshInstances: MeshInstance[];
@@ -292,6 +295,7 @@ class DebugLines {
         }
 
         this.app = app;
+        this.camera = camera;
         this.mesh = mesh;
 
         this.vertexFormat = vertexFormat;
@@ -529,6 +533,8 @@ class DebugLines {
 class DebugSolid {
     app: App;
 
+    camera: Entity;
+
     mesh: Mesh;
 
     meshInstance: MeshInstance;
@@ -575,6 +581,7 @@ class DebugSolid {
         debugLayerFront.addMeshInstances([instance], true);
 
         this.app = app;
+        this.camera = camera;
         this.mesh = mesh;
         this.meshInstance = instance;
         this.vertexCursor = 0;
@@ -715,6 +722,16 @@ class DebugSolid {
         this.quad(farCorners[0], farCorners[1], farCorners[2], farCorners[3], capClr);
     }
 
+    private effectiveDistance(dist: number): number {
+        const cam = this.camera?.camera;
+        if (!cam || cam.projection !== PROJECTION_ORTHOGRAPHIC) {
+            return dist;
+        }
+        const tanHalf = Math.tan(0.5 * (cam.fov || 65) * Math.PI / 180);
+        const verticalTan = cam.horizontalFov ? tanHalf / Math.max(1e-4, cam.aspectRatio || 1) : tanHalf;
+        return cam.orthoHeight / Math.max(1e-4, verticalTan);
+    }
+
     // Толстая линия p0→p1 как повёрнутая к камере лента шириной ~`width·dist` (постоянная в
     // пикселях). Ширина растёт с расстоянием, поэтому на экране толщина примерно одинаковая.
     private thickLine(p0: Vec3, p1: Vec3, camPos: Vec3, width: number, clr: number): void {
@@ -732,7 +749,7 @@ class DebugSolid {
         if (plen < 1e-6) {
             return;
         }
-        sperp.mulScalar((width * dist) / plen);
+        sperp.mulScalar((width * this.effectiveDistance(dist)) / plen);
         sp0.set(p0.x - sperp.x, p0.y - sperp.y, p0.z - sperp.z);
         sp1.set(p1.x - sperp.x, p1.y - sperp.y, p1.z - sperp.z);
         sp2.set(p1.x + sperp.x, p1.y + sperp.y, p1.z + sperp.z);
