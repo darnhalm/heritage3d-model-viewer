@@ -227,3 +227,34 @@ test('the tile illustration only runs while its disclosure is visible and model 
     await page.waitForTimeout(150);
     expect(await page.evaluate(() => (window as any).modelOption === document.querySelector('.viewport-representation-select [id="second"]'))).toBe(true);
 });
+
+test('LOD strip collapses on click and persists preference in a cookie', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('h3d.tour.v1.seen', '1'));
+    await page.route(url => url.pathname === '/project/catalog.json', route => route.fulfill({ json: catalog }));
+    await page.route('**/project/*-tileset.json', route => route.fulfill({ json: {
+        asset: { version: '1.1' }, geometricError: 0,
+        root: { boundingVolume: { sphere: [0, 0, 0, 2] }, geometricError: 0, content: { uri: '/static/test-assets/BoxTextured.glb' } }
+    } }));
+    await page.goto('/?webgl&lang=en&manifest=/project/catalog.json');
+    await page.waitForFunction(() => (window as any).viewer?.tileManager?.getVisibleMeshInstances().length > 0);
+
+    const strip = page.locator('.viewport-representation-lod-strip');
+    await expect(strip).toBeVisible();
+    await expect.poll(async () => (await strip.boundingBox())!.height).toBe(12);
+    await expect(page.locator('.viewport-representation-lod-label').first()).toHaveText(/^\d+$/);
+
+    await strip.click();
+    await expect.poll(async () => (await strip.boundingBox())!.height).toBe(3);
+    await expect(page.locator('.viewport-representation-lod-label')).toHaveCount(0);
+    expect(await page.evaluate(() => document.cookie)).toContain('h3d_lod_strip=compact');
+
+    await page.reload();
+    await page.waitForFunction(() => (window as any).viewer?.tileManager?.getVisibleMeshInstances().length > 0);
+    await expect.poll(async () => (await strip.boundingBox())!.height).toBe(3);
+    await expect(page.locator('.viewport-representation-lod-label')).toHaveCount(0);
+
+    await strip.click();
+    await expect.poll(async () => (await strip.boundingBox())!.height).toBe(12);
+    await expect(page.locator('.viewport-representation-lod-label').first()).toHaveText(/^\d+$/);
+    expect(await page.evaluate(() => document.cookie)).toContain('h3d_lod_strip=expanded');
+});

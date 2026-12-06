@@ -43,6 +43,32 @@ const parseRepresentations = (raw?: string): SceneRepresentation[] => {
     }
 };
 
+const LOD_STRIP_COOKIE = 'h3d_lod_strip';
+const LOD_STRIP_COOKIE_MAX_AGE = 60 * 60 * 24 * 365;
+
+const readLodStripExpandedCookie = (): boolean => {
+    try {
+        const prefix = `${LOD_STRIP_COOKIE}=`;
+        const value = document.cookie.split(';')
+        .map(part => part.trim())
+        .find(part => part.startsWith(prefix))
+        ?.slice(prefix.length);
+        return value !== 'compact';
+    } catch {
+        return true;
+    }
+};
+
+const writeLodStripExpandedCookie = (expanded: boolean) => {
+    try {
+        const secureSuffix = window.location.protocol === 'https:' ? '; Secure' : '';
+        const value = expanded ? 'expanded' : 'compact';
+        document.cookie = `${LOD_STRIP_COOKIE}=${value}; Max-Age=${LOD_STRIP_COOKIE_MAX_AGE}; Path=/; SameSite=Lax${secureSuffix}`;
+    } catch {
+        // Cookies may be unavailable in sandboxed iframes or strict privacy modes.
+    }
+};
+
 /**
  * Project model selector, visible only when the scene has alternatives.
  *
@@ -58,6 +84,7 @@ const RepresentationSwitcher = (props: { observerData: ObserverData }) => {
     const selected = state?.loading || state?.selected || representations[0]?.id || '';
     const selectedLabel = representations.find(item => item.id === selected)?.label ?? '';
     const selectRef = React.useRef<SelectInput>(null);
+    const [lodExpanded, setLodExpanded] = React.useState<boolean>(() => readLodStripExpandedCookie());
 
     React.useEffect(() => {
         syncSelectInputTooltips(selectRef.current?.element?.dom as HTMLElement | undefined, selectedLabel);
@@ -72,6 +99,7 @@ const RepresentationSwitcher = (props: { observerData: ObserverData }) => {
     .map((count, lod) => ({ lod, count }))
     .filter(level => level.count > 0);
     const streaming = !!state?.loading || tileStats.loading > 0 || tileStats.queued > 0;
+    const stripActionLabel = lodExpanded ? t('Collapse LOD bar', lang) : t('Expand LOD bar', lang);
 
     return (
         <Container class='viewport-representation-switcher' aria-label={t('Model representations', lang)}>
@@ -92,9 +120,19 @@ const RepresentationSwitcher = (props: { observerData: ObserverData }) => {
                     }}
                 />
             )}
-            <div
-                className={`viewport-representation-lod-strip${streaming ? ' is-streaming' : ''}${tileStats.failed ? ' has-errors' : ''}`}
-                aria-label={streaming ? t('Loading model', lang) : t('Done', lang)}
+            <button
+                type='button'
+                className={`viewport-representation-lod-strip${lodExpanded ? ' is-expanded' : ' is-compact'}${streaming ? ' is-streaming' : ''}${tileStats.failed ? ' has-errors' : ''}`}
+                aria-expanded={lodExpanded}
+                aria-label={`${streaming ? t('Loading model', lang) : t('Done', lang)} — ${stripActionLabel}`}
+                title={stripActionLabel}
+                onClick={() => {
+                    setLodExpanded((prev) => {
+                        const next = !prev;
+                        writeLodStripExpandedCookie(next);
+                        return next;
+                    });
+                }}
             >
                 {levels.length > 0 ? levels.map(({ lod, count }) => (
                     <span
@@ -107,10 +145,10 @@ const RepresentationSwitcher = (props: { observerData: ObserverData }) => {
                             color: lodContrastTextColor(lod)
                         }}
                     >
-                        <span className='viewport-representation-lod-label'>{lod}</span>
+                        {lodExpanded && <span className='viewport-representation-lod-label'>{lod}</span>}
                     </span>
                 )) : <span className='viewport-representation-lod-pending' />}
-            </div>
+            </button>
             {!!state?.loading && (
                 <div className='viewport-representation-status-row' role='status'>
                     <span className='viewport-representation-loader' aria-hidden='true' />

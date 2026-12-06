@@ -55,6 +55,15 @@ export const OrthoHud = ({ observerData, setProperty }: {
     }[filter], lang);
 
     const aspect = Math.max(0.25, Math.min(4, state.aspect || 1));
+    const rad = ((state.rotation || 0) * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const absCos = Math.abs(cos);
+    const absSin = Math.abs(sin);
+    const rotW = aspect * absCos + absSin;
+    const rotH = aspect * absSin + absCos;
+    const rotAspect = rotW / Math.max(1e-6, rotH);
+
     const vw = Math.min(100, Math.max(0, state.nw * 100));
     const vh = Math.min(100, Math.max(0, state.nh * 100));
     const vx = Math.min(100 - vw, Math.max(0, state.nx * 100 - vw / 2));
@@ -65,7 +74,13 @@ export const OrthoHud = ({ observerData, setProperty }: {
         if (!el) return;
         const rect = el.getBoundingClientRect();
         if (!rect.width || !rect.height) return;
-        window.viewer?.panImageNormalized((clientX - rect.left) / rect.width, (clientY - rect.top) / rect.height);
+        const rx = ((clientX - rect.left) / rect.width - 0.5) * rotW;
+        const ry = ((clientY - rect.top) / rect.height - 0.5) * rotH;
+        const dx = rx * cos + ry * sin;
+        const dy = -rx * sin + ry * cos;
+        const nx = Math.min(1, Math.max(0, 0.5 + dx / aspect));
+        const ny = Math.min(1, Math.max(0, 0.5 + dy));
+        window.viewer?.panImageNormalized(nx, ny);
     };
 
     const showMinimap = !isMobileLayout() && (!state.fitted || state.rotation !== 0);
@@ -81,11 +96,8 @@ export const OrthoHud = ({ observerData, setProperty }: {
                 >
                     <div
                         ref={mapRef}
-                        className={`ortho-minimap-surface${aspect < 1.35 ? ' is-portrait' : ''}`}
-                        style={{
-                            aspectRatio: String(aspect),
-                            ...(previewUrl ? { backgroundImage: `url("${previewUrl}")` } : {})
-                        }}
+                        className={`ortho-minimap-stage${rotAspect < 1.35 ? ' is-portrait' : ''}`}
+                        style={{ aspectRatio: String(rotAspect) }}
                         onPointerDown={(e) => {
                             if (e.button !== 0) return;
                             draggingRef.current = true;
@@ -105,14 +117,24 @@ export const OrthoHud = ({ observerData, setProperty }: {
                         }}
                     >
                         <div
-                            className='ortho-minimap-viewport'
+                            className='ortho-minimap-surface'
                             style={{
-                                left: `min(${vx}%, calc(100% - 4px))`,
-                                top: `min(${vy}%, calc(100% - 4px))`,
-                                width: `${vw}%`,
-                                height: `${vh}%`
+                                width: `${(aspect / rotW) * 100}%`,
+                                height: `${(1 / rotH) * 100}%`,
+                                transform: `translate(-50%, -50%) rotate(${state.rotation}deg)`,
+                                ...(previewUrl ? { backgroundImage: `url("${previewUrl}")` } : {})
                             }}
-                        />
+                        >
+                            <div
+                                className='ortho-minimap-viewport'
+                                style={{
+                                    left: `min(${vx}%, calc(100% - 4px))`,
+                                    top: `min(${vy}%, calc(100% - 4px))`,
+                                    width: `${vw}%`,
+                                    height: `${vh}%`
+                                }}
+                            />
+                        </div>
                     </div>
                 </div>
             )}
