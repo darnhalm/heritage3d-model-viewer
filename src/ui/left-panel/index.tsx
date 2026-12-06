@@ -1110,6 +1110,7 @@ class SettingsPanel extends React.Component <{ observerData: ObserverData, setPr
     shouldComponentUpdate(nextProps: Readonly<{ observerData: ObserverData; setProperty: SetProperty; }>): boolean {
         const camera = nextProps.observerData.camera;
         const previous = this.props.observerData.camera;
+        if (camera.mode !== previous.mode) return true;
         if (nextProps.observerData.measure.calibrated !== this.props.observerData.measure.calibrated) return true;
         if (camera.autoDof !== previous.autoDof || camera.dofStrength !== previous.dofStrength || camera.dofDistance !== previous.dofDistance) return true;
         return JSON.stringify(nextProps.observerData.debug) !== JSON.stringify(this.props.observerData.debug) ||
@@ -1156,7 +1157,9 @@ class SettingsPanel extends React.Component <{ observerData: ObserverData, setPr
 
         return (
             <Panel headerText={t('Display', lang)} id='settings-panel' flexShrink={'0'} flexGrow={'0'} collapsible={false}>
-                <CloseUpBlurControls camera={props.observerData.camera} calibrated={props.observerData.measure.calibrated} lang={lang} setProperty={props.setProperty} />
+                {props.observerData.camera.mode !== '2d' && (
+                    <CloseUpBlurControls camera={props.observerData.camera} calibrated={props.observerData.measure.calibrated} lang={lang} setProperty={props.setProperty} />
+                )}
                 <ColorPickerControl
                     label={t('Theme color', lang)}
                     value={rgbToArr(props.observerData.theme?.primaryColor ?? DEFAULT_THEME_COLOR)}

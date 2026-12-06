@@ -1,4 +1,4 @@
-import { AppBase, Entity, Picker as PickerPC, Vec3, Vec4 } from 'playcanvas';
+import { AppBase, Entity, Layer, Picker as PickerPC, Vec3, Vec4 } from 'playcanvas';
 
 const float32 = new Float32Array(1);
 const uint8 = new Uint8Array(float32.buffer);
@@ -62,7 +62,11 @@ class Picker {
         // render scene, read depth
         const { picker } = this;
         picker.resize(width, height);
-        picker.prepare(camera.camera, app.scene, [app.scene.layers.getLayerByName('World')]);
+        const layers = [
+            app.scene.layers.getLayerByName('World'),
+            app.scene.layers.getLayerByName('Heritage 2D')
+        ].filter((layer): layer is Layer => !!layer);
+        picker.prepare(camera.camera, app.scene, layers);
         const renderTarget = (picker as any).renderTarget;
         const pixels = await renderTarget.colorBuffer.read(px, py, 1, 1, {
             renderTarget,
