@@ -1345,6 +1345,8 @@ class Viewer {
 
     private tilePriorityBefore2d: 'surface' | null = null;
 
+    private tilePriorityBeforeFly: 'surface' | null = null;
+
     microphoneController: MicrophoneController;
 
     settingsService: SettingsService;
@@ -3492,9 +3494,21 @@ class Viewer {
                     if (priority === 'default' || priority === 'foveated' || priority === 'cursor' || priority === 'surface') {
                         this.tilePriorityBeforeWalk = priority;
                     }
+                    if (this.tilePriorityBeforeFly) {
+                        this.tilePriorityBeforeWalk = this.tilePriorityBeforeFly;
+                        this.tilePriorityBeforeFly = null;
+                    }
                     this.observer.set('camera.tilePriority', 'walk');
                 } else if (previous === 'walk' && current !== 'walk' && this.observer.get('camera.tilePriority') === 'walk') {
                     this.observer.set('camera.tilePriority', this.tilePriorityBeforeWalk);
+                }
+                if (current === 'fly' && this.observer.get('camera.tilePriority') === 'surface') {
+                    this.observer.set('camera.tilePriority', 'foveated');
+                    this.tilePriorityBeforeFly = 'surface';
+                } else if (current === 'orbit' && this.tilePriorityBeforeFly) {
+                    const restore = this.tilePriorityBeforeFly;
+                    this.tilePriorityBeforeFly = null;
+                    this.observer.set('camera.tilePriority', restore);
                 }
             },
             'camera.tilePriority': (priority: string) => {
@@ -3511,6 +3525,9 @@ class Viewer {
                 }
                 if (this.orthoCanvas) {
                     this.tilePriorityBefore2d = null;
+                }
+                if (this.cameraControls.mode === 'fly') {
+                    this.tilePriorityBeforeFly = null;
                 }
                 this.renderNextFrame();
             },

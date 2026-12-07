@@ -136,10 +136,12 @@ test('walking uses the shared loading selector, accepts manual overrides and res
     await page.waitForFunction(() => (window as any).viewer.tileManager.getWalkStreamingStats() !== null);
     await page.evaluate(() => (window as any).viewer.observer.set('camera.mode', 'fly'));
     await page.waitForFunction(() => (window as any).viewer.observer.get('camera.tilePriority') === 'default');
-    // The same item is available manually in other navigation modes as well.
-    await choose('walk');
-    await page.waitForFunction(() => (window as any).viewer.tileManager.getWalkStreamingStats() !== null);
-    expect(await page.evaluate(() => (window as any).viewer.cameraControls.mode)).toBe('fly');
+    // Walk and surface options remain visible in the universal list, but are disabled outside their modes.
+    await expect(policy.locator('[id="walk"]')).toHaveClass(/pcui-disabled/);
+    await expect(policy.locator('[id="surface"]')).toHaveClass(/pcui-disabled/);
+    await page.evaluate(() => (window as any).viewer.observer.set('camera.mode', 'orbit'));
+    await expect(policy.locator('[id="walk"]')).toHaveClass(/pcui-disabled/);
+    await expect(policy.locator('[id="surface"]')).not.toHaveClass(/pcui-disabled/);
     await choose('surface');
     await page.waitForFunction(() => (window as any).viewer.tileManager.getWalkStreamingStats() === null);
     await page.evaluate(() => (window as any).viewer.observer.set('ui.language', 'ru'));

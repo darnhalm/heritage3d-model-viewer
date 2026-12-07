@@ -252,6 +252,7 @@ export const Select = (props: {
     setProperty: (value: SelectValue) => void,
     type: 'string' | 'number' | 'boolean',
     options: Array<Option>,
+    disabledOptions?: Record<string, string>,
     enabled?: boolean,
     selectKey?: string }) => {
 
@@ -259,8 +260,21 @@ export const Select = (props: {
     const selectedLabel = props.options.find(option => option.v === props.value)?.t ?? '';
 
     React.useEffect(() => {
-        syncSelectInputTooltips(selectRef.current?.element?.dom as HTMLElement | undefined, selectedLabel);
-    }, [props.options, selectedLabel]);
+        const root = selectRef.current?.element?.dom as HTMLElement | undefined;
+        syncSelectInputTooltips(root, selectedLabel);
+        if (!root) return;
+        root.querySelectorAll<HTMLElement>('.pcui-select-input-list > .pcui-label').forEach((item) => {
+            const disabled = !!props.disabledOptions && Object.prototype.hasOwnProperty.call(props.disabledOptions, item.id);
+            item.classList.toggle('pcui-disabled', disabled);
+            if (disabled) {
+                item.setAttribute('aria-disabled', 'true');
+                const reason = props.disabledOptions?.[item.id];
+                if (reason) item.title = reason;
+            } else {
+                item.removeAttribute('aria-disabled');
+            }
+        });
+    }, [props.options, props.disabledOptions, selectedLabel]);
 
     return <Container class='panel-option' enabled={props.enabled ?? true}>
         <PanelLabel text={props.label} />
@@ -272,7 +286,13 @@ export const Select = (props: {
             options={props.options}
             value={props.value}
             onChange={(value: unknown) => {
-                props.setProperty(value as SelectValue);
+                const next = value as SelectValue;
+                if (props.disabledOptions && next !== null && Object.prototype.hasOwnProperty.call(props.disabledOptions, String(next))) {
+                    const input = selectRef.current?.element as unknown as { value?: SelectValue } | undefined;
+                    if (input && input.value !== props.value) input.value = props.value;
+                    return;
+                }
+                props.setProperty(next);
             }}
         />
     </Container>;

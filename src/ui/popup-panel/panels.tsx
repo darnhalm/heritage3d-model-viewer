@@ -508,7 +508,7 @@ const WalkTileIllustration = React.memo(({ lang }: { lang?: string }) => {
     );
 });
 
-const TileOrderIllustration = (props: { mode: string; is2d?: boolean; lang?: string }) => {
+const TileOrderIllustration = (props: { mode: string; lang?: string }) => {
     const ref = React.useRef<HTMLCanvasElement>(null);
 
     React.useEffect(() => {
@@ -516,7 +516,6 @@ const TileOrderIllustration = (props: { mode: string; is2d?: boolean; lang?: str
         const ctx = canvas?.getContext('2d');
         if (!canvas || !ctx) return;
 
-        const is2d = !!props.is2d;
         const COLS = 16, ROWS = 8, CONE = 0.24;
         const W = canvas.width, H = canvas.height;
         const cw = W / COLS, ch = H / ROWS;
@@ -526,23 +525,16 @@ const TileOrderIllustration = (props: { mode: string; is2d?: boolean; lang?: str
             for (let c = 0; c < COLS; c++) {
                 const i = r * COLS + c;
                 const noise = Math.abs(Math.sin(i * 12.9898 + 4.1414) * 43758.5453 % 1);
-                if (is2d) {
-                    const x = (c + 0.5) / COLS;
-                    const y = (r + 0.5) / ROWS;
-                    const radial = Math.hypot(x - 0.5, (y - 0.5) * 0.5);
-                    cells.push({ c, r, x, y, distance: 1 + radial * 0.01, sse: 1 + noise * 0.05 });
-                } else {
-                    // Верх кадра дальше от камеры: грубость на экране падает с расстоянием.
-                    const distance = 1 + (ROWS - 1 - r) * 1.3;
-                    cells.push({
-                        c,
-                        r,
-                        x: (c + 0.5) / COLS,
-                        y: (r + 0.5) / ROWS,
-                        distance,
-                        sse: (0.4 + noise * 1.6) / distance
-                    });
-                }
+                // Верх кадра дальше от камеры: грубость на экране падает с расстоянием.
+                const distance = 1 + (ROWS - 1 - r) * 1.3;
+                cells.push({
+                    c,
+                    r,
+                    x: (c + 0.5) / COLS,
+                    y: (r + 0.5) / ROWS,
+                    distance,
+                    sse: (0.4 + noise * 1.6) / distance
+                });
             }
         }
 
@@ -564,11 +556,6 @@ const TileOrderIllustration = (props: { mode: string; is2d?: boolean; lang?: str
                 const ca = central(a, focus) ? 1 : 0;
                 const cb = central(b, focus) ? 1 : 0;
                 if (ca !== cb) return cb - ca;
-                if (is2d) {
-                    const da = Math.hypot(a.x - focus.x, (a.y - focus.y) * 0.5);
-                    const db = Math.hypot(b.x - focus.x, (b.y - focus.y) * 0.5);
-                    if (Math.abs(da - db) > 1e-4) return da - db;
-                }
             }
             if (a.sse !== b.sse) return b.sse - a.sse;
             return a.distance - b.distance;
@@ -577,11 +564,6 @@ const TileOrderIllustration = (props: { mode: string; is2d?: boolean; lang?: str
         const marker: 'arrow' | 'ring' = props.mode === 'surface' ? 'ring' : 'arrow';
         const draw = (seq: OrderCell[], upTo: number, focus: { x: number, y: number } | null, pointer: boolean) => {
             ctx.clearRect(0, 0, W, H);
-            if (is2d) {
-                // Подложка обзорного уровня `rootTile` на всём полотне до догрузки детальных тайлов.
-                ctx.fillStyle = 'rgba(86, 150, 184, 0.16)';
-                ctx.fillRect(0.5, 0.5, W - 1, H - 1);
-            }
             for (let k = 0; k < upTo; k++) {
                 const cell = seq[k];
                 const t = k / (seq.length - 1);
@@ -591,17 +573,6 @@ const TileOrderIllustration = (props: { mode: string; is2d?: boolean; lang?: str
             ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
             ctx.lineWidth = 1;
             ctx.strokeRect(0.5, 0.5, W - 1, H - 1);
-            if (is2d) {
-                ctx.save();
-                ctx.fillStyle = 'rgba(20, 24, 28, 0.78)';
-                ctx.fillRect(5, 5, 24, 15);
-                ctx.fillStyle = '#ffd58d';
-                ctx.font = '700 10px ui-monospace, Menlo, monospace';
-                ctx.textAlign = 'center';
-                ctx.textBaseline = 'middle';
-                ctx.fillText('2D', 17, 13);
-                ctx.restore();
-            }
 
             if (!focus) return;
             ctx.strokeStyle = 'rgba(232, 163, 61, 0.9)';
@@ -718,7 +689,7 @@ const TileOrderIllustration = (props: { mode: string; is2d?: boolean; lang?: str
             stopped = true;
             window.clearTimeout(timer);
         };
-    }, [props.mode, props.is2d]);
+    }, [props.mode]);
 
     return props.mode === 'walk' ? <WalkTileIllustration lang={props.lang} /> :
         <canvas ref={ref} width={320} height={120} className='tile-order-illustration' />;
@@ -978,17 +949,19 @@ class InfoPanel extends React.Component <{
                                         setProperty={(value: boolean) => setProperty('debug.stats', value)}
                                     />
                                     {scene.isTileset ? (() => {
-                                        const is2d = observerData.camera?.mode === '2d';
-                                        const allPriorityOptions = [
+                                        const cameraMode = observerData.camera?.mode ?? 'orbit';
+                                        const surfaceEnabled = cameraMode === 'orbit' && (observerData.camera?.surfacePivot ?? true);
+                                        const walkEnabled = cameraMode === 'walk';
+                                        const priorityOptions = [
                                             { v: 'foveated', t: t('Center of view first', lang) },
                                             { v: 'cursor', t: t('Under the cursor first', lang) },
                                             { v: 'surface', t: t('Around the grab point first', lang) },
                                             { v: 'default', t: t('By error and distance', lang) },
                                             { v: 'walk', t: t('Walk mode', lang) }
                                         ];
-                                        const priorityOptions = is2d ?
-                                            allPriorityOptions.filter(option => option.v !== 'surface' && option.v !== 'walk') :
-                                            allPriorityOptions;
+                                        const disabledPriorityOptions: Record<string, string> = {};
+                                        if (!surfaceEnabled) disabledPriorityOptions.surface = t('Around the grab point first', lang);
+                                        if (!walkEnabled) disabledPriorityOptions.walk = t('Walk mode', lang);
                                         const priorityValue = String(observerData.camera?.tilePriority ?? 'foveated');
                                         return (
                                             <>
@@ -997,11 +970,12 @@ class InfoPanel extends React.Component <{
                                                     label={t('Tile loading order', lang)}
                                                     type='string'
                                                     options={priorityOptions}
+                                                    disabledOptions={disabledPriorityOptions}
                                                     value={priorityValue}
                                                     setProperty={(value: string) => setProperty('camera.tilePriority', value)}
                                                 />
                                                 {observerData.ui?.active === 'info' && this.state.additionalOpen && (
-                                                    <TileOrderIllustration mode={priorityValue} is2d={is2d} lang={lang} />
+                                                    <TileOrderIllustration mode={priorityValue} lang={lang} />
                                                 )}
                                             </>
                                         );

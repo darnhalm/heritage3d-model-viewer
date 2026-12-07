@@ -5433,8 +5433,15 @@ $panel-focus-shadow: 0 0 7px 1px rgba(var(--theme-glow-rgb), 0.18) !important;
     color: #aaaaaa !important;
 }
 
-.pcui-select-input:not(.pcui-disabled):not(.pcui-readonly) .pcui-select-input-list > *:hover, .pcui-select-input:not(.pcui-disabled):not(.pcui-readonly) .pcui-select-input-list > .pcui-select-input-label-highlighted {
+.pcui-select-input:not(.pcui-disabled):not(.pcui-readonly) .pcui-select-input-list > *:not(.pcui-disabled):hover, .pcui-select-input:not(.pcui-disabled):not(.pcui-readonly) .pcui-select-input-list > .pcui-select-input-label-highlighted:not(.pcui-disabled) {
     background-color: $bcg-primary;
+}
+
+.pcui-select-input-list > .pcui-label.pcui-disabled {
+    color: rgba(255, 255, 255, 0.36) !important;
+    opacity: 0.45;
+    pointer-events: none;
+    cursor: default;
 }
 
 .mic-marker {
