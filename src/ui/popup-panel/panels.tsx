@@ -516,7 +516,7 @@ const TileOrderIllustration = (props: { mode: string; is2d?: boolean; lang?: str
         const ctx = canvas?.getContext('2d');
         if (!canvas || !ctx) return;
 
-        const is2d = !!props.is2d || props.mode === '2d';
+        const is2d = !!props.is2d;
         const COLS = 16, ROWS = 8, CONE = 0.24;
         const W = canvas.width, H = canvas.height;
         const cw = W / COLS, ch = H / ROWS;
@@ -979,18 +979,17 @@ class InfoPanel extends React.Component <{
                                     />
                                     {scene.isTileset ? (() => {
                                         const is2d = observerData.camera?.mode === '2d';
-                                        const priorityOptions = is2d ? [
-                                            { v: '2d', t: t('2D mode', lang) },
-                                            { v: 'cursor', t: t('Under the cursor first', lang) },
-                                            { v: 'default', t: t('By error and distance', lang) }
-                                        ] : [
+                                        const allPriorityOptions = [
                                             { v: 'foveated', t: t('Center of view first', lang) },
                                             { v: 'cursor', t: t('Under the cursor first', lang) },
                                             { v: 'surface', t: t('Around the grab point first', lang) },
                                             { v: 'default', t: t('By error and distance', lang) },
                                             { v: 'walk', t: t('Walk mode', lang) }
                                         ];
-                                        const priorityValue = String(observerData.camera?.tilePriority ?? (is2d ? '2d' : 'foveated'));
+                                        const priorityOptions = is2d ?
+                                            allPriorityOptions.filter(option => option.v !== 'surface' && option.v !== 'walk') :
+                                            allPriorityOptions;
+                                        const priorityValue = String(observerData.camera?.tilePriority ?? 'foveated');
                                         return (
                                             <>
                                                 <Label text={t('Tiles', lang)} class='popup-panel-heading' />
