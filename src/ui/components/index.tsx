@@ -257,6 +257,18 @@ export const Select = (props: {
     selectKey?: string }) => {
 
     const selectRef = React.useRef<SelectInput>(null);
+    // PCUI binds SelectInput.onChange once on mount; keep live props in a ref so dynamic
+    // disabledOptions and current value checks never read the initial mount closure.
+    const latestRef = React.useRef({
+        value: props.value,
+        disabledOptions: props.disabledOptions,
+        setProperty: props.setProperty
+    });
+    latestRef.current = {
+        value: props.value,
+        disabledOptions: props.disabledOptions,
+        setProperty: props.setProperty
+    };
     const selectedLabel = props.options.find(option => option.v === props.value)?.t ?? '';
 
     React.useEffect(() => {
@@ -286,13 +298,25 @@ export const Select = (props: {
             options={props.options}
             value={props.value}
             onChange={(value: unknown) => {
+                const input = selectRef.current?.element as unknown as {
+                    value?: SelectValue;
+                    _suppressChange?: boolean;
+                } | undefined;
+                if (input?._suppressChange) return;
                 const next = value as SelectValue;
-                if (props.disabledOptions && next !== null && Object.prototype.hasOwnProperty.call(props.disabledOptions, String(next))) {
-                    const input = selectRef.current?.element as unknown as { value?: SelectValue } | undefined;
-                    if (input && input.value !== props.value) input.value = props.value;
+                const { disabledOptions, value: currentValue, setProperty } = latestRef.current;
+                if (disabledOptions && next !== null && Object.prototype.hasOwnProperty.call(disabledOptions, String(next))) {
+                    if (input && input.value !== currentValue) {
+                        input._suppressChange = true;
+                        try {
+                            input.value = currentValue;
+                        } finally {
+                            input._suppressChange = false;
+                        }
+                    }
                     return;
                 }
-                props.setProperty(next);
+                setProperty(next);
             }}
         />
     </Container>;

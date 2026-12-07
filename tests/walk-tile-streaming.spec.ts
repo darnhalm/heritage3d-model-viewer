@@ -124,6 +124,8 @@ test('walking uses the shared loading selector, accepts manual overrides and res
     await expect(info.locator('.walk-tile-illustration')).toHaveCount(0);
     await page.evaluate(() => (window as any).viewer.observer.set('camera.mode', 'walk'));
     await page.waitForFunction(() => (window as any).viewer.tileManager.getWalkStreamingStats() !== null);
+    await expect(policy.locator('[id="walk"]')).not.toHaveClass(/pcui-disabled/);
+    await expect(policy.locator('[id="surface"]')).toHaveClass(/pcui-disabled/);
     await choose('default');
     await page.waitForFunction(() => (window as any).viewer.tileManager.getWalkStreamingStats() === null);
     expect(await page.evaluate(() => (window as any).viewer.cameraControls.mode)).toBe('walk');
@@ -133,7 +135,8 @@ test('walking uses the shared loading selector, accepts manual overrides and res
     expect(await page.evaluate(() => (window as any).viewer.observer.get('camera.tilePriority'))).toBe('default');
     await choose('walk');
     await expect(info.locator('.walk-tile-illustration')).toBeVisible();
-    await page.waitForFunction(() => (window as any).viewer.tileManager.getWalkStreamingStats() !== null);
+    await page.waitForFunction(() => (window as any).viewer.observer.get('camera.tilePriority') === 'walk' &&
+        (window as any).viewer.tileManager.getWalkStreamingStats() !== null);
     await page.evaluate(() => (window as any).viewer.observer.set('camera.mode', 'fly'));
     await page.waitForFunction(() => (window as any).viewer.observer.get('camera.tilePriority') === 'default');
     // Walk and surface options remain visible in the universal list, but are disabled outside their modes.
@@ -142,8 +145,17 @@ test('walking uses the shared loading selector, accepts manual overrides and res
     await page.evaluate(() => (window as any).viewer.observer.set('camera.mode', 'orbit'));
     await expect(policy.locator('[id="walk"]')).toHaveClass(/pcui-disabled/);
     await expect(policy.locator('[id="surface"]')).not.toHaveClass(/pcui-disabled/);
+    // Keyboard navigation on the closed SelectInput must not bypass disabled options either.
+    await policy.locator('.pcui-select-input-value').focus();
+    await page.keyboard.press('ArrowDown');
+    expect(await page.evaluate(() => (window as any).viewer.observer.get('camera.tilePriority'))).toBe('default');
     await choose('surface');
     await page.waitForFunction(() => (window as any).viewer.tileManager.getWalkStreamingStats() === null);
+    await page.evaluate(() => (window as any).viewer.observer.set('camera.mode', 'walk'));
+    await page.waitForFunction(() => (window as any).viewer.observer.get('camera.tilePriority') === 'walk');
+    await choose('default');
+    await choose('walk');
+    expect(await page.evaluate(() => (window as any).viewer.observer.get('camera.tilePriority'))).toBe('walk');
     await page.evaluate(() => (window as any).viewer.observer.set('ui.language', 'ru'));
     await info.screenshot({ path: '/private/tmp/h3d-walk-shared-selector.png' });
 });
