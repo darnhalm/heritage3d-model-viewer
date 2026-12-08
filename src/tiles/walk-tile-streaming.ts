@@ -12,6 +12,60 @@ export type WalkTileView = {
     memoryScale?: number;
 };
 
+export type WalkDebugSphere = {
+    center: Vec3;
+    radius: number;
+};
+
+export type WalkDebugRegions = {
+    support: WalkDebugSphere;
+    region: WalkDebugSphere | null;
+    ahead: WalkDebugSphere | null;
+};
+
+const cloneSphere = (sphere: WalkDebugSphere | null): WalkDebugSphere | null => (
+    sphere ? { center: sphere.center.clone(), radius: sphere.radius } : null
+);
+
+/**
+ * Clone a walk-region snapshot so replay buffers never alias live vectors.
+ * @param regions - Walk debug regions snapshot to clone.
+ * @returns Cloned snapshot or null.
+ */
+export const cloneWalkRegions = (regions: WalkDebugRegions | null): WalkDebugRegions | null => (
+    regions ? {
+        support: { center: regions.support.center.clone(), radius: regions.support.radius },
+        region: cloneSphere(regions.region),
+        ahead: cloneSphere(regions.ahead)
+    } : null
+);
+
+const lerpSphere = (a: WalkDebugSphere | null, b: WalkDebugSphere | null, alpha: number): WalkDebugSphere | null => {
+    if (a && b) {
+        return {
+            center: new Vec3().lerp(a.center, b.center, alpha),
+            radius: a.radius + (b.radius - a.radius) * alpha
+        };
+    }
+    return cloneSphere(alpha < 0.5 ? a : b);
+};
+
+/**
+ * Interpolate two walk-region snapshots for smooth timeline scrubbing.
+ * @param a - Start snapshot.
+ * @param b - End snapshot.
+ * @param alpha - Interpolation factor in [0, 1].
+ * @returns Interpolated snapshot or null.
+ */
+export const lerpWalkRegions = (a: WalkDebugRegions | null, b: WalkDebugRegions | null, alpha: number): WalkDebugRegions | null => {
+    if (!a || !b) return cloneWalkRegions(alpha < 0.5 ? a : b);
+    return {
+        support: lerpSphere(a.support, b.support, alpha)!,
+        region: lerpSphere(a.region, b.region, alpha),
+        ahead: lerpSphere(a.ahead, b.ahead, alpha)
+    };
+};
+
 type Region = { center: Vec3; radius: number; error: number; support: boolean };
 type Requests = {
     content: (tile: Tile) => void;
@@ -62,6 +116,13 @@ export class WalkTileStreaming {
 
     private demandBytes = 0;
 
+    private lastRegions: WalkDebugRegions | null = null;
+
+    /** @returns Snapshot of the active walking spheres (support, surroundings, ahead). */
+    getDebugRegions(): WalkDebugRegions | null {
+        return cloneWalkRegions(this.lastRegions);
+    }
+
     /**
      * @param tile - Candidate tile.
      * @returns Whether a tile still belongs to the bounded regional traversal.
@@ -88,6 +149,7 @@ export class WalkTileStreaming {
         this.initialized = false;
         this.velocity.set(0, 0, 0);
         this.dirty = true;
+        this.lastRegions = null;
     }
 
     /**
@@ -152,16 +214,25 @@ export class WalkTileStreaming {
         });
 
         const nearby: Tile[] = [];
+        let surroundingSphere: WalkDebugSphere | null = null;
+        let aheadSphere: WalkDebugSphere | null = null;
         if (cachedBytes < budget * 0.9) {
             const region: Region = { center: camera, radius: 6 * units, error: 0.5 * units / scale * Math.max(1, view.memoryScale ?? 1), support: false };
+            surroundingSphere = { center: region.center.clone(), radius: region.radius };
             this.visit(root, region, nearby, callbacks);
             const speed = Math.hypot(this.velocity.x, this.velocity.z);
             if (speed > 0.1 * units) {
                 const lead = Math.min(8 * units, speed * Math.max(0.5, Math.min(4, (view.loadSeconds ?? 1.5) + 0.3)));
                 const ahead = camera.clone().add(new Vec3(this.velocity.x, 0, this.velocity.z).mulScalar(lead / speed));
+                aheadSphere = { center: ahead.clone(), radius: 3 * units };
                 this.visit(root, { center: ahead, radius: 3 * units, error: region.error, support: false }, nearby, callbacks);
             }
         }
+        this.lastRegions = {
+            support: { center: support.center.clone(), radius: support.radius },
+            region: surroundingSphere,
+            ahead: aheadSphere
+        };
         // A short grace period uses only the small regional reserve, never the full cache.
         nearby.forEach(tile => this.held.set(tile, this.elapsed + 2));
         [...this.held].sort((a, b) => b[1] - a[1]).forEach(([tile, expires]) => {

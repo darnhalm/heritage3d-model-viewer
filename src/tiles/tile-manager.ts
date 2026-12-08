@@ -43,7 +43,10 @@ import {
     type Tile, type TileStats, type TileRefinementMode
 } from './tile-types';
 import { buildTileTree, fetchTilesetJson, findTightBoundingBox, forEachTile, recomputeWorldVolumes } from './tileset-loader';
-import { WalkTileStreaming, type WalkTileView } from './walk-tile-streaming';
+import {
+    cloneWalkRegions, lerpWalkRegions, WalkTileStreaming,
+    type WalkDebugRegions, type WalkTileView
+} from './walk-tile-streaming';
 import { isMobileLayout } from '../helpers';
 
 /** Режим раскраски отладочных OBB тайлов. */
@@ -762,11 +765,14 @@ export class TileManager {
         viewProj: Mat4,
         cameraPos: Vec3,
         viewportHeight: number,
-        sseDenominator: number
+        sseDenominator: number,
+        walkRegions: WalkDebugRegions | null
     }> = [];
 
     /** Финальная поза эпизода: отдельный последний ключ после последней загрузки. */
     private replayEndWorld: Mat4 | null = null;
+
+    private replayWalkRegions: WalkDebugRegions | null = null;
 
     /** Переиспользуемые значения для плавной интерполяции камеры при проигрывании. */
     private readonly replayWorld = new Mat4();
@@ -792,7 +798,8 @@ export class TileManager {
         viewProj: Mat4,
         cameraPos: Vec3,
         viewportHeight: number,
-        sseDenominator: number
+        sseDenominator: number,
+        walkRegions: WalkDebugRegions | null
     } | null = null;
 
     /**
@@ -837,7 +844,8 @@ export class TileManager {
             viewProj: new Mat4().mul2(cameraComponent.projectionMatrix, cameraComponent.viewMatrix),
             cameraPos: this.camera.getPosition().clone(),
             viewportHeight: this.view.viewportHeight,
-            sseDenominator: this.view.sseDenominator
+            sseDenominator: this.view.sseDenominator,
+            walkRegions: cloneWalkRegions(this.walking.getDebugRegions())
         });
     }
 
@@ -2630,6 +2638,7 @@ export class TileManager {
     setFrozen(value: boolean) {
         if (value !== this.frozen) {
             this.freezeView = null;
+            this.replayWalkRegions = null;
             if (!value) this.replayEndWorld = null;
         }
         // Снимок делаем непосредственно в момент нажатия, а не полагаемся на данные
@@ -2646,7 +2655,10 @@ export class TileManager {
                     viewProj: tmpMat.clone(),
                     cameraPos: this.view.cameraPos.clone(),
                     viewportHeight: this.view.viewportHeight,
-                    sseDenominator: this.view.sseDenominator
+                    sseDenominator: this.view.sseDenominator,
+                    walkRegions: cloneWalkRegions(
+                        this.walking.getDebugRegions() ?? this.loadViews[this.loadViews.length - 1]?.walkRegions ?? null
+                    )
                 };
                 // Поза на Stop — последний ключ единой анимации. Без него камера в конце
                 // прыгала от последней загрузки к положению, на котором запись остановили.
@@ -2709,6 +2721,7 @@ export class TileManager {
                 this.view.viewportHeight = freeze.viewportHeight;
                 this.view.sseDenominator = freeze.sseDenominator;
             }
+            this.replayWalkRegions = null;
             return null;
         }
         this.frustum.setFromMat4(selectionView.viewProj);
@@ -2717,7 +2730,12 @@ export class TileManager {
         this.view.sseDenominator = selectionView.sseDenominator;
 
         const first = this.loadViews[0];
-        if (!first) return null;
+        if (!first) {
+            this.replayWalkRegions = null;
+            return null;
+        }
+        let fromView = first;
+        let toView: (typeof this.loadViews)[number] | null = null;
         let fromWorld = first.world;
         let toWorld = this.replayEndWorld ?? first.world;
         let fromAt = 0;
@@ -2725,22 +2743,30 @@ export class TileManager {
         for (let i = 1; i < this.loadViews.length; i++) {
             const nextAt = this.loadViews[i].time;
             if (nextAt >= limit) {
+                toView = this.loadViews[i];
                 toWorld = this.loadViews[i].world;
                 toAt = nextAt;
                 break;
             }
+            fromView = this.loadViews[i];
             fromWorld = this.loadViews[i].world;
             fromAt = nextAt;
         }
 
         // Если прошли все загрузочные ключи, ведём к позе, на которой нажали Stop.
+        let toRegions = toView?.walkRegions ?? null;
         if (fromWorld === this.loadViews[this.loadViews.length - 1].world) {
             toWorld = this.replayEndWorld ?? fromWorld;
             toAt = Math.max(fromAt, this.recordingDuration);
+            toRegions = this.freezeView?.walkRegions ?? fromView.walkRegions;
         }
-        if (toAt <= fromAt || fromWorld === toWorld) return fromWorld;
+        if (toAt <= fromAt || fromWorld === toWorld) {
+            this.replayWalkRegions = cloneWalkRegions(fromView.walkRegions);
+            return fromWorld;
+        }
 
         const alpha = Math.max(0, Math.min(1, (limit - fromAt) / (toAt - fromAt)));
+        this.replayWalkRegions = lerpWalkRegions(fromView.walkRegions, toRegions, alpha);
         fromWorld.getTranslation(this.replayFromPosition);
         toWorld.getTranslation(this.replayToPosition);
         this.replayFromPosition.lerp(this.replayFromPosition, this.replayToPosition, alpha);
@@ -2748,6 +2774,14 @@ export class TileManager {
         this.replayToRotation.setFromMat4(toWorld);
         this.replayRotation.slerp(this.replayFromRotation, this.replayToRotation, alpha);
         return this.replayWorld.setTRS(this.replayFromPosition, this.replayRotation, Vec3.ONE);
+    }
+
+    /** @returns Active walking streaming spheres for the frozen/replayed or live camera. */
+    getDebugWalkRegions(): WalkDebugRegions | null {
+        if (this.frozen) {
+            return this.replayLimit >= 0 ? cloneWalkRegions(this.replayWalkRegions) : cloneWalkRegions(this.freezeView?.walkRegions ?? null);
+        }
+        return this.walking.getDebugRegions();
     }
 
     /**
@@ -2791,6 +2825,7 @@ export class TileManager {
         this.recordedSelections.length = 0;
         this.recordedTiles.clear();
         this.replayEndWorld = null;
+        this.replayWalkRegions = null;
         this.recordingDuration = 0;
         this.lodCounters.clear();
         this.replayLimit = -1;
@@ -2822,6 +2857,7 @@ export class TileManager {
         this.recordedSelections.length = 0;
         this.recordedTiles.clear();
         this.diagnosticTrace = null;
+        this.replayWalkRegions = null;
     }
 
     /** Finish the real-time episode at the exact Stop instant. */

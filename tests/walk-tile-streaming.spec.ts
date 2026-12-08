@@ -170,6 +170,32 @@ test('walking uses the shared loading selector, accepts manual overrides and res
         v.cameraControls.placeOnWalkSurface(new V(0, 0, 0));
     });
     await page.waitForFunction(() => (window as any).viewer.observer.get('camera.tilePriority') === 'walk');
+    // Recording a walk track and freezing must retain the translucent walk spheres for replay.
+    await page.evaluate(() => {
+        const v = (window as any).viewer, V = v.camera.getPosition().constructor;
+        v.observer.set('debug.tileRecording', true);
+        v.cameraControls.reset(new V(0, 1.75, 1), new V(0, 1.75, 0));
+        v.cameraControls.placeOnWalkSurface(new V(0, 0, 0));
+        v.update(1 / 60);
+        v.cameraControls.placeOnWalkSurface(new V(2, 0, 0));
+        v.update(0.2);
+        v.observer.set('debug.tileRecording', false);
+    });
+    await page.waitForFunction(() => (window as any).viewer.observer.get('debug.tileFreeze') === true);
+    const walkDebug = await page.evaluate(() => {
+        const v = (window as any).viewer;
+        const regions = v.tileManager.getDebugWalkRegions();
+        return {
+            hasSupport: !!regions?.support && regions.support.radius > 0,
+            hasRegion: !!regions?.region && regions.region.radius > 0,
+            hasAhead: !!regions?.ahead && regions.ahead.radius > 0,
+            solidVisible: v.debugTileCameraSolid?.meshInstance?.visible ?? false
+        };
+    });
+    expect(walkDebug.hasSupport).toBe(true);
+    expect(walkDebug.hasRegion).toBe(true);
+    expect(walkDebug.solidVisible).toBe(true);
+    await page.evaluate(() => (window as any).viewer.exitTileDebugMode());
     await page.evaluate(() => (window as any).viewer.observer.set('ui.language', 'ru'));
     await info.screenshot({ path: '/private/tmp/h3d-walk-shared-selector.png' });
 });

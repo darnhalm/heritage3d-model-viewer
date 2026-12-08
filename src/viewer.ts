@@ -9787,6 +9787,32 @@ class Viewer {
             );
         }
 
+        const walkRegions = this.observer.get('debug.tileFreeze') ? this.tileManager?.getDebugWalkRegions() ?? null : null;
+        if (walkRegions) {
+            const camPos = this.camera.getPosition();
+            const drawSphere = (center: Vec3, radius: number, fillClr: number, edgeClr: number) => {
+                if (!Number.isFinite(radius) || radius <= 0) return;
+                const ax = new Vec3(radius, 0, 0);
+                const ay = new Vec3(0, radius, 0);
+                const az = new Vec3(0, 0, radius);
+                this.debugTileCameraSolid.sphereFaces(center, ax, ay, az, fillClr);
+                this.debugTileCameraSolid.sphereEdgesThick(center, ax, ay, az, camPos, 0.0014, edgeClr);
+            };
+            // Draw outer -> inner so nested translucent spheres blend cleanly around the camera.
+            if (walkRegions.region) {
+                drawSphere(walkRegions.region.center, walkRegions.region.radius, 0x16ad8f56, 0x68d6ba86);
+            }
+            if (walkRegions.ahead) {
+                drawSphere(walkRegions.ahead.center, walkRegions.ahead.radius, 0x20a0bc79, 0x88a0bc79);
+                this.debugTileCamera.line(
+                    walkRegions.region?.center ?? walkRegions.support.center,
+                    walkRegions.ahead.center,
+                    0xd0a0bc79
+                );
+            }
+            drawSphere(walkRegions.support.center, walkRegions.support.radius, 0x2c3da3e8, 0xb08dd5ff);
+        }
+
         this.debugTileCameraSolid.frustumFaces(nearCorners, farCorners);
         this.debugTileCamera.update();
         this.debugTileCameraSolid.update();
