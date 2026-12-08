@@ -532,10 +532,13 @@ test('lists mixed Geoscan layers and opens an unpacked large model through bound
     glb.copy(model, 20 + paddedLength, 20 + jsonLength);
     model.writeUInt32LE(model.length, 8);
     model.writeUInt32LE(paddedLength, 12);
-    const header = Buffer.alloc(48, 0x20);
-    header.write('b3dm'); header.writeUInt32LE(1, 4); header.writeUInt32LE(48 + model.length, 8);
-    header.writeUInt32LE(20, 12); header.writeUInt32LE(0, 16); header.writeUInt32LE(0, 20); header.writeUInt32LE(0, 24);
-    header.write('{"BATCH_LENGTH":0}', 28);
+    const rtcCenter = [2.75, 17.77, 517.84];
+    const featureTable = JSON.stringify({ BATCH_LENGTH: 0, RTC_CENTER: rtcCenter });
+    const ftPadded = Math.ceil(Buffer.byteLength(featureTable) / 8) * 8;
+    const header = Buffer.alloc(28 + ftPadded, 0x20);
+    header.write('b3dm'); header.writeUInt32LE(1, 4); header.writeUInt32LE(header.length + model.length, 8);
+    header.writeUInt32LE(ftPadded, 12); header.writeUInt32LE(0, 16); header.writeUInt32LE(0, 20); header.writeUInt32LE(0, 24);
+    header.write(featureTable, 28);
     const body = Buffer.concat([header, model]);
     const ids = [dataset, second, '4b841868-37f9-46a7-a2dc-ab032ab551c2', '5924562f-8aff-4cc0-bb89-4097fd452a1d'];
     const layers = [
@@ -556,7 +559,7 @@ test('lists mixed Geoscan layers and opens an unpacked large model through bound
         expect(url.searchParams.get('dataset')).toBe(dataset);
         if (url.searchParams.get('path') === 'tileset.json') return route.fulfill({ json: {
             asset: { version: '1.0' }, geometricError: 0, root: {
-                boundingVolume: { sphere: [0, 0, 0, 3] }, geometricError: 0, content: { uri: 'model.b3dm' }
+                boundingVolume: { sphere: [...rtcCenter, 3] }, geometricError: 0, content: { uri: 'model.b3dm' }
             }
         } });
         expect(url.searchParams.get('path')).toBe('model.b3dm');
@@ -574,9 +577,14 @@ test('lists mixed Geoscan layers and opens an unpacked large model through bound
     await expect(page.locator('.viewport-representation-switcher')).toBeVisible();
     const state = await page.evaluate(() => {
         const v = (window as any).viewer;
+        const box = v.sceneBounds.clone();
+        const hasGeom = v.tileManager.getGeometryBounds(box);
         return { catalog: JSON.parse(v.observer.get('scene.representations.list')), selected: v.observer.get('scene.representations.selected'),
-            url: v.observer.get('scene.urls')[0], visible: v.tileManager.getVisibleMeshInstances().length };
+            url: v.observer.get('scene.urls')[0], visible: v.tileManager.getVisibleMeshInstances().length,
+            hasGeom, centerDist: box.center.length() };
     });
+    expect(state.hasGeom).toBe(true);
+    expect(state.centerDist).toBeLessThan(2);
     expect(state.catalog.map((layer: { id: string }) => layer.id)).toEqual(ids);
     expect(state.selected).toBe(dataset);
     expect(state.url).toContain('/shared/projects/');

@@ -341,13 +341,15 @@ export async function loadTileContent(
         const bytes = parts.reduce((sum, part) => sum + part.bytes, 0);
         const isHdr = parts.some(part => part.isHdr);
         const root = new Entity('tileContent');
+        const zUpToYUp = gltfUpAxisTransform().invert();
         parts.forEach(({ entity, rtcCenter }) => {
             if (rtcCenter) {
-                // RTC_CENTER задан в системе тайла (Z-вверх), а контент под ним уже
-                // повёрнут в Y-вверх, поэтому сдвиг ставится НАД поворотом — на
-                // промежуточной entity.
+                // `tile.entity` (`root`) receives `tile.transform * gltfUpAxisTransform()`
+                // (`Rx(+90°)`), so its local frame is glTF Y-up. Convert `RTC_CENTER` from tile
+                // Z-up into `root`'s Y-up frame so the parent rotation restores the exact Z-up
+                // tile offset.
                 const holder = new Entity('rtc');
-                holder.setLocalPosition(rtcCenter);
+                holder.setLocalPosition(zUpToYUp.transformVector(rtcCenter, new Vec3()));
                 holder.addChild(entity);
                 root.addChild(holder);
             } else {
