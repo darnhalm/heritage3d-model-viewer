@@ -1341,6 +1341,8 @@ class Viewer {
 
     private walkPlacementPreviousMode: CameraMode = 'orbit';
 
+    private lastCameraMode: CameraMode = 'orbit';
+
     private tilePriorityBeforeWalk: 'default' | 'foveated' | 'cursor' | 'surface' = 'default';
 
     private tilePriorityBefore2d: 'surface' | null = null;
@@ -3486,9 +3488,12 @@ class Viewer {
                 if (mode !== 'orbit' && this.walkPlacementController?.active) {
                     this.finishWalkPlacement();
                 }
-                const previous = this.cameraControls.mode;
+                // CameraControls mutates `_mode` before emitting `camera.mode` (e.g. on
+                // `placeOnWalkSurface` or `reset`), so read the prior mode tracked here.
+                const previous = this.lastCameraMode;
                 this.cameraControls.mode = mode;
                 const current = this.cameraControls.mode;
+                this.lastCameraMode = current;
                 if (current === 'walk' && previous !== 'walk') {
                     const priority = this.observer.get('camera.tilePriority');
                     if (priority === 'default' || priority === 'foveated' || priority === 'cursor' || priority === 'surface') {

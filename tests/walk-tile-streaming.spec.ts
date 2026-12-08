@@ -156,6 +156,20 @@ test('walking uses the shared loading selector, accepts manual overrides and res
     await choose('default');
     await choose('walk');
     expect(await page.evaluate(() => (window as any).viewer.observer.get('camera.tilePriority'))).toBe('walk');
+    // Exiting via CameraControls.reset() also mutates `_mode` before firing `camera.mode`;
+    // the previous persistent scheme must still be restored.
+    await page.evaluate(() => {
+        const v = (window as any).viewer, V = v.camera.getPosition().constructor;
+        v.cameraControls.reset(new V(0, 1.75, 0), new V(0, 11.75, -0.001));
+    });
+    await page.waitForFunction(() => (window as any).viewer.observer.get('camera.tilePriority') === 'surface');
+    // Entering walk via placeOnWalkSurface (real UI walk placement) must force `walk` priority
+    // even though CameraControls sets `_mode = 'walk'` before notifying the observer.
+    await page.evaluate(() => {
+        const v = (window as any).viewer, V = v.camera.getPosition().constructor;
+        v.cameraControls.placeOnWalkSurface(new V(0, 0, 0));
+    });
+    await page.waitForFunction(() => (window as any).viewer.observer.get('camera.tilePriority') === 'walk');
     await page.evaluate(() => (window as any).viewer.observer.set('ui.language', 'ru'));
     await info.screenshot({ path: '/private/tmp/h3d-walk-shared-selector.png' });
 });
