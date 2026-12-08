@@ -932,6 +932,28 @@ export class TileManager {
     /** Габариты всего тайлсета в мировых координатах — стабильные, не зависят от LOD. */
     readonly bounds = new BoundingBox();
 
+    private rootGeometryBounds: BoundingBox | null = null;
+
+    /**
+     * A REPLACE root represents the whole model. Keep its actual size across refinement
+     * and eviction so padding in the metadata cannot turn an overview into a close-up.
+     * Structural and additive roots use the stable tileset bounds.
+     *
+     * @returns World-space subject bounds for surface focus.
+     */
+    get focusBounds(): BoundingBox {
+        const root = this.rootTile;
+        if (!this.rootGeometryBounds && root?.entity && root.refine === 'REPLACE') {
+            const meshes = this.getTileMeshInstances(root);
+            const box = meshes[0]?.aabb.clone();
+            if (box) {
+                for (let i = 1; i < meshes.length; i++) box.add(meshes[i].aabb);
+            }
+            this.rootGeometryBounds = box ?? this.bounds;
+        }
+        return this.rootGeometryBounds ?? this.bounds;
+    }
+
     /**
      * «Плотные» габариты корня из метаданных, если тайлсет их сообщает.
      *
@@ -1199,6 +1221,7 @@ export class TileManager {
             return false;
         }
         this.parentWorld.copy(rootWorld);
+        this.rootGeometryBounds = null;
         this.updateTilesetToWorld();
         this.walking.invalidate();
         recomputeWorldVolumes(this.rootTile, this.tilesetToWorld);

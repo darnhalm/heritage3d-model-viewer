@@ -1,19 +1,21 @@
 import { BoundingBox, CameraComponent, Mat4, math, Vec3 } from 'playcanvas';
 
-// In an uncalibrated scene this is the only scale-independent definition of a macro shot. A
-// normal overview can be close in absolute scene units, especially for a large tileset, so the
-// surface hit must be within this fraction of the full binding-box diameter.
-const UNCALIBRATED_CLOSE_RATIO = 0.08;
+// One double-click halves the distance. A single recenter or a new orbit must stay sharp.
+const APPROACH_START = 2;
+const APPROACH_FULL = 4;
+// Relative to the subject diagonal, in the same world units as the surface pick.
+const CLOSE_FULL = 0.04;
+const CLOSE_END = 0.08;
 
-/** Cheap autofocus state fed by existing surface picks; performs no raycasts or GPU reads. */
+/** Autofocus driven by existing surface picks. No depth readback or per-frame raycast. */
 export class SurfaceFocus {
     private point: Vec3 | null = null;
 
+    private referenceDistance = 0;
+
     private delta = new Vec3();
 
-    private corner = new Vec3();
-
-    private viewFromBounds = new Mat4();
+    private scale = new Vec3();
 
     strength = 0;
 
@@ -26,111 +28,103 @@ export class SurfaceFocus {
         return this.strength > 0;
     }
 
-    // Latch a real navigation hit, or release the target when the pointer misses.
-    // @param point - Picked world-space surface point.
-    //
-    setPoint(point: Vec3 | null) {
-        if (point) {
-            this.point ??= new Vec3();
-            this.point.copy(point);
-        } else {
+    /** @returns Depth of the current hit, if any, for fitting the near clip plane. */
+    get surfaceDepth(): number {
+        return this.point ? this.distance : Infinity;
+    }
+
+    /**
+     * Start measuring approach before the camera moves. Repeat picks on the same patch
+     * (including a change of tile LOD) must not restart the zoom. Rebase at the new
+     * depth so that merely picking a nearer point cannot count as camera movement.
+     *
+     * @param point - World-space surface hit, or null on a miss.
+     * @param eye - Camera position at the time of the pick.
+     */
+    setPoint(point: Vec3 | null, eye: Vec3) {
+        if (!point) {
             this.point = null;
+            this.referenceDistance = 0;
+            return;
         }
+        const distance = eye.distance(point);
+        const previous = this.point ? eye.distance(this.point) : 0;
+        const samePatch = this.point && this.point.distance(point) <= 0.5 * Math.min(distance, previous);
+        const approach = samePatch && previous > 0 ? Math.max(1, this.referenceDistance / previous) : 1;
+        this.referenceDistance = distance * approach;
+        this.point ??= new Vec3();
+        this.point.copy(point);
     }
 
     /** Release scene-specific focus and all transition state. */
     clear() {
         this.point = null;
+        this.referenceDistance = 0;
         this.strength = 0;
     }
 
-    // Project the subject into camera space. A fitted subject spans at most one viewport, so a
-    // span above two means that only a small part of the binding box is visible.
-    private viewportMetrics(camera: CameraComponent, bounds: BoundingBox, transform: Mat4 | undefined, tanX: number, tanY: number): { span: number } {
-        // This runs during camera input, before prerender refreshes camera.viewMatrix.
-        const view = this.viewFromBounds.invert(camera.entity.getWorldTransform());
-        if (transform) view.mul(transform);
-        const min = bounds.getMin();
-        const max = bounds.getMax();
-        let left = Infinity, right = -Infinity, bottom = Infinity, top = -Infinity;
-        let behind = 0;
-        for (let i = 0; i < 8; i++) {
-            const p = this.corner.set(i & 1 ? max.x : min.x, i & 2 ? max.y : min.y, i & 4 ? max.z : min.z);
-            view.transformPoint(p, p);
-            if (p.z >= 0) {
-                behind++;
-                continue;
-            }
-            const x = p.x / -p.z;
-            const y = p.y / -p.z;
-            left = Math.min(left, x);
-            right = Math.max(right, x);
-            bottom = Math.min(bottom, y);
-            top = Math.max(top, y);
-        }
-        if (behind === 8) return { span: 0 };
-        // A box crossing the eye plane has unbounded perspective extent (e.g. the room around the camera).
-        if (behind) return { span: Infinity };
-        return { span: Math.max((right - left) / (2 * tanX), (top - bottom) / (2 * tanY)) };
-    }
-
     /**
-     * Follow the focal plane smoothly while limiting the effect to close, visible targets.
+     * Follow the focal plane while limiting the effect to close, visible targets.
      *
      * @param camera - Camera whose depth buffer is used by DoF.
      * @param dt - Elapsed seconds.
      * @param metersPerUnit - Physical calibration of scene units, or null when the scale is unknown.
      * @param enabled - Whether this mode and model support surface autofocus.
-     * @param bounds - Bounds of the subject against which close-up magnification is measured.
+     * @param bounds - Stable subject bounds, independent of visible tiles.
      * @param distanceLimit - Camera-to-surface distance in metres where blur fades to zero.
      * @param transform - Local-to-world transform for an oriented fragment box.
      * @returns Whether another rendered frame is needed.
      */
     update(camera: CameraComponent, dt: number, metersPerUnit: number | null, enabled: boolean, bounds: BoundingBox, distanceLimit = 1, transform?: Mat4): boolean {
         const previous = this.strength;
-        if (!enabled) {
-            this.strength = 0;
+        if (!enabled || camera.projection !== 0) {
+            this.clear();
             return previous !== 0;
         }
         let target = 0;
         let depth = this.distance;
-        if (this.point && camera.projection === 0) {
+        if (this.point) {
             const entity = camera.entity;
             this.delta.sub2(this.point, entity.getPosition());
+            const distance = this.delta.length();
             const forwardDepth = this.delta.dot(entity.forward);
             const tangent = Math.tan(camera.fov * Math.PI / 360);
             const aspect = Math.max(0.001, camera.aspectRatio);
             const tanX = tangent * (camera.horizontalFov ? 1 : aspect);
             const tanY = tangent * (camera.horizontalFov ? 1 / aspect : 1);
             const visible = forwardDepth > 0 &&
-                Math.abs(this.delta.dot(entity.right)) <= forwardDepth * tanX * 1.05 &&
-                Math.abs(this.delta.dot(entity.up)) <= forwardDepth * tanY * 1.05;
+                Math.abs(this.delta.dot(entity.right)) <= forwardDepth * tanX &&
+                Math.abs(this.delta.dot(entity.up)) <= forwardDepth * tanY;
             if (visible) {
                 depth = forwardDepth;
-                const limit = Number.isFinite(distanceLimit) ? Math.max(0.05, Math.min(5, distanceLimit)) : 1;
-                const distanceStrength = metersPerUnit === null ? 1 :
-                    1 - math.smoothstep(0.25, 1, this.delta.length() * metersPerUnit / limit);
-                if (distanceStrength > 0) {
-                    const metrics = this.viewportMetrics(camera, bounds, transform, tanX, tanY);
-                    // Without a physical scale, compare the camera-to-surface distance with the
-                    // full binding-box diameter. This makes the macro trigger scale-independent:
-                    // a cathedral viewed from its normal overview distance stays sharp, while a
-                    // genuinely close surface can still blur the distant background. The second
-                    // condition is the projected binding-box span, which confirms that only a
-                    // small part of the model is visible in the viewport.
-                    const bindingDiameter = Math.max(bounds.halfExtents.length() * 2, 1e-6);
-                    const closeEnough = metersPerUnit !== null || this.delta.length() / bindingDiameter <= UNCALIBRATED_CLOSE_RATIO;
-                    target = closeEnough ? distanceStrength * math.smoothstep(2, 3, metrics.span) : 0;
+                // Measure the frame at the hit, never at the nearest corner of a box
+                // which may surround the camera. A narrow FOV alone cannot fake proximity.
+                const half = bounds.halfExtents;
+                const diameter = 2 * (transform ? transform.getScale(this.scale).mul(half) : half).length();
+                const frameRadius = depth * Math.max(tanX, tanY);
+                const relativeSize = Math.max(distance, frameRadius) / diameter;
+                if (relativeSize < CLOSE_END) {
+                    const approach = math.smoothstep(APPROACH_START, APPROACH_FULL, this.referenceDistance / distance);
+                    target = approach * (1 - math.smoothstep(CLOSE_FULL, CLOSE_END, relativeSize));
+                    if (metersPerUnit !== null) {
+                        const limit = Number.isFinite(distanceLimit) ? math.clamp(distanceLimit, 0.05, 5) : 1;
+                        target *= 1 - math.smoothstep(0.25, 1, distance * metersPerUnit / limit);
+                    }
                 }
+            } else {
+                this.point = null;
             }
         }
+        // Roundoff around a 2x dolly must not allocate a full post-processing frame.
+        if (target < 0.002) target = 0;
         const blend = 1 - Math.exp(-12 * Math.min(0.1, Math.max(0, dt)));
         this.strength += (target - this.strength) * blend;
         if (Math.abs(this.strength - target) < 0.002) this.strength = target;
         const oldDistance = this.distance;
-        this.distance = previous === 0 ? depth : this.distance + (depth - this.distance) * blend;
-        if (Math.abs(this.distance - depth) < 1e-5 * Math.max(1, depth)) this.distance = depth;
-        this.range = Math.max(metersPerUnit === null ? 0 : 0.01 / metersPerUnit, this.distance * 0.25);
+        // Ease the blur, not the focal plane. Lag on retreat would blur the picked surface.
+        this.distance = depth;
+        // PlayCanvas starts far blur half a range behind the focal plane.
+        this.range = Math.max(metersPerUnit === null ? 0 : 0.01 / metersPerUnit, depth * 0.6);
         return previous !== this.strength || this.active && oldDistance !== this.distance;
     }
 }

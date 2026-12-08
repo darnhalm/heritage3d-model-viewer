@@ -2278,7 +2278,7 @@ class Viewer {
             // Ленивая ссылка: контроллер измерений создаётся следом, а зовётся это уже в рантайме.
             pickSurfaceSync: (x, y) => this.measurementController?.pickSurfacePoint(x, y) ?? null,
             onSurfaceGesture: (gesture, point) => this.recordSurfaceNavigationEvent(gesture, point),
-            onZoomFocus: point => this.surfaceFocus.setPoint(point)
+            onSurfaceFocus: point => this.surfaceFocus.setPoint(point, this.camera.getPosition())
         });
         this.measurementController = new MeasurementController({
             canvas: this.canvas,
@@ -2780,7 +2780,7 @@ class Viewer {
      * @param point - Resolved world-space point on the visible surface.
      */
     private recordSurfaceNavigationEvent(type: SurfaceNavigationEvent['type'], point: Vec3) {
-        this.surfaceFocus.setPoint(point);
+        this.surfaceFocus.setPoint(point, this.camera.getPosition());
         // Навигация по поверхности уже нашла точку под курсором — полоса масштаба берёт её
         // даром вместо собственного рейкаста. На тяжёлой сцене это разница между «после
         // каждой остановки камеры считаем треугольники» и «не считаем вовсе».
@@ -3001,7 +3001,9 @@ class Viewer {
         const hdr = this.hasHdrSource();
         if (!hdr && this.observer.get('skybox.background') === 'Solid Color') {
             const background = Viewer.sanitizeRgb(this.observer.get('skybox.backgroundColor'), { r: 0.5, g: 0.5, b: 0.5 });
-            camera.clearColor = new Color(background.r, background.g, background.b, 1);
+            // The CSS swatch is display-encoded. Compose applies output gamma itself,
+            // otherwise switching on DoF makes a neutral 128 background jump to 186.
+            camera.clearColor = new Color(background.r, background.g, background.b, 1).linear();
         }
         const taa = this.observer.get('camera.taa') === true;
         const maxSamples = Number((this.app.graphicsDevice as GraphicsDevice & { maxSamples?: number }).maxSamples ?? 1);
@@ -6165,7 +6167,11 @@ class Viewer {
         const fittedNear = dist < boundRadius ? Math.min(far / 1024, closeNear) : dist - boundRadius;
         const near = Math.min(far * 0.5, Math.max(minimumNear, walking ? 0.25 / metersPerSceneUnit : fittedNear));
 
-        this.camera.camera.nearClip = near;
+        // The calibrated near floor can exceed the distance to a tiny detail. Keep the
+        // hit in front of the near plane or the next wheel ray will start behind it.
+        const inspecting = this.cameraControls.mode === 'orbit' && this.camera.camera.projection === 0 &&
+            !this.isCapturingCoverImage && !this.isCapturingTopDown;
+        this.camera.camera.nearClip = inspecting ? Math.min(near, this.surfaceFocus.surfaceDepth * 0.5) : near;
         this.camera.camera.farClip = far;
         this.light.light.shadowDistance = far;
         this.light.light.normalOffsetBias = far / 1024;
@@ -6173,6 +6179,7 @@ class Viewer {
 
     /** Fit the camera to the scene (same as pressing F). */
     frameScene() {
+        this.resetSurfaceFocus();
         this.stopCameraFlyTransition();
         if (this.orthoCanvas) {
             this.focus(false);
@@ -6201,6 +6208,7 @@ class Viewer {
      * this is safe to offer next to the alignment tools.
      */
     resetCameraView() {
+        this.resetSurfaceFocus();
         this.stopCameraFlyTransition();
         this.focus(true);
         this.fitCameraClipPlanes();
@@ -6209,6 +6217,7 @@ class Viewer {
 
     /** Reset the camera to default position (same as pressing R). */
     resetCamera() {
+        this.resetSurfaceFocus();
         this.stopCameraFlyTransition();
         if (this.orthoCanvas) {
             this.orthoCanvas.reset();
@@ -6222,6 +6231,7 @@ class Viewer {
 
     /** Keep the current view direction and distance, but move the orbit pivot to the selected object center. */
     centerPivotToObject() {
+        this.resetSurfaceFocus();
         this.stopCameraFlyTransition();
         if (!this.selectedNode) {
             return;
@@ -6367,6 +6377,7 @@ class Viewer {
             return;
         }
 
+        this.resetSurfaceFocus();
         this.stopCameraFlyTransition();
         if (this.orthoCanvas) {
             const current = this.orthoCanvas.getCameraState();
@@ -10734,15 +10745,16 @@ class Viewer {
         this.cameraControls.update(deltaTime);
         // Export cameras temporarily leave the view; keep its focus until the view is restored.
         if (!this.isCapturingCoverImage && !this.isCapturingTopDown) {
-            if (this.cameraControls.mode === 'walk') this.surfaceFocus.setPoint(null);
             const hadDof = this.surfaceFocus.active;
             const unitScale = Number(this.observer.get('measure.unitScale'));
             const dofEnabled = this.observer.get('camera.autoDof') === true &&
-                Number(this.observer.get('camera.dofStrength')) > 0 && this.cameraControls.mode !== 'walk' &&
-                this.camera.camera.projection === 0 && !this.activeSceneCamera &&
+                Number(this.observer.get('camera.dofStrength')) > 0 &&
+                this.cameraControls.mode === 'orbit' && !this.orthoCanvas && !this.activeSceneCamera &&
+                !this.cameraFlyTransition && !this.observer.get('poi.playing') && !this.walkPlacementController.active &&
                 (!!this.tileManager || this.meshInstances.length > 0);
             const isolatedFragment = this.observer.get('fragment.enabled') && !this.observer.get('fragment.invert');
-            const subjectBounds = this.selectedNode ? this.selectedFocusBounds : this.dynamicSceneBounds;
+            const subjectBounds = this.selectedNode ? this.selectedFocusBounds :
+                (dofEnabled && this.tileManager ? this.tileManager.focusBounds : this.dynamicSceneBounds);
             const focusChanged = this.surfaceFocus.update(this.camera.camera, deltaTime,
                 this.observer.get('measure.calibrated') && Number.isFinite(unitScale) && unitScale > 0 ? unitScale : null, dofEnabled,
                 isolatedFragment ? fragmentLocalBounds : subjectBounds, this.observer.get('camera.dofDistance'),

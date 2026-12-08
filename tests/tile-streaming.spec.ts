@@ -61,7 +61,31 @@ test('close-up magnification uses the tileset bounds across REPLACE refinement',
             v.observer.set('measure.unitScale', 0.02);
             v.observer.set('measure.calibrated', true);
             v.observer.set('camera.autoDof', true);
-            v.recordSurfaceNavigationEvent('zoom', center);
+            // The root box projects well beyond the viewport, but this is still
+            // an ordinary view of the actual geometry inside that padded volume.
+            v.recordSurfaceNavigationEvent('orbit', center);
+            v.renderNextFrame();
+        });
+        await expect.poll(() => page.evaluate(() => (window as any).viewer.surfaceFocus.distance)).toBeCloseTo(5);
+        expect(await strength()).toBe(0);
+        await page.evaluate(() => {
+            const v = (window as any).viewer;
+            const hit = v.measurementController.pickSurfacePoint(v.canvas.clientWidth / 2, v.canvas.clientHeight / 2);
+            v.recordSurfaceNavigationEvent('zoom', hit);
+            const eye = hit.clone();
+            eye.z += 0.6;
+            v.cameraControls.reset(hit, eye);
+            v.renderNextFrame();
+        });
+        await expect.poll(() => page.evaluate(() => (window as any).viewer.surfaceFocus.distance)).toBeCloseTo(0.6);
+        // This would already trigger if the loose root volume were used as the model size.
+        expect(await strength()).toBe(0);
+        await page.evaluate(() => {
+            const v = (window as any).viewer;
+            const hit = v.cameraControls.getFocus();
+            const eye = hit.clone();
+            eye.z += 0.05;
+            v.cameraControls.reset(hit, eye);
             v.renderNextFrame();
         });
         await expect.poll(strength).toBeGreaterThan(0.99);

@@ -10,9 +10,9 @@ export const CloseUpBlurControls = ({ camera, calibrated, lang, setProperty }: {
     calibrated: boolean;
     lang: ObserverData['ui']['language'];
     setProperty: SetProperty;
-}) => (
+}) => camera.mode === 'orbit' && (
     <>
-        <span title={t('Zoom in on a detail to blur the background. Calibrated scenes also use the activation distance.', lang)} style={{ display: 'contents' }}>
+        <span title={t('In orbit mode, move more than twice as close to the same detail. The background blurs near the surface. Calibrated scenes also use the activation distance.', lang)} style={{ display: 'contents' }}>
             <Toggle
                 label={t('Close-up background blur', lang)}
                 value={camera.autoDof === true}
