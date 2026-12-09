@@ -1343,11 +1343,9 @@ class Viewer {
 
     private lastCameraMode: CameraMode = 'orbit';
 
-    private tilePriorityBeforeWalk: 'default' | 'foveated' | 'cursor' | 'surface' = 'default';
+    private tilePriorityBefore2d: 'surface' | 'walk' | null = null;
 
-    private tilePriorityBefore2d: 'surface' | null = null;
-
-    private tilePriorityBeforeFly: 'surface' | null = null;
+    private tilePriorityBeforeNonOrbit: 'surface' | null = null;
 
     microphoneController: MicrophoneController;
 
@@ -3512,45 +3510,29 @@ class Viewer {
                 this.cameraControls.mode = mode;
                 const current = this.cameraControls.mode;
                 this.lastCameraMode = current;
-                if (current === 'walk' && previous !== 'walk') {
-                    const priority = this.observer.get('camera.tilePriority');
-                    if (priority === 'default' || priority === 'foveated' || priority === 'cursor' || priority === 'surface') {
-                        this.tilePriorityBeforeWalk = priority;
-                    }
-                    if (this.tilePriorityBeforeFly) {
-                        this.tilePriorityBeforeWalk = this.tilePriorityBeforeFly;
-                        this.tilePriorityBeforeFly = null;
-                    }
-                    this.observer.set('camera.tilePriority', 'walk');
-                } else if (previous === 'walk' && current !== 'walk' && this.observer.get('camera.tilePriority') === 'walk') {
-                    this.observer.set('camera.tilePriority', this.tilePriorityBeforeWalk);
-                }
-                if (current === 'fly' && this.observer.get('camera.tilePriority') === 'surface') {
+                if ((current === 'fly' || current === 'walk') && this.observer.get('camera.tilePriority') === 'surface') {
                     this.observer.set('camera.tilePriority', 'foveated');
-                    this.tilePriorityBeforeFly = 'surface';
-                } else if (current === 'orbit' && this.tilePriorityBeforeFly) {
-                    const restore = this.tilePriorityBeforeFly;
-                    this.tilePriorityBeforeFly = null;
+                    this.tilePriorityBeforeNonOrbit = 'surface';
+                } else if (current === 'orbit' && this.tilePriorityBeforeNonOrbit) {
+                    const restore = this.tilePriorityBeforeNonOrbit;
+                    this.tilePriorityBeforeNonOrbit = null;
                     this.observer.set('camera.tilePriority', restore);
                 }
             },
             'camera.tilePriority': (priority: string) => {
                 if (priority === '2d') {
-                    this.observer.set('camera.tilePriority', this.orthoCanvas ? 'foveated' : this.tilePriorityBeforeWalk);
+                    this.observer.set('camera.tilePriority', this.orthoCanvas ? 'foveated' : (this.tilePriorityBefore2d ?? 'default'));
                     return;
                 }
                 if (this.orthoCanvas && (priority === 'surface' || priority === 'walk')) {
                     this.observer.set('camera.tilePriority', 'foveated');
                     return;
                 }
-                if (priority === 'default' || priority === 'foveated' || priority === 'cursor' || priority === 'surface') {
-                    this.tilePriorityBeforeWalk = priority;
-                }
                 if (this.orthoCanvas) {
                     this.tilePriorityBefore2d = null;
                 }
-                if (this.cameraControls.mode === 'fly') {
-                    this.tilePriorityBeforeFly = null;
+                if (this.cameraControls.mode !== 'orbit') {
+                    this.tilePriorityBeforeNonOrbit = null;
                 }
                 this.renderNextFrame();
             },
@@ -3576,6 +3558,9 @@ class Viewer {
             },
             'camera.walkHeight': () => {
                 this.configureWalkScale();
+                this.renderNextFrame();
+            },
+            'camera.interiorRadius': () => {
                 this.renderNextFrame();
             },
             'ui.language': () => {
@@ -4220,7 +4205,7 @@ class Viewer {
         if (!this.tileManager) return;
 
         const mode = String(this.observer.get('camera.tilePriority') ?? 'foveated');
-        if (mode === 'default') {
+        if (mode === 'default' || mode === 'walk') {
             this.tileManager.focusDirection = null;
             this.tileManager.focusOrigin = null;
             return;
@@ -9400,12 +9385,9 @@ class Viewer {
         this.picker.planePick = (x, y) => this.orthoCanvas?.pick(x, y) ?? null;
         this.cameraControls.mode = '2d';
         const prevPriority = this.observer.get('camera.tilePriority');
-        if (prevPriority === 'surface' || (prevPriority === 'walk' && this.tilePriorityBeforeWalk === 'surface')) {
+        if (prevPriority === 'surface' || prevPriority === 'walk') {
             this.observer.set('camera.tilePriority', 'foveated');
-            this.tilePriorityBefore2d = 'surface';
-        } else if (prevPriority === 'walk') {
-            this.tilePriorityBefore2d = null;
-            this.observer.set('camera.tilePriority', this.tilePriorityBeforeWalk);
+            this.tilePriorityBefore2d = prevPriority;
         } else {
             this.tilePriorityBefore2d = null;
         }
@@ -9832,12 +9814,14 @@ class Viewer {
             if (walkRegions.ahead) {
                 drawSphere(walkRegions.ahead.center, walkRegions.ahead.radius, 0x20a0bc79, 0x88a0bc79);
                 this.debugTileCamera.line(
-                    walkRegions.region?.center ?? walkRegions.support.center,
+                    walkRegions.region?.center ?? walkRegions.support?.center ?? camPos,
                     walkRegions.ahead.center,
                     0xd0a0bc79
                 );
             }
-            drawSphere(walkRegions.support.center, walkRegions.support.radius, 0x2c3da3e8, 0xb08dd5ff);
+            if (walkRegions.support) {
+                drawSphere(walkRegions.support.center, walkRegions.support.radius, 0x2c3da3e8, 0xb08dd5ff);
+            }
         }
 
         this.debugTileCameraSolid.frustumFaces(nearCorners, farCorners);
@@ -10796,11 +10780,13 @@ class Viewer {
         // Обход дерева тайлов идёт каждый кадр, даже когда рендера не будет: он дешёвый, а
         // решение «нужен ли кадр» принимает сам менеджер — по изменению набора видимых
         // тайлов (у приложения `autoRender === false`).
-        const walking = this.observer.get('camera.tilePriority') === 'walk';
-        this.tileManager?.update(walking ? {
+        const interior = this.observer.get('camera.tilePriority') === 'walk';
+        this.tileManager?.update(interior ? {
             metersPerSceneUnit: Number(this.observer.get('measure.unitScale')) || 1,
             eyeHeight: this.cameraControls.walkEyeHeight,
-            deltaTime
+            deltaTime,
+            includeSupport: this.cameraControls.mode === 'walk',
+            regionRadiusMeters: Number(this.observer.get('camera.interiorRadius')) || 6
         } : undefined);
         this.publishTileUiStats();
         this.prefetchAlternativeRepresentationRoots();
@@ -11810,7 +11796,7 @@ class Viewer {
             foveated: 'Center of view first',
             cursor: 'Under the cursor first',
             surface: 'Around the grab point first',
-            walk: 'Walk mode' } as Record<string, string>)[order] ?? order;
+            walk: 'Interior viewing' } as Record<string, string>)[order] ?? order;
         const navigationKey = ({ orbit: 'Orbit mode', fly: 'Fly mode', walk: 'Walk mode', '2d': '2D mode' } as Record<string, string>)[navigation] ?? navigation;
         const flags = [
             this.observer.get('debug.tileRecording') ? 'RECORDING' :

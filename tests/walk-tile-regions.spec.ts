@@ -78,14 +78,22 @@ test('memory pressure suppresses background loading while calibrated support sta
     expect([...requested]).toEqual([floor]);
 });
 
-test('prediction follows actual movement and stops at the bounded lead distance', () => {
+test('interior sphere radius is configurable without a forward ahead sphere and support is optional', () => {
     const regions = new WalkRegions(), requested = new Set<any>();
-    const ahead = tile(10, 1, 0), distant = tile(30, 1, 0), tree = root([ahead, distant]);
-    regions.update(tree, new engine.Vec3(0, 1.75, 0), view, 1, budget, 0, 1, callbacks(requested));
-    expect(requested.size).toBe(0);
-    regions.update(tree, new engine.Vec3(1, 1.75, 0), view, 2, budget, 0, 1, callbacks(requested));
-    expect(requested.has(ahead)).toBe(true);
+    const near10 = tile(10, 1, 0), distant = tile(20, 1, 0), floor = tile(), tree = root([floor, near10, distant]);
+    regions.update(tree, new engine.Vec3(0, 1.75, 0), { ...view, includeSupport: false, regionRadiusMeters: 6 }, 1, budget, 0, 1, callbacks(requested));
+    expect(requested.has(floor)).toBe(true);
+    expect(requested.has(near10)).toBe(false);
+    expect(regions.support.size).toBe(0);
+    expect(regions.getDebugRegions()?.support).toBeNull();
+    expect(regions.getDebugRegions()?.ahead).toBeNull();
+    expect(regions.getDebugRegions()?.region?.radius).toBe(6);
+
+    regions.update(tree, new engine.Vec3(0, 1.75, 0), { ...view, includeSupport: false, regionRadiusMeters: 12 }, 2, budget, 0, 1, callbacks(requested));
+    expect(requested.has(near10)).toBe(true);
     expect(requested.has(distant)).toBe(false);
+    expect(regions.getDebugRegions()?.region?.radius).toBe(12);
+    expect(regions.getDebugRegions()?.ahead).toBeNull();
 });
 
 test('the walking queue prioritizes support and limits background work to one slot', async () => {

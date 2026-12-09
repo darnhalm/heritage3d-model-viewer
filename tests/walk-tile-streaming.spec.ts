@@ -60,12 +60,19 @@ const setup = async (page: Page) => {
     return requests;
 };
 
-test('walking streams an offscreen floor and rear cover, probes the floor without rendering it, and releases pins on exit', async ({ page }) => {
+test('interior mode streams offscreen rear cover and walking support, adjusts radius, and releases pins on exit', async ({ page }) => {
     const requests = await setup(page);
     expect(await page.evaluate(() => (window as any).viewer.tileManager.getWalkStreamingStats())).toBeNull();
     expect(await page.evaluate(() => (window as any).viewer.tileManager.getVisibleMeshInstances().length)).toBe(0);
     expect(requests).toEqual([]);
+    // Entering walk navigation keeps the default coarsest-first priority.
     await page.evaluate(() => (window as any).viewer.observer.set('camera.mode', 'walk'));
+    await page.evaluate(() => { const v = (window as any).viewer; for (let i = 0; i < 3; i++) v.update(1 / 60); });
+    expect(await page.evaluate(() => (window as any).viewer.observer.get('camera.tilePriority'))).toBe('default');
+    expect(await page.evaluate(() => (window as any).viewer.tileManager.getWalkStreamingStats())).toBeNull();
+
+    // Enabling Interior viewing (`walk`) activates the 360° sphere + walking support, with no forward focus cone.
+    await page.evaluate(() => (window as any).viewer.observer.set('camera.tilePriority', 'walk'));
     await page.waitForFunction(() => {
         const m = (window as any).viewer.tileManager;
         return m.rootTile.children[0].state === 'ready' && m.rootTile.children[1].state === 'ready' && m.getWalkStreamingStats()?.support > 0;
@@ -75,10 +82,12 @@ test('walking streams an offscreen floor and rear cover, probes the floor withou
         const hit = v.probeWalkSurface(new V(0, 2, 0), new V(0, -1, 0), 3);
         return { visible: m.getVisibleMeshInstances().length, collision: m.getWalkMeshInstances().length,
             rendered: m.rootTile.children[0].entity.enabled, floorY: hit?.point.y, height: v.cameraControls.getPosition().y,
+            focusDirection: m.focusDirection,
             stats: m.getWalkStreamingStats() };
     });
     expect(requests).toContain('floor.glb'); expect(requests).toContain('rear.glb'); expect(requests).not.toContain('far.glb');
     expect(result.visible).toBe(0); expect(result.rendered).toBe(false);
+    expect(result.focusDirection).toBeNull();
     expect(result.collision).toBeGreaterThan(0); expect(result.floorY).toBeCloseTo(0, 5); expect(result.height).toBeCloseTo(1.75, 4);
     expect(result.stats.prefetchBytes).toBeLessThanOrEqual(result.stats.reserveBytes);
     const floorRequests = requests.filter(name => name === 'floor.glb').length;
@@ -98,12 +107,13 @@ test('walking streams an offscreen floor and rear cover, probes the floor withou
     });
     await page.waitForFunction(() => (window as any).viewer.tileManager.getStats().bytesBudget === 1);
     expect(await page.evaluate(() => (window as any).viewer.tileManager.rootTile.children[0].state)).toBe('ready');
-    await page.evaluate(() => (window as any).viewer.observer.set('camera.mode', 'orbit'));
+    // Returning to coarsest-first releases interior pins and unloads offscreen tiles under memory pressure.
+    await page.evaluate(() => (window as any).viewer.observer.set('camera.tilePriority', 'default'));
     await page.waitForFunction(() => (window as any).viewer.tileManager.getWalkStreamingStats() === null);
     await page.waitForFunction(() => (window as any).viewer.tileManager.rootTile.children[0].state === 'unloaded');
 });
 
-test('walking uses the shared loading selector, accepts manual overrides and restores the previous order', async ({ page }) => {
+test('interior viewing is selectable across orbit/fly/walk, exposes sphere radius, and never sets an ahead sphere', async ({ page }) => {
     await setup(page);
     await page.evaluate(() => { (window as any).viewer.observer.set('camera.tilePriority', 'cursor'); });
     await page.locator('#info-button').click();
@@ -116,61 +126,54 @@ test('walking uses the shared loading selector, accepts manual overrides and res
     };
     await expect(info.locator('.tile-order-note')).toHaveCount(0);
     await expect(info.locator('.walk-tile-illustration')).toHaveCount(0);
+    // Entering walk keeps the user's selected loading order (cursor).
     await page.evaluate(() => (window as any).viewer.observer.set('camera.mode', 'walk'));
-    await page.waitForFunction(() => (window as any).viewer.observer.get('camera.tilePriority') === 'walk');
-    await expect(info.locator('.walk-tile-illustration')).toBeVisible();
-    await page.evaluate(() => (window as any).viewer.observer.set('camera.mode', 'orbit'));
-    await page.waitForFunction(() => (window as any).viewer.observer.get('camera.tilePriority') === 'cursor');
-    await expect(info.locator('.walk-tile-illustration')).toHaveCount(0);
-    await page.evaluate(() => (window as any).viewer.observer.set('camera.mode', 'walk'));
-    await page.waitForFunction(() => (window as any).viewer.tileManager.getWalkStreamingStats() !== null);
+    await page.evaluate(() => { const v = (window as any).viewer; for (let i = 0; i < 3; i++) v.update(1 / 60); });
+    expect(await page.evaluate(() => (window as any).viewer.observer.get('camera.tilePriority'))).toBe('cursor');
+    expect(await page.evaluate(() => (window as any).viewer.tileManager.getWalkStreamingStats())).toBeNull();
+    // Interior viewing (`walk`) is available in walk, fly, and orbit modes.
     await expect(policy.locator('[id="walk"]')).not.toHaveClass(/pcui-disabled/);
     await expect(policy.locator('[id="surface"]')).toHaveClass(/pcui-disabled/);
-    await choose('default');
-    await page.waitForFunction(() => (window as any).viewer.tileManager.getWalkStreamingStats() === null);
-    expect(await page.evaluate(() => (window as any).viewer.cameraControls.mode)).toBe('walk');
-    await expect(info.locator('.walk-tile-illustration')).toHaveCount(0);
-    // A normal order stays selected while walking; repeated updates must not force it back.
-    await page.evaluate(() => { const v = (window as any).viewer; for (let i = 0; i < 5; i++) v.update(1 / 60); });
-    expect(await page.evaluate(() => (window as any).viewer.observer.get('camera.tilePriority'))).toBe('default');
     await choose('walk');
     await expect(info.locator('.walk-tile-illustration')).toBeVisible();
+    await expect(info.locator('.panel-option').filter({ hasText: 'Interior sphere radius (m)' })).toBeVisible();
     await page.waitForFunction(() => (window as any).viewer.observer.get('camera.tilePriority') === 'walk' &&
         (window as any).viewer.tileManager.getWalkStreamingStats() !== null);
+
+    // Switching to fly and orbit keeps Interior viewing active, without underfoot walk support.
     await page.evaluate(() => (window as any).viewer.observer.set('camera.mode', 'fly'));
-    await page.waitForFunction(() => (window as any).viewer.observer.get('camera.tilePriority') === 'default');
-    // Walk and surface options remain visible in the universal list, but are disabled outside their modes.
-    await expect(policy.locator('[id="walk"]')).toHaveClass(/pcui-disabled/);
+    await page.evaluate(() => { const v = (window as any).viewer; for (let i = 0; i < 3; i++) v.update(1 / 60); });
+    expect(await page.evaluate(() => (window as any).viewer.observer.get('camera.tilePriority'))).toBe('walk');
+    await expect(policy.locator('[id="walk"]')).not.toHaveClass(/pcui-disabled/);
     await expect(policy.locator('[id="surface"]')).toHaveClass(/pcui-disabled/);
+
     await page.evaluate(() => (window as any).viewer.observer.set('camera.mode', 'orbit'));
-    await expect(policy.locator('[id="walk"]')).toHaveClass(/pcui-disabled/);
+    await page.evaluate(() => { const v = (window as any).viewer; for (let i = 0; i < 3; i++) v.update(1 / 60); });
+    expect(await page.evaluate(() => (window as any).viewer.observer.get('camera.tilePriority'))).toBe('walk');
+    await expect(policy.locator('[id="walk"]')).not.toHaveClass(/pcui-disabled/);
     await expect(policy.locator('[id="surface"]')).not.toHaveClass(/pcui-disabled/);
-    // Keyboard navigation on the closed SelectInput must not bypass disabled options either.
-    await policy.locator('.pcui-select-input-value').focus();
-    await page.keyboard.press('ArrowDown');
-    expect(await page.evaluate(() => (window as any).viewer.observer.get('camera.tilePriority'))).toBe('default');
+
+    // Adjusting interior sphere radius updates the 360° sphere without creating an ahead sphere or walk support in orbit.
+    await page.evaluate(() => {
+        const v = (window as any).viewer;
+        v.observer.set('camera.interiorRadius', 14);
+        v.update(1 / 60);
+    });
+    const orbitInterior = await page.evaluate(() => (window as any).viewer.tileManager.getDebugWalkRegions());
+    expect(orbitInterior?.region?.radius).toBe(14);
+    expect(orbitInterior?.support).toBeNull();
+    expect(orbitInterior?.ahead).toBeNull();
+
+    // Selecting `surface` in orbit falls back to `foveated` in walk/fly and restores `surface` back in orbit.
     await choose('surface');
     await page.waitForFunction(() => (window as any).viewer.tileManager.getWalkStreamingStats() === null);
     await page.evaluate(() => (window as any).viewer.observer.set('camera.mode', 'walk'));
-    await page.waitForFunction(() => (window as any).viewer.observer.get('camera.tilePriority') === 'walk');
-    await choose('default');
-    await choose('walk');
-    expect(await page.evaluate(() => (window as any).viewer.observer.get('camera.tilePriority'))).toBe('walk');
-    // Exiting via CameraControls.reset() also mutates `_mode` before firing `camera.mode`;
-    // the previous persistent scheme must still be restored.
-    await page.evaluate(() => {
-        const v = (window as any).viewer, V = v.camera.getPosition().constructor;
-        v.cameraControls.reset(new V(0, 1.75, 0), new V(0, 11.75, -0.001));
-    });
+    await page.waitForFunction(() => (window as any).viewer.observer.get('camera.tilePriority') === 'foveated');
+    await page.evaluate(() => (window as any).viewer.observer.set('camera.mode', 'orbit'));
     await page.waitForFunction(() => (window as any).viewer.observer.get('camera.tilePriority') === 'surface');
-    // Entering walk via placeOnWalkSurface (real UI walk placement) must force `walk` priority
-    // even though CameraControls sets `_mode = 'walk'` before notifying the observer.
-    await page.evaluate(() => {
-        const v = (window as any).viewer, V = v.camera.getPosition().constructor;
-        v.cameraControls.placeOnWalkSurface(new V(0, 0, 0));
-    });
-    await page.waitForFunction(() => (window as any).viewer.observer.get('camera.tilePriority') === 'walk');
-    // Recording a walk track and freezing must retain the translucent walk spheres for replay.
+
+    // Recording a walk track in Interior viewing mode keeps support + 360° sphere (without ahead) for replay.
+    await choose('walk');
     await page.evaluate(() => {
         const v = (window as any).viewer, V = v.camera.getPosition().constructor;
         v.observer.set('debug.tileRecording', true);
@@ -187,15 +190,14 @@ test('walking uses the shared loading selector, accepts manual overrides and res
         const regions = v.tileManager.getDebugWalkRegions();
         return {
             hasSupport: !!regions?.support && regions.support.radius > 0,
-            hasRegion: !!regions?.region && regions.region.radius > 0,
-            hasAhead: !!regions?.ahead && regions.ahead.radius > 0,
+            hasRegion: !!regions?.region && regions.region.radius === 14,
+            hasAhead: !!regions?.ahead,
             solidVisible: v.debugTileCameraSolid?.meshInstance?.visible ?? false
         };
     });
     expect(walkDebug.hasSupport).toBe(true);
     expect(walkDebug.hasRegion).toBe(true);
+    expect(walkDebug.hasAhead).toBe(false);
     expect(walkDebug.solidVisible).toBe(true);
     await page.evaluate(() => (window as any).viewer.exitTileDebugMode());
-    await page.evaluate(() => (window as any).viewer.observer.set('ui.language', 'ru'));
-    await info.screenshot({ path: '/private/tmp/h3d-walk-shared-selector.png' });
 });

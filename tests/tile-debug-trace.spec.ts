@@ -64,7 +64,7 @@ test('recording exports synchronized camera, mode, request and selection data wi
             v.observer.set('camera.mode', 'fly');
             v.observer.set('camera.tilePriority', 'walk');
         });
-        await expect(page.locator('#tile-debug-hud')).toContainText('Walk mode');
+        await expect(page.locator('#tile-debug-hud')).toContainText('Interior viewing');
         await page.waitForTimeout(150);
         await page.getByRole('button', { name: 'Stop recording', exact: true }).click();
         await expect(page.locator('#tile-debug-export')).toBeVisible();
@@ -83,7 +83,7 @@ test('recording exports synchronized camera, mode, request and selection data wi
         });
         await expect(page.locator('#tile-debug-hud')).toContainText('Coarsest first');
         await page.evaluate(() => (window as any).viewer.observer.set('debug.tileReplay', -1));
-        await expect(page.locator('#tile-debug-hud')).toContainText('Walk mode');
+        await expect(page.locator('#tile-debug-hud')).toContainText('Interior viewing');
         const download = page.waitForEvent('download');
         await page.locator('#tile-debug-export').click();
         const file = await download;

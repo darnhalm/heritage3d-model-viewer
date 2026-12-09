@@ -465,6 +465,7 @@ class SettingsService {
         o.set('camera.mode', 'orbit');
         o.set('camera.flySpeed', 1);
         o.set('camera.walkLookSpeed', 1);
+        o.set('camera.interiorRadius', 6);
         o.set('camera.tilesetLighting', 'auto');
         o.set('camera.walkHeight', 'average');
         // Surface pivot and mouse-button mapping are user navigation preferences, not model
@@ -571,7 +572,7 @@ class SettingsService {
             SettingsService.SETTINGS_FILTER_PATHS;
         const blockedKeys = new Set(['__proto__', 'constructor', 'prototype']);
         const colorPaths = ['skybox.backgroundColor', 'light.color', 'theme.primaryColor', 'debug.wireframeColor'];
-        const numericPaths = new Set(['measure.unitScale', 'measure.knownDistance', 'camera.fov', 'camera.flySpeed', 'camera.walkLookSpeed', 'skybox.exposure', 'camera.hdrExposure', 'debug.selectedUvSet']);
+        const numericPaths = new Set(['measure.unitScale', 'measure.knownDistance', 'camera.fov', 'camera.flySpeed', 'camera.walkLookSpeed', 'camera.interiorRadius', 'skybox.exposure', 'camera.hdrExposure', 'debug.selectedUvSet']);
         const clampFinite = (value: unknown, min: number, max: number): number | null => {
             const n = Number(value);
             if (!Number.isFinite(n)) return null;
@@ -589,6 +590,8 @@ class SettingsService {
                     return clampFinite(value, 0.1, 5);
                 case 'camera.walkLookSpeed':
                     return clampFinite(value, 0.01, 3);
+                case 'camera.interiorRadius':
+                    return clampFinite(value, 2, 30);
                 case 'camera.tilesetLighting':
                     return value === 'source' || value === 'unlit' || value === 'lit' ? value : 'auto';
                 case 'camera.walkHeight':

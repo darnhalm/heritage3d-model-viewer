@@ -341,8 +341,12 @@ const CURSOR_WAYPOINTS = [
  * @param props.mode - Выбранный режим очереди.
  * @returns Канвас с проигрыванием очереди.
  */
-const WalkTileIllustration = React.memo(({ lang }: { lang?: string }) => {
+const WalkTileIllustration = React.memo(({ lang, radius = 6, walking = false }: { lang?: string; radius?: number; walking?: boolean }) => {
     const ref = React.useRef<HTMLCanvasElement>(null);
+    const radiusRef = React.useRef(radius);
+    const walkingRef = React.useRef(walking);
+    radiusRef.current = radius;
+    walkingRef.current = walking;
 
     React.useEffect(() => {
         const canvas = ref.current;
@@ -353,22 +357,18 @@ const WalkTileIllustration = React.memo(({ lang }: { lang?: string }) => {
         const W = canvas.width, H = canvas.height;
         const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
         const pathAt = (t: number) => {
-            // Плавный маршрут прогулки: пешеход идёт по дуге, а зоны опоры и упреждения
-            // перестраиваются вокруг него по ходу движения.
             const angle = (t * Math.PI * 2) - Math.PI * 0.5;
-            const px = 160 + Math.sin(angle) * 62;
-            const py = 74 + Math.sin(angle * 2) * 10;
-            const dx = Math.cos(angle) * 62 * Math.PI * 2;
-            const dy = Math.cos(angle * 2) * 20 * Math.PI * 2;
-            const len = Math.max(1e-4, Math.hypot(dx, dy));
-            return { px, py, vx: dx / len, vy: dy / len };
+            const px = 160 + Math.sin(angle) * 44;
+            const py = 72 + Math.sin(angle * 2) * 8;
+            return { px, py };
         };
 
         const renderPose = (t: number, phase: number) => {
-            const { px, py, vx, vy } = pathAt(t);
-            const rx = -vy, ry = vx;
-            const aheadX = px + vx * 42;
-            const aheadY = py + vy * 42;
+            const { px, py } = pathAt(t);
+            const normalizedRadius = Math.max(0, Math.min(1, (radiusRef.current - 2) / 28));
+            const sphereRx = 28 + normalizedRadius * 42;
+            const sphereRy = sphereRx * 0.72;
+            const supportRadius = 21;
 
             ctx.clearRect(0, 0, W, H);
             ctx.fillStyle = '#202427';
@@ -376,8 +376,6 @@ const WalkTileIllustration = React.memo(({ lang }: { lang?: string }) => {
             ctx.roundRect(0, 0, W, H, 6);
             ctx.fill();
 
-            // Опора под ногами всегда горит ярко (высший приоритет), коридор упреждения
-            // и окружение плавно перестраиваются и пульсируют по ходу шага.
             for (let r = 0; r < ROWS; r++) {
                 for (let c = 0; c < COLS; c++) {
                     const cx = 8 + c * 17 + 7.5;
@@ -385,27 +383,20 @@ const WalkTileIllustration = React.memo(({ lang }: { lang?: string }) => {
                     const dx = cx - px;
                     const dy = cy - py;
                     const dist = Math.hypot(dx, dy);
-                    const along = dx * vx + dy * vy;
-                    const side = Math.abs(dx * rx + dy * ry);
-                    const distAhead = Math.hypot(cx - aheadX, cy - aheadY);
+                    const ellDist = Math.hypot(dx / sphereRx, dy / sphereRy);
 
-                    const support = dist < 23;
-                    const ahead = !support && ((along > 6 && along < 64 && side < 18) || distAhead < 22);
-                    const surrounding = !support && !ahead && dist < 58;
+                    const support = walkingRef.current && dist < supportRadius;
+                    const surrounding = !support && ellDist <= 1;
 
                     let fill = '#343d43';
                     let alpha = 0.45;
                     if (support) {
                         fill = '#e8a33d';
                         alpha = 0.96;
-                    } else if (ahead) {
-                        const wave = 0.72 + 0.25 * Math.sin(phase - Math.max(0, along) * 0.08);
-                        fill = '#79bca0';
-                        alpha = wave;
                     } else if (surrounding) {
-                        const fade = Math.max(0.35, 0.78 - dist / 110);
+                        const pulse = 0.72 + 0.14 * Math.sin(phase - ellDist * 2.2);
                         fill = '#568fad';
-                        alpha = fade;
+                        alpha = Math.max(0.4, pulse - ellDist * 0.25);
                     }
                     ctx.fillStyle = fill;
                     ctx.globalAlpha = alpha;
@@ -414,59 +405,26 @@ const WalkTileIllustration = React.memo(({ lang }: { lang?: string }) => {
             }
             ctx.globalAlpha = 1;
 
-            // Конус взгляда/движения.
-            const dirAngle = Math.atan2(vy, vx);
             ctx.save();
-            ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
-            ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
-            ctx.lineWidth = 1;
-            ctx.setLineDash([3, 3]);
-            ctx.beginPath();
-            ctx.moveTo(px, py);
-            ctx.arc(px, py, 64, dirAngle - 0.42, dirAngle + 0.42);
-            ctx.closePath();
-            ctx.fill();
-            ctx.stroke();
-
-            // Сфера окружения.
-            ctx.strokeStyle = 'rgba(134, 186, 214, 0.58)';
+            // Сфера окружения на 360° вокруг камеры (без конуса упреждения).
+            ctx.strokeStyle = 'rgba(134, 186, 214, 0.72)';
+            ctx.lineWidth = 1.5;
             ctx.setLineDash([4, 4]);
             ctx.beginPath();
-            ctx.ellipse(px, py, 58, 42, 0, 0, Math.PI * 2);
+            ctx.ellipse(px, py, sphereRx, sphereRy, 0, 0, Math.PI * 2);
             ctx.stroke();
             ctx.setLineDash([]);
 
-            // Область упреждения по вектору скорости.
-            ctx.strokeStyle = 'rgba(121, 188, 160, 0.78)';
-            ctx.setLineDash([3, 3]);
-            ctx.beginPath();
-            ctx.arc(aheadX, aheadY, 20, 0, Math.PI * 2);
-            ctx.stroke();
-            ctx.setLineDash([]);
+            if (walkingRef.current) {
+                // Жёсткое кольцо опоры под ногами при физической ходьбе.
+                ctx.strokeStyle = '#ffd58d';
+                ctx.lineWidth = 1.5;
+                ctx.beginPath();
+                ctx.ellipse(px, py, supportRadius, supportRadius * 0.65, 0, 0, Math.PI * 2);
+                ctx.stroke();
+            }
 
-            // Жёсткое кольцо опоры под ногами.
-            ctx.strokeStyle = '#ffd58d';
-            ctx.lineWidth = 1.5;
-            ctx.beginPath();
-            ctx.ellipse(px, py, 23, 15, 0, 0, Math.PI * 2);
-            ctx.stroke();
-
-            // Стрелка направления движения.
-            const tipX = px + vx * 34;
-            const tipY = py + vy * 34;
-            ctx.strokeStyle = '#c6f5dc';
-            ctx.lineWidth = 2;
-            ctx.lineCap = 'round';
-            ctx.lineJoin = 'round';
-            ctx.beginPath();
-            ctx.moveTo(px + vx * 9, py + vy * 9);
-            ctx.lineTo(tipX, tipY);
-            ctx.moveTo(tipX - vx * 6 + rx * 4.5, tipY - vy * 6 + ry * 4.5);
-            ctx.lineTo(tipX, tipY);
-            ctx.lineTo(tipX - vx * 6 - rx * 4.5, tipY - vy * 6 - ry * 4.5);
-            ctx.stroke();
-
-            // Маркер пешехода.
+            // Маркер камеры.
             ctx.fillStyle = '#ffffff';
             ctx.strokeStyle = '#252c30';
             ctx.lineWidth = 3;
@@ -503,12 +461,12 @@ const WalkTileIllustration = React.memo(({ lang }: { lang?: string }) => {
             height={144}
             className='tile-order-illustration walk-tile-illustration'
             role='img'
-            aria-label={t('Walking tile loading: support underfoot, path ahead and surroundings.', lang)}
+            aria-label={t('Interior tile loading: 360-degree sphere around the camera.', lang)}
         />
     );
 });
 
-const TileOrderIllustration = (props: { mode: string; lang?: string }) => {
+const TileOrderIllustration = (props: { mode: string; lang?: string; interiorRadius?: number; walking?: boolean }) => {
     const ref = React.useRef<HTMLCanvasElement>(null);
 
     React.useEffect(() => {
@@ -691,7 +649,8 @@ const TileOrderIllustration = (props: { mode: string; lang?: string }) => {
         };
     }, [props.mode]);
 
-    return props.mode === 'walk' ? <WalkTileIllustration lang={props.lang} /> :
+    return props.mode === 'walk' ?
+        <WalkTileIllustration lang={props.lang} radius={props.interiorRadius} walking={props.walking} /> :
         <canvas ref={ref} width={320} height={120} className='tile-order-illustration' />;
 };
 
@@ -863,6 +822,7 @@ class InfoPanel extends React.Component <{
             variantListOptions = [];
         }
         const hasModel = Boolean(scene && scene.nodes !== '[]');
+        const modelContentKey = `${scene?.representations?.selected || ''}|${scene?.urls?.join('|') || ''}`;
 
         return (
             <div className='popup-panel-parent info-panel-parent' hidden={observerData?.ui?.active !== 'info'}>
@@ -951,18 +911,17 @@ class InfoPanel extends React.Component <{
                                     {scene.isTileset ? (() => {
                                         const cameraMode = observerData.camera?.mode ?? 'orbit';
                                         const surfaceEnabled = cameraMode === 'orbit' && (observerData.camera?.surfacePivot ?? true);
-                                        const walkEnabled = cameraMode === 'walk';
                                         const priorityOptions = [
+                                            { v: 'default', t: t('By error and distance', lang) },
                                             { v: 'foveated', t: t('Center of view first', lang) },
                                             { v: 'cursor', t: t('Under the cursor first', lang) },
                                             { v: 'surface', t: t('Around the grab point first', lang) },
-                                            { v: 'default', t: t('By error and distance', lang) },
-                                            { v: 'walk', t: t('Walk mode', lang) }
+                                            { v: 'walk', t: t('Interior viewing', lang) }
                                         ];
                                         const disabledPriorityOptions: Record<string, string> = {};
                                         if (!surfaceEnabled) disabledPriorityOptions.surface = t('Around the grab point first', lang);
-                                        if (!walkEnabled) disabledPriorityOptions.walk = t('Walk mode', lang);
-                                        const priorityValue = String(observerData.camera?.tilePriority ?? 'foveated');
+                                        const priorityValue = String(observerData.camera?.tilePriority ?? 'default');
+                                        const interiorRadius = Number(observerData.camera?.interiorRadius ?? 6);
                                         return (
                                             <>
                                                 <Label text={t('Tiles', lang)} class='popup-panel-heading' />
@@ -974,8 +933,24 @@ class InfoPanel extends React.Component <{
                                                     value={priorityValue}
                                                     setProperty={(value: string) => setProperty('camera.tilePriority', value)}
                                                 />
+                                                {priorityValue === 'walk' && (
+                                                    <Slider
+                                                        label={t('Interior sphere radius (m)', lang)}
+                                                        precision={1}
+                                                        min={2}
+                                                        max={30}
+                                                        step={0.5}
+                                                        value={interiorRadius}
+                                                        setProperty={(value: number) => setProperty('camera.interiorRadius', value)}
+                                                    />
+                                                )}
                                                 {observerData.ui?.active === 'info' && this.state.additionalOpen && (
-                                                    <TileOrderIllustration mode={priorityValue} lang={lang} />
+                                                    <TileOrderIllustration
+                                                        mode={priorityValue}
+                                                        lang={lang}
+                                                        interiorRadius={interiorRadius}
+                                                        walking={cameraMode === 'walk'}
+                                                    />
                                                 )}
                                             </>
                                         );
@@ -1023,7 +998,7 @@ class InfoPanel extends React.Component <{
                             </details>
                             <details className='info-disclosure'>
                                 <summary>{t('Model', lang)}</summary>
-                                <div className='info-disclosure-content'>
+                                <div className='info-disclosure-content' key={modelContentKey}>
                                     {hasModel ? (
                                         <>
                                             <Detail label={t('Filename', lang)} value={scene.filenames?.join(', ') || '-'} />
@@ -1083,7 +1058,7 @@ class InfoPanel extends React.Component <{
                                             ));
                                             return modelHierarchy.length > 0 ? (
                                                 <div className='info-panel-hierarchy' ref={this.modelHierarchyRef}>
-                                                    <TreeView key={`model-hierarchy-${selectedPath}`} allowReordering={false} allowDrag={false}>
+                                                    <TreeView key={`model-hierarchy-${modelContentKey}-${selectedPath}`} allowReordering={false} allowDrag={false}>
                                                         {mapNodes(modelHierarchy)}
                                                     </TreeView>
                                                 </div>
@@ -1104,7 +1079,7 @@ class InfoPanel extends React.Component <{
                             ) : null}
                             <details className='info-disclosure'>
                                 <summary>{t('Technical details', lang)}</summary>
-                                <div className='info-disclosure-content'>
+                                <div className='info-disclosure-content' key={modelContentKey}>
                                     <TwinIdRow twinId={scene.twinId} lang={lang} />
                                     {hasModel ? (() => {
                                         const imageDetails = parseImageDetails(scene.imageDetails);

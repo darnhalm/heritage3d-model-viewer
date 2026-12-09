@@ -3,13 +3,17 @@ import { Vec3 } from 'playcanvas';
 import { distanceToObb } from './tile-math';
 import { TILE_FAILED, TILE_READY, TILE_UNLOADED, type Tile } from './tile-types';
 
-/** Units and live camera motion for the walking-only regional selection. */
+/** Units, walking support flag, and interior sphere radius for regional selection. */
 export type WalkTileView = {
     metersPerSceneUnit: number;
     eyeHeight: number;
     deltaTime: number;
     loadSeconds?: number;
     memoryScale?: number;
+    /** Include the underfoot support sphere for walking floor collision probes. */
+    includeSupport?: boolean;
+    /** Radius of the 360-degree surrounding interior sphere in meters. */
+    regionRadiusMeters?: number;
 };
 
 export type WalkDebugSphere = {
@@ -18,7 +22,7 @@ export type WalkDebugSphere = {
 };
 
 export type WalkDebugRegions = {
-    support: WalkDebugSphere;
+    support: WalkDebugSphere | null;
     region: WalkDebugSphere | null;
     ahead: WalkDebugSphere | null;
 };
@@ -34,7 +38,7 @@ const cloneSphere = (sphere: WalkDebugSphere | null): WalkDebugSphere | null => 
  */
 export const cloneWalkRegions = (regions: WalkDebugRegions | null): WalkDebugRegions | null => (
     regions ? {
-        support: { center: regions.support.center.clone(), radius: regions.support.radius },
+        support: cloneSphere(regions.support),
         region: cloneSphere(regions.region),
         ahead: cloneSphere(regions.ahead)
     } : null
@@ -60,7 +64,7 @@ const lerpSphere = (a: WalkDebugSphere | null, b: WalkDebugSphere | null, alpha:
 export const lerpWalkRegions = (a: WalkDebugRegions | null, b: WalkDebugRegions | null, alpha: number): WalkDebugRegions | null => {
     if (!a || !b) return cloneWalkRegions(alpha < 0.5 ? a : b);
     return {
-        support: lerpSphere(a.support, b.support, alpha)!,
+        support: lerpSphere(a.support, b.support, alpha),
         region: lerpSphere(a.region, b.region, alpha),
         ahead: lerpSphere(a.ahead, b.ahead, alpha)
     };
@@ -75,8 +79,9 @@ type Requests = {
 
 /**
  * Regional geometric-error selection inspired by NASA-AMMOS LoadRegionPlugin.
- * This is an independent implementation for our PlayCanvas tree: a body region,
- * coarse surroundings and a velocity-led region supplement the ordinary camera.
+ * This is an independent implementation for our PlayCanvas tree: a coarse 360-degree
+ * interior sphere around the camera (plus an optional body/floor support sphere while
+ * walking) supplements the ordinary camera without any forward cone or lead sphere.
  * It neither infers rooms nor treats loaded walls as proof of occlusion.
  */
 export class WalkTileStreaming {
@@ -92,8 +97,6 @@ export class WalkTileStreaming {
 
     private position = new Vec3();
 
-    private velocity = new Vec3();
-
     private anchor = new Vec3();
 
     private initialized = false;
@@ -101,6 +104,8 @@ export class WalkTileStreaming {
     private elapsed = 0;
 
     private refreshAt = 0;
+
+    private lastRadius = 0;
 
     private dirty = true;
 
@@ -118,10 +123,11 @@ export class WalkTileStreaming {
 
     private lastRegions: WalkDebugRegions | null = null;
 
-    /** @returns Snapshot of the active walking spheres (support, surroundings, ahead). */
+    /** @returns Snapshot of the active interior/support spheres. */
     getDebugRegions(): WalkDebugRegions | null {
         return cloneWalkRegions(this.lastRegions);
     }
+
 
     /**
      * @param tile - Candidate tile.
@@ -147,16 +153,16 @@ export class WalkTileStreaming {
         this.protectedTiles.clear();
         this.held.clear();
         this.initialized = false;
-        this.velocity.set(0, 0, 0);
+        this.lastRadius = 0;
         this.dirty = true;
         this.lastRegions = null;
     }
 
     /**
-     * Refresh bounded regional coverage at most every 150 ms, or on content arrival.
+     * Refresh bounded regional coverage at most every 150 ms, on radius change, or on content arrival.
      * @param root - Active tile tree.
      * @param camera - Current world-space camera position.
-     * @param view - Walking calibration and frame interval.
+     * @param view - Interior sphere calibration and frame interval.
      * @param frame - Current visual traversal frame.
      * @param budget - Shared cache byte budget.
      * @param cachedBytes - Current shared cache usage.
@@ -168,21 +174,20 @@ export class WalkTileStreaming {
         const dt = Math.max(0, Math.min(0.25, view.deltaTime));
         this.elapsed += dt;
         const units = 1 / Math.max(0.000001, view.metersPerSceneUnit);
+        const regionRadius = Math.max(2, Math.min(30, Number.isFinite(view.regionRadiusMeters) ? Number(view.regionRadiusMeters) : 6));
+        const includeSupport = view.includeSupport ?? true;
         const displacement = this.initialized ? camera.distance(this.position) : Infinity;
         if (!this.initialized || displacement > 10 * units) {
             this.clear();
             this.initialized = true;
             this.position.copy(camera);
-        } else if (dt > 0) {
-            const alpha = 1 - Math.exp(-dt * 8);
-            const vx = (camera.x - this.position.x) / dt;
-            const vz = (camera.z - this.position.z) / dt;
-            this.velocity.x += (vx - this.velocity.x) * alpha;
-            this.velocity.z += (vz - this.velocity.z) * alpha;
+        } else {
             this.position.copy(camera);
         }
-        if (!this.dirty && this.elapsed < this.refreshAt && camera.distance(this.anchor) < 0.25 * units) return;
+        if (!this.dirty && this.elapsed < this.refreshAt && camera.distance(this.anchor) < 0.25 * units &&
+            Math.abs(regionRadius - this.lastRadius) <= 1e-4) return;
         this.anchor.copy(camera);
+        this.lastRadius = regionRadius;
         this.dirty = false;
         this.refreshAt = this.elapsed + 0.15;
         this.targets.forEach((_role, tile) => {
@@ -199,39 +204,40 @@ export class WalkTileStreaming {
         this.demandBytes = 0;
         // Source error is not necessarily world error after a model has been scaled.
         const scale = Math.max(1e-8, errorScale);
-        const body = camera.clone();
-        body.y -= view.eyeHeight * 0.5;
-        const support: Region = {
-            center: body,
-            radius: Math.max(1.5 * units, view.eyeHeight * 0.5 + 0.5 * units),
-            error: 0.05 * units / scale,
-            support: true
-        };
-        const floor: Tile[] = [];
-        this.visit(root, support, floor, callbacks);
-        floor.forEach((tile) => {
-            this.support.add(tile); this.protectedTiles.add(tile);
-        });
+        let supportSphere: WalkDebugSphere | null = null;
+        if (includeSupport) {
+            const body = camera.clone();
+            body.y -= view.eyeHeight * 0.5;
+            const support: Region = {
+                center: body,
+                radius: Math.max(1.5 * units, view.eyeHeight * 0.5 + 0.5 * units),
+                error: 0.05 * units / scale,
+                support: true
+            };
+            const floor: Tile[] = [];
+            this.visit(root, support, floor, callbacks);
+            floor.forEach((tile) => {
+                this.support.add(tile); this.protectedTiles.add(tile);
+            });
+            supportSphere = { center: support.center.clone(), radius: support.radius };
+        }
 
         const nearby: Tile[] = [];
         let surroundingSphere: WalkDebugSphere | null = null;
-        let aheadSphere: WalkDebugSphere | null = null;
         if (cachedBytes < budget * 0.9) {
-            const region: Region = { center: camera, radius: 6 * units, error: 0.5 * units / scale * Math.max(1, view.memoryScale ?? 1), support: false };
+            const region: Region = {
+                center: camera,
+                radius: regionRadius * units,
+                error: 0.5 * units / scale * Math.max(1, view.memoryScale ?? 1),
+                support: false
+            };
             surroundingSphere = { center: region.center.clone(), radius: region.radius };
             this.visit(root, region, nearby, callbacks);
-            const speed = Math.hypot(this.velocity.x, this.velocity.z);
-            if (speed > 0.1 * units) {
-                const lead = Math.min(8 * units, speed * Math.max(0.5, Math.min(4, (view.loadSeconds ?? 1.5) + 0.3)));
-                const ahead = camera.clone().add(new Vec3(this.velocity.x, 0, this.velocity.z).mulScalar(lead / speed));
-                aheadSphere = { center: ahead.clone(), radius: 3 * units };
-                this.visit(root, { center: ahead, radius: 3 * units, error: region.error, support: false }, nearby, callbacks);
-            }
         }
         this.lastRegions = {
-            support: { center: support.center.clone(), radius: support.radius },
+            support: supportSphere,
             region: surroundingSphere,
-            ahead: aheadSphere
+            ahead: null
         };
         // A short grace period uses only the small regional reserve, never the full cache.
         nearby.forEach(tile => this.held.set(tile, this.elapsed + 2));

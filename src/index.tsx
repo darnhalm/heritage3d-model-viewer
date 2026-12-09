@@ -203,9 +203,10 @@ const observerData: ObserverData = {
         // меняется и способ вывода, и убрать это без переделки финального прохода не вышло.
         // Выигрыш на сплатах при этом настоящий, поэтому функция оставлена как экспериментальная.
         dynamicScale: false,
-        // Порядок загрузки тайлов: 'default' — как раньше, 'foveated' — сперва центр кадра,
-        // 'cursor' — сперва то, на что наведён указатель.
+        // Порядок загрузки тайлов: 'default' — сначала самые грубые, 'foveated' — центр кадра,
+        // 'cursor' — под курсором, 'surface' — вокруг опорной точки, 'walk' — просмотр интерьеров.
         tilePriority: 'default',
+        interiorRadius: 6,
         distanceLimitsManual: false,
         distanceMin: 0.01,
         distanceMax: 0,
@@ -467,7 +468,7 @@ const saveNavigationCookie = (observer: Observer) => {
         // Третий сегмент добавлен позже: куки из двух сегментов читаются как «auto».
         const pointerDevice = String(observer.get('camera.pointerDevice') ?? 'auto');
         const requestedTilePriority = String(observer.get('camera.tilePriority') ?? 'default');
-        // Walking is temporary: retain the ordinary scheme while saving other preferences.
+        // Interior viewing (`walk`) is a special session mode: retain the ordinary scheme in the cookie.
         if (PERSISTED_TILE_PRIORITIES.includes(requestedTilePriority)) lastPersistentTilePriority = requestedTilePriority;
         const tilePriority = lastPersistentTilePriority;
         const value = `${surfacePivot}.${mouseButtonsInverted}.${pointerDevice}.${tilePriority}`;
@@ -592,6 +593,7 @@ const loadOptions = (observer: Observer, name: string, skyboxUrls: Map<string, s
         'camera.ortho', 'camera.viewCube',
         'measure.calibrated',
         'camera.tilePriority',
+        'camera.interiorRadius',
         'camera.hdrExposure',
         // Neither a local LUT nor a built-in preset texture is reconstructed from this generic
         // preferences object. Ignore legacy filenames that would otherwise show a false selection.
@@ -834,6 +836,7 @@ const main = () => {
         'camera.viewCube',
         'camera.hdrExposure',
         'camera.tilePriority',
+        'camera.interiorRadius',
         'skybox.value',
         'skybox.exposure',
         'skybox.rotation',
