@@ -2,6 +2,7 @@ import React from 'react';
 
 import { t } from '../../i18n/translations';
 import type { ObserverData, SetProperty } from '../../types';
+import { MAX_FOCUS_DISTANCE } from '../../viewer/surface-focus';
 
 import { Slider, Toggle } from './index';
 
@@ -12,7 +13,7 @@ export const CloseUpBlurControls = ({ camera, calibrated, lang, setProperty }: {
     setProperty: SetProperty;
 }) => camera.mode === 'orbit' && (
     <>
-        <span title={t('In orbit mode, move more than twice as close to the same detail. The background blurs near the surface. Calibrated scenes also use the activation distance.', lang)} style={{ display: 'contents' }}>
+        <span title={t('In orbit mode, move more than twice as close to a small detail. Background blur requires a known scale and a distance under 60 cm from the surface.', lang)} style={{ display: 'contents' }}>
             <Toggle
                 label={t('Close-up background blur', lang)}
                 value={camera.autoDof === true}
@@ -30,9 +31,9 @@ export const CloseUpBlurControls = ({ camera, calibrated, lang, setProperty }: {
             label={t('Activation distance (m)', lang)}
             precision={2}
             min={0.05}
-            max={5}
+            max={MAX_FOCUS_DISTANCE}
             step={0.05}
-            value={camera.dofDistance ?? 1}
+            value={camera.dofDistance ?? MAX_FOCUS_DISTANCE}
             setProperty={(value: number) => setProperty('camera.dofDistance', value)} />}
     </>
 );

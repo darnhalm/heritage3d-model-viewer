@@ -8,6 +8,7 @@ test('surface autofocus follows axial depth, calibration, retreat and visibility
         v.cameraControls.enabled = false;
         v.cameraControls.reset(new V(0, 0, -1), new V());
         const focus = new v.surfaceFocus.constructor(), camera = v.camera.camera;
+        camera.horizontalFov = true;
         camera.fov = 60;
         const bounds = new v.dynamicSceneBounds.constructor(new V(), new V(50, 50, 50));
         const settle = (scale: number, limit = 1) => {
@@ -41,10 +42,9 @@ test('surface autofocus follows axial depth, calibration, retreat and visibility
     expect(result.close.distance).toBeCloseTo(0.2, 6);
     expect(result.close.range).toBeCloseTo(0.12, 6);
     expect(result.retreat.distance).toBeCloseTo(1, 6);
-    expect(result.retreat.strength).toBeGreaterThan(0);
-    expect(result.retreat.strength).toBeLessThan(1);
+    expect(result.retreat.strength).toBe(0);
     expect(result.far).toBe(0);
-    expect(result.extended).toBeGreaterThan(0.5);
+    expect(result.extended).toBe(0);
     expect(result.behind).toBe(0);
     expect(result.offscreen).toBe(0);
     expect(result.calibrated.strength).toBe(1);
@@ -64,7 +64,7 @@ test('a full model and moderate crops stay sharp at any scale, even within the p
             for (const horizontal of [true, false]) {
                 camera.horizontalFov = horizontal;
                 const box = new v.dynamicSceneBounds.constructor(new V(), new V(size / 2, 0, 0));
-                for (const unitScale of [null, 0.01 / size]) {
+                for (const unitScale of [0.01 / size, 1 / size]) {
                     const focus = new v.surfaceFocus.constructor();
                     focus.setPoint(new V(), new V(0, 0, 3 * size));
                     const strengths = [];
@@ -84,36 +84,97 @@ test('a full model and moderate crops stay sharp at any scale, even within the p
     }
 });
 
-test('inside huge bounds only an approach to the same surface counts, independent of FOV and repeated picks', async ({ page }) => {
+test('a distant overview stays sharp inside kilometre bounds, even after zooming past 4x', async ({ page }) => {
     await page.goto('/?webgl&load=static%2Ftest-assets%2FBoxTextured.glb');
     await page.waitForFunction(() => (window as any).viewer?.meshInstances.length > 0);
     const results = await page.evaluate(() => {
         const v = (window as any).viewer, V = v.camera.getPosition().constructor;
         const camera = v.camera.camera, focus = new v.surfaceFocus.constructor();
-        const bounds = new v.dynamicSceneBounds.constructor(new V(), new V(1000, 1000, 1000));
-        const sample = (distance: number) => {
+        const bounds = new v.dynamicSceneBounds.constructor(new V(), new V(500, 0, 0));
+        const sample = (distance: number, scale: number | null = 1, limit = 5) => {
             v.cameraControls.reset(new V(), new V(0, 0, distance));
-            for (let i = 0; i < 90; i++) focus.update(camera, 1 / 60, null, true, bounds);
+            for (let i = 0; i < 90; i++) focus.update(camera, 1 / 60, scale, true, bounds, limit);
             return focus.strength;
         };
+        camera.horizontalFov = true;
         camera.fov = 5;
-        focus.setPoint(new V(), new V(0, 0, 10));
-        const overview = sample(10);
-        camera.fov = 60;
-        const firstZoom = sample(5);
-        focus.setPoint(new V(0, 0, 0.001), v.camera.getPosition());
-        const partial = sample(10 / 3);
-        const close = sample(2);
+        focus.setPoint(new V(), new V(0, 0, 500));
+        const overview = [80, 35, 2, 0.61, 0.6].map(d => sample(d));
+        const unknown = sample(0.1, null);
+        const calibrated = [sample(60, 0.01), sample(15, 0.01)];
+        const lowerLimit = sample(0.2, 1, 0.15);
+        const fading = sample(0.42);
+        camera.fov = 120;
+        const wide = sample(0.2);
+        camera.fov = 40;
+        const close = sample(0.15);
+        const boundary = sample(0.6);
+        focus.clear();
+        focus.setPoint(new V(), new V(0, 0, 0.6));
+        const firstZoom = sample(0.3);
+        focus.setPoint(new V(), v.camera.getPosition());
+        const partial = sample(0.2);
         focus.setPoint(new V(0.01, 0, 0), v.camera.getPosition());
-        const orbit = sample(2);
-        focus.setPoint(new V(0, 0, 1.9), v.camera.getPosition());
-        const newSurface = sample(2);
+        const orbit = sample(0.14);
+        focus.setPoint(new V(0, 0, 0.12), v.camera.getPosition());
+        const newSurface = sample(0.14);
         focus.setPoint(null, v.camera.getPosition());
-        const lost = sample(1.91);
-        return { overview, firstZoom, partial, close, orbit, newSurface, lost };
+        const lost = sample(0.13);
+        return { overview, unknown, calibrated, lowerLimit, fading, wide, close, boundary, firstZoom, partial, orbit, newSurface, lost };
     });
+    expect(results.fading).toBeCloseTo(0.5, 3);
     expect(results.partial).toBeCloseTo(0.5, 2);
-    expect(results).toMatchObject({ overview: 0, firstZoom: 0, close: 1, orbit: 1, newSurface: 0, lost: 0 });
+    expect(results).toMatchObject({
+        overview: [0, 0, 0, 0, 0], unknown: 0, calibrated: [0, 1], lowerLimit: 0, wide: 0,
+        close: 1, boundary: 0, firstZoom: 0, orbit: 1, newSurface: 0, lost: 0
+    });
+});
+
+test('a kilometre-wide glTF surface without manual calibration stays sharp until macro range', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('h3d.tour.v1.seen', '1'));
+    await page.goto('/?webgl&camera.dofDistance=5&load=static%2Ftest-assets%2FBoxTextured.glb');
+    await page.waitForFunction(() => (window as any).viewer?.observer.get('measure.knownDistance') === 1.25);
+    const initial = await page.evaluate(() => {
+        const v = (window as any).viewer, V = v.camera.getPosition().constructor;
+        v.observer.set('measure.calibrated', false);
+        v.observer.set('camera.fov', 40);
+        v.observer.set('camera.autoDof', true);
+        v.entities[0].setLocalScale(1000, 1000, 1000);
+        v.calcSceneBounds(v.sceneBounds);
+        v.calcSceneBounds(v.dynamicSceneBounds);
+        v.dirtyBounds = true;
+        v.cameraControls.reset(new V(), new V(0, 0, 1000));
+        v.cameraControls.enabled = false;
+        v.fitCameraClipPlanes();
+        v.renderNextFrame();
+        return v.observer.get('camera.dofDistance');
+    });
+    expect(initial).toBe(0.6);
+    await page.waitForFunction(() => (window as any).viewer.dynamicSceneBounds.halfExtents.x > 499);
+    const hitDepth = await page.evaluate(() => {
+        const v = (window as any).viewer;
+        const hit = v.measurementController.pickSurfacePoint(v.canvas.clientWidth / 2, v.canvas.clientHeight / 2);
+        v.recordSurfaceNavigationEvent('zoom', hit);
+        return hit.z;
+    });
+    expect(hitDepth).toBeCloseTo(500);
+    const move = async (distance: number) => {
+        await page.evaluate(({ distance, hitDepth }) => {
+            const v = (window as any).viewer, V = v.camera.getPosition().constructor;
+            v.cameraControls.reset(new V(0, 0, hitDepth), new V(0, 0, hitDepth + distance));
+            v.renderNextFrame();
+        }, { distance, hitDepth });
+        await expect.poll(() => page.evaluate(() => (window as any).viewer.surfaceFocus.distance)).toBeCloseTo(distance, 3);
+    };
+    const strength = () => page.evaluate(() => (window as any).viewer.surfaceFocus.strength);
+    for (const distance of [35, 2, 0.6]) {
+        await move(distance);
+        expect(await strength()).toBe(0);
+    }
+    await move(0.15);
+    await expect.poll(strength).toBeGreaterThan(0.9);
+    await move(35);
+    expect(await strength()).toBe(0);
 });
 
 test('wheel zoom keeps the near face of a small calibrated model and flight releases its focus', async ({ page }) => {
@@ -219,7 +280,7 @@ for (const backend of ['webgl', 'webgpu']) {
             const entity = v.entities[0];
             const sourceMaterial = v.meshInstances[0].material;
             const back = entity.clone();
-            entity.setLocalScale(0.1, 0.1, 0.1);
+            entity.setLocalScale(0.03, 0.03, 0.03);
             back.setLocalScale(8, 8, 8);
             back.setLocalPosition(0, 0, -6);
             const checker = document.createElement('canvas');
@@ -264,7 +325,7 @@ for (const backend of ['webgl', 'webgpu']) {
             v.meshInstances[0].material = frontMaterial;
             v.observer.set('camera.sharpness', 0);
             v.observer.set('camera.dofStrength', 1);
-            v.cameraControls.reset(new V(0, 0, 0.05), new V(0, 0, 0.6));
+            v.cameraControls.reset(new V(0, 0, 0.015), new V(0, 0, 0.18));
             v.cameraControls.enabled = false;
             v.renderNextFrame();
         });
@@ -288,9 +349,9 @@ for (const backend of ['webgl', 'webgpu']) {
         expect(await page.evaluate(() => (window as any).viewer.observer.get('camera.autoDof'))).toBe(true);
         await page.evaluate(() => {
             const v = (window as any).viewer, V = v.camera.getPosition().constructor;
-            v.cameraControls.reset(new V(0, 0, 0.05), new V(0, 0, 3));
-            v.recordSurfaceNavigationEvent('zoom', new V(0, 0, 0.05));
-            v.cameraControls.reset(new V(0, 0, 0.05), new V(0, 0, 0.6));
+            v.cameraControls.reset(new V(0, 0, 0.015), new V(0, 0, 3));
+            v.recordSurfaceNavigationEvent('zoom', new V(0, 0, 0.015));
+            v.cameraControls.reset(new V(0, 0, 0.015), new V(0, 0, 0.18));
             v.renderNextFrame();
         });
         await expect.poll(() => page.evaluate(() => (window as any).viewer.surfaceFocus.strength)).toBeGreaterThan(0.6);
@@ -311,7 +372,7 @@ for (const backend of ['webgl', 'webgpu']) {
         await expect.poll(focusActive).toBe(true);
         await page.evaluate(() => {
             const o = (window as any).viewer.observer;
-            o.set('fragment.size', [0.1, 0.1, 0.1]);
+            o.set('fragment.size', [0.03, 0.03, 0.03]);
             o.set('fragment.center', [0, 0, 0]);
             o.set('fragment.initialized', true);
             o.set('fragment.enabled', true);
@@ -339,15 +400,15 @@ for (const backend of ['webgl', 'webgpu']) {
         await page.evaluate(() => (window as any).viewer.observer.set('camera.taa', false));
         await page.evaluate(() => {
             const v = (window as any).viewer, V = v.camera.getPosition().constructor;
-            v.cameraControls.reset(new V(0, 0, 0.05), new V(0, 0, 3));
+            v.cameraControls.reset(new V(0, 0, 0.015), new V(0, 0, 3));
             v.renderNextFrame();
         });
         await expect.poll(() => page.evaluate(() => (window as any).viewer.postProcessingFrame === null)).toBe(true);
         await page.evaluate(() => {
             const v = (window as any).viewer, V = v.camera.getPosition().constructor;
-            v.cameraControls.reset(new V(0, 0, 0.05), new V(0, 0, 3));
-            v.recordSurfaceNavigationEvent('zoom', new V(0, 0, 0.05));
-            v.cameraControls.reset(new V(0, 0, 0.05), new V(0, 0, 0.6));
+            v.cameraControls.reset(new V(0, 0, 0.015), new V(0, 0, 3));
+            v.recordSurfaceNavigationEvent('zoom', new V(0, 0, 0.015));
+            v.cameraControls.reset(new V(0, 0, 0.015), new V(0, 0, 0.18));
             v.renderNextFrame();
         });
         await expect.poll(() => page.evaluate(() => (window as any).viewer.surfaceFocus.active)).toBe(true);
@@ -377,7 +438,7 @@ test('close-up settings survive scene settings, model reset and reload', async (
     await expect(page.locator('#postprocessing-panel').getByText('Close-up blur')).toHaveCount(0);
     const values = () => page.evaluate(() => ['autoDof', 'dofStrength', 'dofDistance'].map(key =>
         (window as any).viewer.observer.get('camera.' + key)));
-    expect(await values()).toEqual([false, 0.4, 2.5]);
+    expect(await values()).toEqual([false, 0.4, 0.6]);
     await settings.locator('.panel-option').filter({ hasText: 'Close-up blur' }).locator('.panel-value-boolean').click();
     await expect(settings.getByText('Activation distance (m)', { exact: true })).toBeVisible();
     await settings.locator('.panel-option').filter({ hasText: 'Close-up blur' }).locator('.panel-value-boolean').click();
@@ -389,5 +450,5 @@ test('close-up settings survive scene settings, model reset and reload', async (
     });
     for (const key of ['autoDof', 'dofStrength', 'dofDistance']) expect(stored).not.toHaveProperty(key);
     await load();
-    expect(await values()).toEqual([false, 0.4, 2.5]);
+    expect(await values()).toEqual([false, 0.4, 0.6]);
 });

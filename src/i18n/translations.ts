@@ -31,8 +31,8 @@ export const translations: Record<Lang, Record<string, string>> = {
         'Activation distance (m)': 'Activation distance (m)',
         Jump: 'Jump',
         Space: 'Space',
-        'In orbit mode, move more than twice as close to the same detail. The background blurs near the surface. Calibrated scenes also use the activation distance.':
-            'In orbit mode, move more than twice as close to the same detail. The background blurs near the surface. Calibrated scenes also use the activation distance.',
+        'In orbit mode, move more than twice as close to a small detail. Background blur requires a known scale and a distance under 60 cm from the surface.':
+            'In orbit mode, move more than twice as close to a small detail. Background blur requires a known scale and a distance under 60 cm from the surface.',
         'SSAO intensity': 'SSAO intensity',
         'SSAO radius': 'SSAO radius',
         'Color LUT must be a horizontal strip, for example 256 x 16 pixels.': 'Color LUT must be a horizontal strip, for example 256 x 16 pixels.',
@@ -619,8 +619,8 @@ export const translations: Record<Lang, Record<string, string>> = {
         'Activation distance (m)': 'Дистанция включения (м)',
         Jump: 'Прыжок',
         Space: 'Пробел',
-        'In orbit mode, move more than twice as close to the same detail. The background blurs near the surface. Calibrated scenes also use the activation distance.':
-            'В режиме орбиты приблизьтесь к одной детали больше чем вдвое. У самой поверхности фон начнёт размываться. После калибровки также учитывается дистанция включения.',
+        'In orbit mode, move more than twice as close to a small detail. Background blur requires a known scale and a distance under 60 cm from the surface.':
+            'В орбитальном режиме приблизьтесь к мелкой детали больше чем вдвое. Фон размывается при известном масштабе и расстоянии до поверхности меньше 60 см.',
         'SSAO intensity': 'Сила SSAO',
         'SSAO radius': 'Радиус SSAO',
         'Color LUT must be a horizontal strip, for example 256 x 16 pixels.': 'Color LUT должна быть горизонтальной полосой, например 256 × 16 пикселей.',
@@ -1207,8 +1207,8 @@ export const translations: Record<Lang, Record<string, string>> = {
         'Activation distance (m)': '启用距离（米）',
         Jump: '跳跃',
         Space: '空格',
-        'In orbit mode, move more than twice as close to the same detail. The background blurs near the surface. Calibrated scenes also use the activation distance.':
-            '在轨道模式下，将相机到同一细节的距离缩短至原来的一半以下。靠近表面时，背景会逐渐虚化。已校准的场景还会考虑启用距离。',
+        'In orbit mode, move more than twice as close to a small detail. Background blur requires a known scale and a distance under 60 cm from the surface.':
+            '在轨道模式下，将相机到同一细节的距离缩短至原来的一半以下。只有在比例已知且距表面不足 60 厘米时，背景才会虚化。',
         'SSAO intensity': 'SSAO 强度',
         'SSAO radius': 'SSAO 半径',
         'Color LUT must be a horizontal strip, for example 256 x 16 pixels.': 'Color LUT 必须是水平条带，例如 256 × 16 像素。',

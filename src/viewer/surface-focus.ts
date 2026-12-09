@@ -3,7 +3,13 @@ import { BoundingBox, CameraComponent, Mat4, math, Vec3 } from 'playcanvas';
 // One double-click halves the distance. A single recenter or a new orbit must stay sharp.
 const APPROACH_START = 2;
 const APPROACH_FULL = 4;
-// Relative to the subject diagonal, in the same world units as the surface pick.
+export const MAX_FOCUS_DISTANCE = 0.6;
+const MAX_FRAME_SPAN = 0.6;
+export const focusDistanceLimit = (value: number) => {
+    return Number.isFinite(value) ? math.clamp(value, 0.05, MAX_FOCUS_DISTANCE) : MAX_FOCUS_DISTANCE;
+};
+
+// The subject diagonal can veto a full-model view, but cannot extend macro range.
 const CLOSE_FULL = 0.04;
 const CLOSE_END = 0.08;
 
@@ -75,7 +81,7 @@ export class SurfaceFocus {
      * @param transform - Local-to-world transform for an oriented fragment box.
      * @returns Whether another rendered frame is needed.
      */
-    update(camera: CameraComponent, dt: number, metersPerUnit: number | null, enabled: boolean, bounds: BoundingBox, distanceLimit = 1, transform?: Mat4): boolean {
+    update(camera: CameraComponent, dt: number, metersPerUnit: number | null, enabled: boolean, bounds: BoundingBox, distanceLimit = MAX_FOCUS_DISTANCE, transform?: Mat4): boolean {
         const previous = this.strength;
         if (!enabled || camera.projection !== 0) {
             this.clear();
@@ -103,13 +109,14 @@ export class SurfaceFocus {
                 const diameter = 2 * (transform ? transform.getScale(this.scale).mul(half) : half).length();
                 const frameRadius = depth * Math.max(tanX, tanY);
                 const relativeSize = Math.max(distance, frameRadius) / diameter;
-                if (relativeSize < CLOSE_END) {
+                if (metersPerUnit !== null && metersPerUnit > 0 && relativeSize < CLOSE_END) {
+                    // Use the true eye-to-hit distance even for an off-axis cursor. A wide
+                    // view must also fit a small patch at the focal plane.
+                    const proximity = distance * metersPerUnit / focusDistanceLimit(distanceLimit);
+                    const framing = 2 * frameRadius * metersPerUnit / MAX_FRAME_SPAN;
+                    const macro = 1 - math.smoothstep(0.4, 1, Math.max(proximity, framing));
                     const approach = math.smoothstep(APPROACH_START, APPROACH_FULL, this.referenceDistance / distance);
-                    target = approach * (1 - math.smoothstep(CLOSE_FULL, CLOSE_END, relativeSize));
-                    if (metersPerUnit !== null) {
-                        const limit = Number.isFinite(distanceLimit) ? math.clamp(distanceLimit, 0.05, 5) : 1;
-                        target *= 1 - math.smoothstep(0.25, 1, distance * metersPerUnit / limit);
-                    }
+                    target = macro * approach * (1 - math.smoothstep(CLOSE_FULL, CLOSE_END, relativeSize));
                 }
             } else {
                 this.point = null;
@@ -118,7 +125,8 @@ export class SurfaceFocus {
         // Roundoff around a 2x dolly must not allocate a full post-processing frame.
         if (target < 0.002) target = 0;
         const blend = 1 - Math.exp(-12 * Math.min(0.1, Math.max(0, dt)));
-        this.strength += (target - this.strength) * blend;
+        // A jump back to an overview must be sharp on its very first frame.
+        this.strength = target === 0 ? 0 : previous + (target - previous) * blend;
         if (Math.abs(this.strength - target) < 0.002) this.strength = target;
         const oldDistance = this.distance;
         // Ease the blur, not the focal plane. Lag on retreat would blur the picked surface.

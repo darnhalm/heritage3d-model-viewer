@@ -95,6 +95,12 @@ test('close-up magnification uses the tileset bounds across REPLACE refinement',
             return !root.selected && root.children[0].selected;
         });
         expect(await strength()).toBeGreaterThan(0.99);
+        // The same 0.05 world units are a metre under this calibration and 5 cm in
+        // the native 3D Tiles frame. Removing calibration must ignore the stale scale.
+        await page.evaluate(() => (window as any).viewer.observer.set('measure.unitScale', 20));
+        await expect.poll(strength).toBe(0);
+        await page.evaluate(() => (window as any).viewer.observer.set('measure.calibrated', false));
+        await expect.poll(strength).toBeGreaterThan(0.99);
         await page.evaluate(() => {
             const v = (window as any).viewer;
             const bounds = v.tileManager.bounds;
@@ -103,7 +109,7 @@ test('close-up magnification uses the tileset bounds across REPLACE refinement',
             v.cameraControls.reset(bounds.center, eye);
             v.renderNextFrame();
         });
-        // The surface is still physically close, but the entire tileset now fits.
+        // The entire tileset now fits in the view.
         await expect.poll(strength).toBe(0);
     } finally {
         releaseBranch();

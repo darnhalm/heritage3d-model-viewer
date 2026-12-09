@@ -15,6 +15,7 @@ import { DummyWebGPU } from './dummy-webgpu';
 import { isHelpersMessagingAllowed, isTrustedViewerMessage, postToViewerParent } from './embed-messaging';
 import { parseEmbedSceneView } from './embed-scene-view';
 import { resolveRequestedBackend, resolveEffectiveBackend, persistRequestedBackend, withoutBackendOverride } from './graphics-backend';
+import { isMobileLayout, SD_PIXEL_SCALE } from './helpers';
 import { initMaterials } from './material';
 import { warmPanelIcons } from './panel-icons';
 import { applyThemeColor, DEFAULT_THEME_COLOR } from './theme';
@@ -22,9 +23,9 @@ import { ObserverData, File as ViewerFile } from './types';
 import initializeUI from './ui';
 import { isBlockedPropertyKey, parseAllowedModelUrl, parseSafeHttpUrl, safeDecodeURIComponent } from './url-policy';
 import Viewer from './viewer';
-import './style.scss';
 import { version as modelViewerVersion } from '../package.json';
-import { isMobileLayout, SD_PIXEL_SCALE } from './helpers';
+import { focusDistanceLimit, MAX_FOCUS_DISTANCE } from './viewer/surface-focus';
+import './style.scss';
 
 declare const __IS_RELEASE_BUILD__: boolean;
 
@@ -192,7 +193,7 @@ const observerData: ObserverData = {
         // obscure geometry on the initial view. Existing saved choices are still restored.
         autoDof: false,
         dofStrength: 0.7,
-        dofDistance: 1,
+        dofDistance: MAX_FOCUS_DISTANCE,
         colorLutName: '',
         colorLutIntensity: 1,
         colorLutKind: 'strip',
@@ -627,7 +628,7 @@ const loadOptions = (observer: Observer, name: string, skyboxUrls: Map<string, s
                 return;
             }
             if (path !== 'skybox.value' || value === 'None' || (typeof value === 'string' && skyboxUrls.has(value))) {
-                observer.set(path, value);
+                observer.set(path, path === 'camera.dofDistance' ? focusDistanceLimit(Number(value)) : value);
             }
         }
     };
@@ -1375,7 +1376,7 @@ const main = () => {
                                 break;
                             case 'number': {
                                 const num = Number(value);
-                                if (Number.isFinite(num)) observer.set(key, num);
+                                if (Number.isFinite(num)) observer.set(key, key === 'camera.dofDistance' ? focusDistanceLimit(num) : num);
                                 break;
                             }
                             default:

@@ -2793,6 +2793,22 @@ class Viewer {
         this.renderNextFrame();
     }
 
+    private focusMetersPerUnit(): number | null {
+        if (this.observer.get('measure.calibrated')) {
+            const scale = Number(this.observer.get('measure.unitScale'));
+            return Number.isFinite(scale) && scale > 0 ? scale : null;
+        }
+        // glTF and 3D Tiles specify metres. Arbitrary units need explicit calibration.
+        if (!this.tileManager) {
+            const files = this.observer.get('scene.filenames') as string[];
+            if (!files.length || !files.every(name => /\.(?:glb|gltf)(?:[?#]|$)/i.test(name))) return null;
+        }
+        // Use the smallest axis to stay conservative under a non-uniform scene transform.
+        const [x, y, z] = this.sceneTransform.scale;
+        const scale = Math.min(Math.abs(x), Math.abs(y), Math.abs(z));
+        return Number.isFinite(scale) && scale > 0 ? 1 / scale : null;
+    }
+
     private resetSurfaceFocus() {
         const active = this.surfaceFocus.active;
         this.surfaceFocus.clear();
@@ -10746,7 +10762,6 @@ class Viewer {
         // Export cameras temporarily leave the view; keep its focus until the view is restored.
         if (!this.isCapturingCoverImage && !this.isCapturingTopDown) {
             const hadDof = this.surfaceFocus.active;
-            const unitScale = Number(this.observer.get('measure.unitScale'));
             const dofEnabled = this.observer.get('camera.autoDof') === true &&
                 Number(this.observer.get('camera.dofStrength')) > 0 &&
                 this.cameraControls.mode === 'orbit' && !this.orthoCanvas && !this.activeSceneCamera &&
@@ -10756,7 +10771,7 @@ class Viewer {
             const subjectBounds = this.selectedNode ? this.selectedFocusBounds :
                 (dofEnabled && this.tileManager ? this.tileManager.focusBounds : this.dynamicSceneBounds);
             const focusChanged = this.surfaceFocus.update(this.camera.camera, deltaTime,
-                this.observer.get('measure.calibrated') && Number.isFinite(unitScale) && unitScale > 0 ? unitScale : null, dofEnabled,
+                dofEnabled ? this.focusMetersPerUnit() : null, dofEnabled,
                 isolatedFragment ? fragmentLocalBounds : subjectBounds, this.observer.get('camera.dofDistance'),
                 isolatedFragment ? this.fragmentBoxEntity.getWorldTransform() : undefined);
             if (hadDof !== this.surfaceFocus.active) this.destroyRenderTargets();
