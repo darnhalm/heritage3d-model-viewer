@@ -16,6 +16,7 @@ import {
 import { networkTileResourceProvider, type TileResourceProvider } from './tile-resource';
 import { readEmbeddedHdr, type EmbeddedHdrDocument, type EmbeddedHdrSurface } from '../hdr/embedded';
 import { HdrSurface } from '../hdr/surface';
+import { readBounded } from '../loaders/bounded-response';
 
 const H3DR_MAGIC = 0x48443348; // 'H3DH'
 const H3DR_HEADER_BYTES = 48;
@@ -232,24 +233,29 @@ function buildH3drTileEntity(app: AppBase, buffer: ArrayBuffer): { entity: Entit
     };
 }
 
-/**
- * Загрузить содержимое blob-URL через container-ассет движка.
- *
- * @param app - Приложение.
- * @param url - Адрес blob.
- * @param filename - Имя, по которому движок выбирает парсер (для blob-URL это единственный
- * источник расширения).
- * @returns Загруженный ассет.
- */
-function loadContainerAsset(app: AppBase, url: string, filename: string): Promise<Asset> {
+// A unique logical URL keeps PlayCanvas from sharing resources across managers.
+// The container parser consumes contents directly and may release the bytes after parsing.
+let tileAssetId = 0;
+const loadContainerAsset = (app: AppBase, contents: ArrayBuffer, filename: string): Promise<Asset> => {
     return new Promise((resolve, reject) => {
-        const asset = new Asset(filename, 'container', { url, filename });
-        asset.once('load', () => resolve(asset));
-        asset.once('error', (err: string) => reject(new Error(String(err))));
+        const url = `h3d-tile-${++tileAssetId}.glb`;
+        const asset = new Asset(filename, 'container', { url, filename, contents });
+        const release = () => {
+            (asset.file as { contents?: ArrayBuffer }).contents = null;
+        };
+        asset.once('load', () => {
+            release();
+            resolve(asset);
+        });
+        asset.once('error', (err: string) => {
+            release();
+            app.assets.remove(asset);
+            reject(new Error(String(err)));
+        });
         app.assets.add(asset);
         app.assets.load(asset);
     });
-}
+};
 
 /**
  * Загрузить контент тайла (один или несколько файлов) и собрать из него entity.
@@ -275,7 +281,7 @@ export async function loadTileContent(
     provider: TileResourceProvider = networkTileResourceProvider
 ): Promise<TileContentResult | null> {
     const assets: Asset[] = [];
-    const blobUrls: string[] = [];
+    const created: Entity[] = [];
     const extraCleanups: Array<() => void> = [];
 
     const cleanup = () => {
@@ -285,21 +291,23 @@ export async function loadTileContent(
             app.assets.remove(asset);
             asset.unload();
         });
-        blobUrls.forEach(u => URL.revokeObjectURL(u));
+        created.forEach(entity => entity.destroy());
     };
 
     try {
-        const parts = await Promise.all(uris.map(async (uri) => {
+        const completed = await Promise.allSettled(uris.map(async (uri) => {
             const response = await provider.fetch(uri, { signal: token.controller?.signal });
             if (!response.ok) {
                 throw new Error(`HTTP ${response.status} на ${uri}`);
             }
-            let buffer = await response.arrayBuffer();
+            let buffer = await readBounded(response, 1024 * 1024 * 1024);
+            token.controller?.signal.throwIfAborted();
             const bytes = buffer.byteLength;
 
             if (/\.h3hdr(?:\?|$)/i.test(uri)) {
                 const { entity, cleanup: releaseTile } = buildH3drTileEntity(app, buffer);
                 extraCleanups.push(releaseTile);
+                created.push(entity);
                 return { entity, rtcCenter: null as Vec3 | null, bytes, isHdr: true };
             }
 
@@ -311,16 +319,11 @@ export async function loadTileContent(
             }
 
             const embeddedHdr = extractGlbEmbeddedHdr(buffer);
-            const blobUrl = URL.createObjectURL(new Blob([buffer], { type: 'model/gltf-binary' }));
-            blobUrls.push(blobUrl);
-
-            // Расширение в имени — то, по чему движок выбирает парсер; у blob-URL другого
-            // источника нет. `.gltf` c внешними буферами так не загрузить, но контентом
-            // тайла в 3D Tiles 1.1 может быть только GLB.
-            const asset = await loadContainerAsset(app, blobUrl, `${uri.split('/').pop() ?? 'tile'}.glb`);
+            const asset = await loadContainerAsset(app, buffer, `${uri.split('/').pop() ?? 'tile'}.glb`);
             assets.push(asset);
             const resource = asset.resource as (ContainerResource & ContainerResourceLike) | null;
             const entity = resource?.instantiateRenderEntity?.() ?? new Entity();
+            created.push(entity);
             let isHdr = false;
             if (embeddedHdr && resource) {
                 const materials = (resource.materials ?? []).map(matAsset => matAsset.resource as StandardMaterial);
@@ -333,6 +336,10 @@ export async function loadTileContent(
             return { entity, rtcCenter, bytes, isHdr };
         }));
 
+        const parts = completed.map((part) => {
+            if (part.status === 'rejected') throw part.reason;
+            return part.value;
+        });
         if (token.cancelled) {
             cleanup();
             return null;
@@ -367,11 +374,6 @@ export async function loadTileContent(
     } catch (err) {
         cleanup();
         throw err;
-    } finally {
-        // Blob-URL нужен только на время разбора: GLB самодостаточен, дальше движок к
-        // адресу не обращается. Не отозвать — значит держать копию файла в памяти вкладки
-        // до перезагрузки страницы.
-        blobUrls.forEach(u => URL.revokeObjectURL(u));
     }
 }
 

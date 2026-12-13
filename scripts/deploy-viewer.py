@@ -40,8 +40,7 @@ COMPRESSIBLE = {".js", ".css", ".html", ".json", ".svg", ".txt", ".xml"}
 MIN_COMPRESS_BYTES = 1024
 MIN_COMPRESS_GAIN = 0.9  # если не выиграли даже десятой части — заливаем как есть
 
-# Порог, выше которого boto3 грузит объект частями. Файлы до него читаем целиком ради
-# контрольной суммы, выше — сверяем только размер.
+# Небольшие файлы уже в памяти, большие хешируем по частям.
 MULTIPART_THRESHOLD = 8 * 1024 * 1024
 
 # Каталог того, что уже лежит в бакете: размер и ETag. Одним листингом на тысячу объектов,
@@ -56,72 +55,84 @@ for page in paginator.paginate(Bucket=BUCKET):
     for obj in page.get("Contents", []):
         remote[obj["Key"]] = (obj["Size"], obj["ETag"].strip('"'))
 
-# Собранный многочастной загрузкой объект имеет ETag вида "<md5>-<число частей>", и повторить
-# его локально нельзя, не зная разбиения. Для таких сравниваем только размер: модели меняются
-# редко, а совпасть по размеру после правки почти невозможно. `FORCE_UPLOAD=1` заливает всё.
+# Для multipart ETag не является MD5 всего файла. Две версии KTX2 часто имеют
+# одинаковую длину. SHA-256 считаем именно от отправляемых (включая gzip) байтов.
 FORCE = os.environ.get("FORCE_UPLOAD") == "1"
 
-def unchanged(key, payload, size):
+
+def payload_hash(path, payload):
+    if payload is not None:
+        return hashlib.sha256(payload).hexdigest()
+    digest = hashlib.sha256()
+    with open(path, "rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def unchanged(key, payload, size, extra):
     if FORCE or key not in remote:
         return False
     remote_size, etag = remote[key]
     if remote_size != size:
         return False
-    if "-" in etag:
-        return True
-    digest = hashlib.md5(payload).hexdigest() if payload is not None else None
-    if digest is None:
-        return False
-    return digest == etag
+    if "-" not in etag and payload is not None and os.path.basename(key) not in NO_CACHE:
+        return hashlib.md5(payload).hexdigest() == etag
+    current = s3.head_object(Bucket=BUCKET, Key=key)
+    return (current.get("Metadata", {}).get("sha256") == extra["Metadata"]["sha256"]
+            and current.get("ContentType") == extra["ContentType"]
+            and current.get("CacheControl") == extra["CacheControl"]
+            and current.get("ContentEncoding") == extra.get("ContentEncoding"))
+
 
 count = 0
 skipped = 0
 raw_total = 0
 sent_total = 0
 skipped_total = 0
-for dp, _, files in os.walk(DIST):
-    for f in files:
-        if f == ".DS_Store" or f.startswith("._") or f.endswith(".map"):
-            continue
-        lp = os.path.join(dp, f)
-        key = os.path.relpath(lp, DIST).replace(os.sep, "/")
-        ct = mimetypes.guess_type(lp)[0] or "application/octet-stream"
-        extra = {"ContentType": ct}
-        extra["CacheControl"] = "no-cache" if f in NO_CACHE else "public, max-age=86400"
+# Сначала ресурсы и модули, затем точки входа и только после них HTML.
+paths = [os.path.join(dp, f) for dp, _, files in os.walk(DIST) for f in files]
+for lp in sorted(paths, key=lambda path: (path.endswith(".html"), os.path.basename(path) in NO_CACHE)):
+    f = os.path.basename(lp)
+    if f == ".DS_Store" or f.startswith("._") or f.endswith(".map"):
+        continue
+    key = os.path.relpath(lp, DIST).replace(os.sep, "/")
+    ct = mimetypes.guess_type(lp)[0] or "application/octet-stream"
+    extra = {"ContentType": ct}
+    extra["CacheControl"] = "no-cache" if f in NO_CACHE else "public, max-age=86400"
 
-        size = os.path.getsize(lp)
-        packed = None
-        if os.path.splitext(f)[1].lower() in COMPRESSIBLE and size >= MIN_COMPRESS_BYTES:
-            with open(lp, "rb") as fh:
-                candidate = gzip.compress(fh.read(), 9, mtime=0)
-            if len(candidate) < size * MIN_COMPRESS_GAIN:
-                extra["ContentEncoding"] = "gzip"
-                packed = candidate
+    size = os.path.getsize(lp)
+    packed = None
+    if os.path.splitext(f)[1].lower() in COMPRESSIBLE and size >= MIN_COMPRESS_BYTES:
+        with open(lp, "rb") as fh:
+            candidate = gzip.compress(fh.read(), 9, mtime=0)
+        if len(candidate) < size * MIN_COMPRESS_GAIN:
+            extra["ContentEncoding"] = "gzip"
+            packed = candidate
 
-        # Считаем контрольную сумму только для того, что и так прочитано или невелико: читать
-        # ради сверки семь гигабайт моделей значило бы поменять сеть на диск.
-        if packed is not None:
-            payload, sent_size = packed, len(packed)
-        elif size <= MULTIPART_THRESHOLD:
-            with open(lp, "rb") as fh:
-                payload = fh.read()
-            sent_size = size
-        else:
-            payload, sent_size = None, size
+    if packed is not None:
+        payload, sent_size = packed, len(packed)
+    elif size <= MULTIPART_THRESHOLD:
+        with open(lp, "rb") as fh:
+            payload = fh.read()
+        sent_size = size
+    else:
+        payload, sent_size = None, size
 
-        if unchanged(key, payload, sent_size):
-            skipped += 1
-            skipped_total += sent_size
-            continue
+    extra["Metadata"] = {"sha256": payload_hash(lp, payload)}
+    if unchanged(key, payload, sent_size, extra):
+        skipped += 1
+        skipped_total += sent_size
+        continue
 
-        if packed is None:
-            s3.upload_file(lp, BUCKET, key, ExtraArgs=extra)
-        else:
-            s3.upload_fileobj(io.BytesIO(packed), BUCKET, key, ExtraArgs=extra)
+    if packed is None:
+        s3.upload_file(lp, BUCKET, key, ExtraArgs=extra)
+    else:
+        s3.upload_fileobj(io.BytesIO(packed), BUCKET, key, ExtraArgs=extra)
 
-        raw_total += size
-        sent_total += sent_size
-        count += 1
+    raw_total += size
+    sent_total += sent_size
+    count += 1
 
 # Обрывки прерванных многочастных загрузок сами не исчезают и занимают место в бакете. Наши
 # деплои идут по одному (в workflow серийная очередь), поэтому всё незавершённое — мусор от

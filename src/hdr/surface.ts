@@ -5,7 +5,7 @@ import {
 } from 'playcanvas';
 
 import { transcodeHdrKtx } from './ktx2';
-import { isSafeManifestUri, parseSafeHttpUrl } from '../url-policy';
+import { fetchModelResource, isSafeManifestUri, parseAllowedModelUrl } from '../url-policy';
 
 export interface SurfaceTexture {
     material: number;
@@ -61,7 +61,7 @@ export const parseSurfaceManifest = (value: unknown): SurfaceManifest => {
 
 // Bound network allocations even when a server omits Content-Length.
 export const fetchBytes = async (url: string, limit: number, signal: AbortSignal): Promise<Uint8Array> => {
-    const response = await fetch(url, { signal });
+    const response = await fetchModelResource(url, { signal }, true);
     if (!response.ok) throw new Error(`HDR: HTTP ${response.status}`);
     if (Number(response.headers.get('content-length')) > limit) throw new Error('HDR: resource exceeds its size budget.');
     const reader = response.body?.getReader();
@@ -101,7 +101,7 @@ export class HdrSurface {
 
     static async load(device: GraphicsDevice, url: string, sourceMaterials: Material[], instances: MeshInstance[],
         signal: AbortSignal, resolveUri = (uri: string) => {
-            const parsed = parseSafeHttpUrl(uri, url);
+            const parsed = parseAllowedModelUrl(uri, url);
             if (!parsed) throw new Error('HDR: invalid or disallowed texture URI.');
             return parsed.href;
         }): Promise<HdrSurface> {

@@ -72,6 +72,15 @@ const parseAllowedModelUrl = (
     return parsed;
 };
 
+// Apply the configured host policy to resolved network resources, including children.
+const fetchModelResource = (url: string, init: Parameters<typeof fetch>[1] = {}, allowLocal = false): Promise<Response> => {
+    const base = typeof document === 'undefined' ? undefined : document.baseURI;
+    const parsed = parseAllowedModelUrl(url, base, allowLocal);
+    if (!parsed) return Promise.reject(new Error('Model resource URL is not permitted.'));
+    const strict = getConfiguredAllowedModelHosts().length > 0;
+    return fetch(parsed.href, strict ? { ...init, redirect: 'error' } : init);
+};
+
 const isSafeManifestUri = (uri: string): boolean => {
     if (!uri || hasControlChar(uri)) return false;
     const trimmed = uri.trim();
@@ -84,6 +93,7 @@ const isSafeManifestUri = (uri: string): boolean => {
 };
 
 export {
+    fetchModelResource,
     getConfiguredAllowedModelHosts,
     isBlockedPropertyKey,
     isSafeManifestUri,

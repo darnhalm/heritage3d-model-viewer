@@ -11,7 +11,9 @@ import {
     type FileEntry
 } from '@zip.js/zip.js';
 
+import { readJsonBounded } from '../loaders/bounded-response';
 import type { File as ViewerFile } from '../types';
+import { fetchModelResource } from '../url-policy';
 import { ThreeTzIndexReader } from './three-tz-index';
 import type { TileResourceProvider } from './tile-resource';
 
@@ -242,7 +244,7 @@ export class ThreeTzResourceProvider implements TileResourceProvider {
                 contents?: Array<{ uri?: string; url?: string }>;
                 children?: TileJson[];
             };
-            const tileset = await tilesetResponse.json() as { root?: TileJson };
+            const tileset = await readJsonBounded(tilesetResponse, 32 * 1024 * 1024) as { root?: TileJson };
             const root = tileset.root;
             if (!root) return 0;
             let level: Array<{ tile: TileJson; depth: number }> = [{ tile: root, depth: 0 }];
@@ -298,7 +300,7 @@ export class ThreeTzResourceProvider implements TileResourceProvider {
     async fetch(url: string, init?: { signal?: AbortSignal; maxBytes?: number }): Promise<Response> {
         const parsed = new URL(url);
         if (parsed.protocol !== 'threetz:') {
-            return fetch(url, init);
+            return fetchModelResource(url, init);
         }
 
         init?.signal?.throwIfAborted();

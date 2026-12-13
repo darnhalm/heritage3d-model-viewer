@@ -12,6 +12,7 @@ import { Mat4 } from 'playcanvas';
 import { makeWorldObb, maxScaleOfMat4 } from './tile-math';
 import { networkTileResourceProvider, type TileResourceProvider } from './tile-resource';
 import { TILE_UNLOADED, type Tile, type TileJson, type TilesetJson } from './tile-types';
+import { readJsonBounded } from '../loaders/bounded-response';
 
 /**
  * Абсолютный URL контента относительно базы тайлсета.
@@ -49,7 +50,7 @@ export async function fetchTilesetJson(
 
     let json: TilesetJson;
     try {
-        json = await response.json();
+        json = await readJsonBounded(response, 32 * 1024 * 1024);
     } catch (err) {
         throw new Error(`tileset.json не разбирается как JSON: ${url}`);
     }

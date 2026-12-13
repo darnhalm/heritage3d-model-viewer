@@ -258,6 +258,7 @@ function boxFromBounds(bounds: number[]): number[] {
 // expansion materializes four more levels at once. A one-level subtree makes traversal create
 // only the next eight possible children after the parent has passed its SSE refinement test.
 const COPC_SUBTREE_LEVELS = 1;
+const MAX_TILE_POINTS = 200000;
 
 const setBit = (bytes: Uint8Array, index: number) => {
     bytes[index >> 3] |= 1 << (index & 7);
@@ -473,9 +474,12 @@ export class CopcResourceProvider implements TileResourceProvider {
     /**
      * Decode and retain the coarse root node so the first COPC switch has visible content immediately.
      * @param file - COPC source URL or local blob.
+     * @param maxBytes - Remaining shared budget for alternative root geometry.
      * @returns Number of generated GLB bytes retained in the cache.
      */
-    static async prefetchRootContent(file: ViewerFile): Promise<number> {
+    static async prefetchRootContent(file: ViewerFile, maxBytes = Infinity): Promise<number> {
+        // Each decoded point uses 12 position and 4 color bytes, plus a small GLB header.
+        if (maxBytes < MAX_TILE_POINTS * 16 + 4096) return 0;
         const provider = await CopcResourceProvider.open(file);
         try {
             const root = provider.tileset.root.content;
@@ -519,7 +523,7 @@ export class CopcResourceProvider implements TileResourceProvider {
         // `Response` сам копирует байты переданного буфера, кэш при этом остаётся цел —
         // отдельный `slice(0)` был второй копией каждого тайла на главном потоке.
         if (cached) return new Response(cached, { headers: { 'Content-Type': 'model/gltf-binary' } });
-        const decoded = await getWorkers().decode(this.sourceUrl, this.copc, node, 200000, init?.signal);
+        const decoded = await getWorkers().decode(this.sourceUrl, this.copc, node, MAX_TILE_POINTS, init?.signal);
         const glb = createPointGlb(decoded);
         writeCached(cacheKey, glb);
         return new Response(glb, { headers: { 'Content-Type': 'model/gltf-binary' } });

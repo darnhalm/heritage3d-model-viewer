@@ -228,11 +228,10 @@ test('fly movement speed is configurable from the Controls menu and saved', asyn
     await expect(page.locator('.info-tab').first()).toHaveCSS('display', 'flex');
     await expect(page.locator('.info-tab').first()).toHaveCSS('align-items', 'center');
     await expect(page.locator('.info-tab').first()).toHaveCSS('height', '32px');
-    await expect(page.locator('.info-subtab').first()).toHaveCSS('display', 'flex');
-    await expect(page.locator('.info-subtab').first()).toHaveCSS('align-items', 'center');
-    await expect(page.locator('.info-subtab').first()).toHaveCSS('height', '30px');
-    await expect(page.locator('.fly-speed-control')).toBeVisible();
-    await expect(page.locator('.fly-speed-control')).toContainText('Movement speed');
+    await expect(page.locator('.info-navigation')).toBeVisible();
+    await expect(page.locator('.info-navigation')).toContainText('Orbit mode');
+    await expect(page.locator('.fly-speed-control')).toHaveCount(0);
+    await page.locator('.info-disclosure summary').filter({ hasText: 'Additional' }).click();
     await expect(page.locator('.info-controls-content')).toContainText('Surface pivot');
     await expect(page.locator('.info-controls-content')).toContainText('Invert mouse buttons');
     const orbitControl = page.locator('.control-detail').filter({ hasText: 'Orbit' }).first();
@@ -241,19 +240,12 @@ test('fly movement speed is configurable from the Controls menu and saved', asyn
     await expect(panControl).toContainText('Right Mouse');
     await expect(page.locator('.info-controls-content')).toContainText('Set Focus and Zoom One Step');
 
-    await page.getByRole('button', { name: 'Touch', exact: true }).click();
-    const touchOrbitControl = page.locator('.control-detail').filter({ hasText: 'Orbit' }).first();
-    const touchPanControl = page.locator('.control-detail').filter({ hasText: 'Pan' }).first();
-    await expect(touchOrbitControl).toContainText('One Finger Drag');
-    await expect(touchPanControl).toContainText('Two Finger Drag');
-
     await page.evaluate(() => (window as any).viewer.observer.set('camera.mouseButtonsInverted', true));
-    await expect(touchOrbitControl).toContainText('Two Finger Drag');
-    await expect(touchPanControl).toContainText('One Finger Drag');
-
-    await page.getByRole('button', { name: 'Desktop', exact: true }).click();
     await expect(orbitControl).toContainText('Right Mouse');
     await expect(panControl).toContainText('Left Mouse');
+    await page.evaluate(() => (window as any).viewer.observer.set('camera.mode', 'fly'));
+    await expect(page.locator('.fly-speed-control')).toBeVisible();
+    await expect(page.locator('.fly-speed-control')).toContainText('Movement speed');
 
     const state = await page.evaluate(() => {
         const viewer = (window as any).viewer;
@@ -279,6 +271,25 @@ test('fly movement speed is configurable from the Controls menu and saved', asyn
         savedSurfacePivot: false,
         savedMouseButtonsInverted: true,
         cookie: expect.stringContaining('model-viewer-camera-navigation-v5=0.1.mouse.surface')
+    });
+});
+
+test.describe('touch navigation guide', () => {
+    test.use({ hasTouch: true });
+
+    test('inverting the buttons also updates the gesture hints', async ({ page }) => {
+        await page.addInitScript(() => localStorage.setItem('h3d.tour.v1.seen', '1'));
+        await page.goto('/?webgl&load=static%2Ftest-assets%2FBoxTextured.glb');
+        await waitForViewer(page);
+        await page.waitForFunction(() => (window as any).viewer.observer.get('ui.spinner') === false);
+        await page.locator('#info-button').click();
+        const orbit = page.locator('.control-detail').filter({ hasText: 'Orbit' }).first();
+        const pan = page.locator('.control-detail').filter({ hasText: 'Pan' }).first();
+        await expect(orbit).toContainText('One Finger Drag');
+        await expect(pan).toContainText('Two Finger Drag');
+        await page.evaluate(() => (window as any).viewer.observer.set('camera.mouseButtonsInverted', true));
+        await expect(orbit).toContainText('Two Finger Drag');
+        await expect(pan).toContainText('One Finger Drag');
     });
 });
 

@@ -617,6 +617,13 @@ test('разворачивает неявное дерево (implicit tiling, C
     await placeCameraAtScene(page, 60);
     const far = await getStats(page);
     await placeCameraAtScene(page, 4);
+    // При чтении с внешнего диска за 120 кадров очередь тайлов может ещё не
+    // опустеть. Продолжаем обход до первого вложенного уровня, сохраняя порог LOD.
+    await expect.poll(async () => {
+        const stats = await getStats(page);
+        if (stats.maxSelectedDepth < 5) await pumpFrames(page, 12);
+        return stats.maxSelectedDepth;
+    }, { timeout: 30000 }).toBeGreaterThanOrEqual(5);
     const near = await getStats(page);
 
     const pivot = await page.evaluate(() => {

@@ -1,3 +1,5 @@
+import { parseAllowedModelUrl } from './url-policy';
+
 export type SceneTransform = {
     position: [number, number, number];
     rotation: [number, number, number];
@@ -33,8 +35,8 @@ export function parseRepresentations(data: unknown, base: string): SceneRepresen
         if (typeof p.id !== 'string' || !p.id || p.id.length > 128 || seen.has(p.id) ||
             typeof p.label !== 'string' || typeof p.url !== 'string') return [];
         try {
-            const url = new URL(p.url, base);
-            if (!['http:', 'https:'].includes(url.protocol)) return [];
+            const url = parseAllowedModelUrl(p.url, base);
+            if (!url) return [];
             const transform = (p.sceneTransform ?? manifest.sceneTransform) as Record<string, unknown> | undefined;
             const scale = triple(transform?.scale, [1, 1, 1]);
             if (scale.some(n => Math.abs(n) < 1e-8)) return [];

@@ -1,3 +1,5 @@
+import { fetchModelResource } from '../url-policy';
+
 /**
  * Source of files referenced by a 3D Tiles tileset.
  *
@@ -18,5 +20,5 @@ export interface TileResourceProvider {
 /** Default provider for an unpacked tileset served by HTTP or a blob URL. */
 export const networkTileResourceProvider: TileResourceProvider = {
     resolve: (uri, baseUrl) => new URL(uri, baseUrl).href,
-    fetch: (url, init) => fetch(url, init)
+    fetch: (url, init) => fetchModelResource(url, init, true)
 };
