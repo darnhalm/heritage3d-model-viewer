@@ -60,7 +60,7 @@ const setup = async (page: Page) => {
     return requests;
 };
 
-test('interior mode streams offscreen rear cover and walking support, adjusts radius, and releases pins on exit', async ({ page }) => {
+test('interior mode builds only the 360 sphere (never loads frustum outside it), expands with radius, and releases pins on exit', async ({ page }) => {
     const requests = await setup(page);
     expect(await page.evaluate(() => (window as any).viewer.tileManager.getWalkStreamingStats())).toBeNull();
     expect(await page.evaluate(() => (window as any).viewer.tileManager.getVisibleMeshInstances().length)).toBe(0);
@@ -71,7 +71,8 @@ test('interior mode streams offscreen rear cover and walking support, adjusts ra
     expect(await page.evaluate(() => (window as any).viewer.observer.get('camera.tilePriority'))).toBe('default');
     expect(await page.evaluate(() => (window as any).viewer.tileManager.getWalkStreamingStats())).toBeNull();
 
-    // Enabling Interior viewing (`walk`) activates the 360° sphere + walking support, with no forward focus cone.
+    // Enabling Interior viewing (`walk`) builds the full 360° sphere around the camera (even looking upward)
+    // and ignores tiles outside the sphere even if they lie directly in front of the camera.
     await page.evaluate(() => (window as any).viewer.observer.set('camera.tilePriority', 'walk'));
     await page.waitForFunction(() => {
         const m = (window as any).viewer.tileManager;
@@ -81,15 +82,33 @@ test('interior mode streams offscreen rear cover and walking support, adjusts ra
         const v = (window as any).viewer, m = v.tileManager, V = v.camera.getPosition().constructor;
         const hit = v.probeWalkSurface(new V(0, 2, 0), new V(0, -1, 0), 3);
         return { visible: m.getVisibleMeshInstances().length, collision: m.getWalkMeshInstances().length,
-            rendered: m.rootTile.children[0].entity.enabled, floorY: hit?.point.y, height: v.cameraControls.getPosition().y,
+            rendered: m.rootTile.children[0].entity.enabled, rearRendered: m.rootTile.children[1].entity.enabled,
+            floorY: hit?.point.y, height: v.cameraControls.getPosition().y,
             focusDirection: m.focusDirection,
             stats: m.getWalkStreamingStats() };
     });
     expect(requests).toContain('floor.glb'); expect(requests).toContain('rear.glb'); expect(requests).not.toContain('far.glb');
-    expect(result.visible).toBe(0); expect(result.rendered).toBe(false);
+    expect(result.visible).toBeGreaterThan(0); expect(result.rendered).toBe(true); expect(result.rearRendered).toBe(true);
     expect(result.focusDirection).toBeNull();
     expect(result.collision).toBeGreaterThan(0); expect(result.floorY).toBeCloseTo(0, 5); expect(result.height).toBeCloseTo(1.75, 4);
     expect(result.stats.prefetchBytes).toBeLessThanOrEqual(result.stats.reserveBytes);
+
+    // Point camera straight toward far.glb (z=20) while radius is 8 m: frustum must NOT load far.glb.
+    await page.evaluate(() => {
+        const v = (window as any).viewer, V = v.camera.getPosition().constructor;
+        v.cameraControls.reset(new V(0, 0, 20), new V(0, 1.75, 0));
+        v.cameraControls.mode = 'walk';
+        v.update(1 / 60);
+    });
+    expect(requests).not.toContain('far.glb');
+    expect(await page.evaluate(() => (window as any).viewer.tileManager.rootTile.children[2].state)).toBe('unloaded');
+
+    // Increasing interiorRadius past 20 m brings far.glb inside the sphere and loads it.
+    await page.evaluate(() => (window as any).viewer.observer.set('camera.interiorRadius', 22));
+    await page.waitForFunction(() => (window as any).viewer.tileManager.rootTile.children[2].state === 'ready');
+    expect(requests).toContain('far.glb');
+    await page.evaluate(() => (window as any).viewer.observer.set('camera.interiorRadius', 8));
+
     const floorRequests = requests.filter(name => name === 'floor.glb').length;
     await page.evaluate(() => {
         const v = (window as any).viewer, V = v.camera.getPosition().constructor;

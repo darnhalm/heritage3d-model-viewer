@@ -206,7 +206,7 @@ const observerData: ObserverData = {
         // Порядок загрузки тайлов: 'default' — сначала самые грубые, 'foveated' — центр кадра,
         // 'cursor' — под курсором, 'surface' — вокруг опорной точки, 'walk' — просмотр интерьеров.
         tilePriority: 'default',
-        interiorRadius: 6,
+        interiorRadius: 8,
         distanceLimitsManual: false,
         distanceMin: 0.01,
         distanceMax: 0,
@@ -517,6 +517,7 @@ const loadNavigationCookie = (observer: Observer) => {
 
 const UI_STATE_VERSION = 2;
 
+let lastSavedOptions: string | undefined;
 const saveOptions = (observer: Observer, name: string) => {
     const options = observer.json() as Partial<ObserverData>;
     const debug = options.debug ? {
@@ -564,7 +565,7 @@ const saveOptions = (observer: Observer, name: string) => {
         // while a persisted filename would only make the UI look active after a reload.
         delete camera.colorLutName;
     }
-    window.localStorage.setItem(`model-viewer-${name}`, JSON.stringify({
+    const serialized = JSON.stringify({
         version: UI_STATE_VERSION,
         camera,
         skybox: options.skybox,
@@ -576,8 +577,13 @@ const saveOptions = (observer: Observer, name: string) => {
         theme: options.theme,
         metadata: options.metadata ?? {},
         ui: { language: options.ui?.language }
-    }));
-    saveNavigationCookie(observer);
+    });
+    if (serialized !== lastSavedOptions) {
+        try {
+            window.localStorage.setItem(`model-viewer-${name}`, serialized);
+            lastSavedOptions = serialized;
+        } catch { /* Private or full storage must not interrupt the viewer. */ }
+    }
 };
 
 const loadOptions = (observer: Observer, name: string, skyboxUrls: Map<string, string>) => {
@@ -885,9 +891,25 @@ const main = () => {
         // handle options
         loadOptions(observer, 'uistate', skyboxUrls);
 
-        observer.on('*:set', () => {
+        let scheduled = false;
+        const flushPreferences = () => {
+            if (!scheduled) return;
+            scheduled = false;
             saveOptions(observer, 'uistate');
+        };
+        observer.on('*:set', (key: string) => {
+            if (/^camera\.(?:surfacePivot|mouseButtonsInverted|pointerDevice|tilePriority)$/.test(key)) saveNavigationCookie(observer);
+            if (key.startsWith('theme.')) {
+                scheduled = false;
+                saveOptions(observer, 'uistate');
+                return;
+            }
+            if (scheduled || !/^(?:camera|skybox|light|debug|shadowCatcher|measure|dimensionBox|theme|metadata|ui\.language)(?:\.|$)/.test(key)) return;
+            if (/^(?:debug\.tile|camera\.(?:position|focus)(?:\.|$))/.test(key)) return;
+            scheduled = true;
+            queueMicrotask(flushPreferences);
         });
+        window.addEventListener('pagehide', flushPreferences);
     }
 
     // One-time migration for browsers that persisted an earlier default.

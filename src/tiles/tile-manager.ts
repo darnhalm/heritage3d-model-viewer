@@ -648,6 +648,10 @@ export class TileManager {
 
     private walkingLoadSeconds = 1.5;
 
+    private interiorSphereRadius: number | null = null;
+
+    private interiorMinOffscreenDistance = 0;
+
     private readonly walkingImplicitQueued = new Set<Tile>();
 
 
@@ -903,6 +907,8 @@ export class TileManager {
     focusOrigin: Vec3 | null = null;
 
     private disposed = false;
+
+    private needsTreeStats = true;
 
     private stats: TileStats = {
         tiles: 0,
@@ -1310,10 +1316,20 @@ export class TileManager {
         const byteBudget = this.cacheByteBudget();
         this.updateErrorTargetScale(cachedBytes, byteBudget);
 
+        const wasWalkingActive = this.walkingActive;
         this.walkingActive = !!walkView && !this.frozen && !this.queue.isPaused;
+        const interiorUnits = walkView ? 1 / Math.max(0.000001, walkView.metersPerSceneUnit) : 1;
+        const interiorMeters = walkView ? Math.max(2, Math.min(40, Number.isFinite(walkView.regionRadiusMeters) ? Number(walkView.regionRadiusMeters) : 8)) : 0;
+        this.interiorSphereRadius = walkView ? interiorMeters * interiorUnits : null;
+        this.interiorMinOffscreenDistance = walkView ? 2.5 * interiorUnits : 0;
         this.queue.setWalking(this.walkingActive);
         if (!this.walkingActive) {
             this.walking.clear();
+            if (wasWalkingActive) {
+                this.loaded.forEach((tile) => {
+                    tile.walkPriority = undefined;
+                });
+            }
             this.queue.remove((tile, entry) => {
                 if (entry.walkMetadata) {
                     this.walkingImplicitQueued.delete(tile);
@@ -1352,7 +1368,7 @@ export class TileManager {
         this.frameTraversalMs = performance.now() - traversalStart;
         if (this.walkingActive) {
             const scale = this.root.getWorldTransform().getScale();
-            this.walking.update(this.rootTile, this.view.cameraPos, { ...walkView, loadSeconds: this.walkingLoadSeconds, memoryScale: this.errorTargetScale }, this.frame, byteBudget, cachedBytes,
+            this.walking.update(this.rootTile, this.view.cameraPos, { ...walkView, loadSeconds: this.walkingLoadSeconds, memoryScale: this.errorTargetScale, requestPrefetch: false }, this.frame, byteBudget, cachedBytes,
                 Math.max(Math.abs(scale.x), Math.abs(scale.y), Math.abs(scale.z)), {
                     content: tile => this.requestContent(tile),
                     metadata: (tile) => {
@@ -1428,10 +1444,15 @@ export class TileManager {
         if (!this.intersectsClipBox(tile)) {
             return true;
         }
+        const interiorMode = this.interiorSphereRadius !== null;
+        if (interiorMode && tile.obb && distanceToObb(tile.obb, this.view.cameraPos) > this.interiorSphereRadius!) {
+            if (tile.walkPriority === 'prefetch') tile.walkPriority = undefined;
+            return true;
+        }
         // Тайл без поддержанных габаритов (`region`) считаем видимым и бесконечно грубым:
         // лучше показать лишнее, чем потерять геометрию.
         tile.inFrustum = !tile.obb || this.frustum.containsSphere(tile.obb.sphere) !== 0;
-        if (!tile.inFrustum) {
+        if (!interiorMode && !tile.inFrustum) {
             return true;
         }
 
@@ -1457,8 +1478,20 @@ export class TileManager {
         tile.lastUsedFrame = this.frame;
         tile.distance = tile.obb ? distanceToObb(tile.obb, this.view.cameraPos) : 0;
         tile.central = this.isCentral(tile);
+        if (interiorMode) {
+            if (tile.inFrustum) {
+                if (tile.walkPriority === 'prefetch') tile.walkPriority = undefined;
+            } else if (tile.walkPriority !== 'support') {
+                tile.walkPriority = 'prefetch';
+            }
+        } else if (tile.walkPriority !== undefined) {
+            tile.walkPriority = undefined;
+        }
+        const errorDistance = interiorMode && !tile.inFrustum ?
+            Math.max(tile.distance, this.interiorMinOffscreenDistance) :
+            tile.distance;
         tile.error = terminal ? 0 : (tile.obb ?
-            this.projectedError(tile) :
+            this.projectedError(tile, errorDistance) :
             Infinity);
 
         if (this.interactive && tile.implicit && !tile.implicit.expanded && !tile.implicit.pending) {
@@ -1514,6 +1547,11 @@ export class TileManager {
         }
         if (covered && sub.length > 0) {
             selection.push(...sub);
+            return true;
+        }
+        // In sphere-only interior mode, do not fall back to a coarse ancestor once all
+        // children inside the sphere reported coverage (i.e. all remaining branches are outside).
+        if (interiorMode && covered) {
             return true;
         }
         // If refinement produced no visible/renderable child, keep the deepest ready ancestor.
@@ -2182,11 +2220,11 @@ export class TileManager {
         );
     }
 
-    private projectedError(tile: Tile): number {
+    private projectedError(tile: Tile, distance = tile.distance): number {
         const camera = this.camera.camera;
         return camera.projection === PROJECTION_ORTHOGRAPHIC ?
             tile.geometricError * this.view.viewportHeight / (2 * camera.orthoHeight) :
-            screenSpaceError(tile.geometricError, tile.distance, this.view.sseDenominator, this.view.viewportHeight);
+            screenSpaceError(tile.geometricError, distance, this.view.sseDenominator, this.view.viewportHeight);
     }
 
     private renderHeight(): number {
@@ -2380,17 +2418,7 @@ export class TileManager {
         this.hierarchyMsAccum = 0;
         this.attachMsAccum = 0;
 
-        if (this.rootTile) {
-            forEachTile(this.rootTile, (tile) => {
-                this.maxLodDepth = Math.max(this.maxLodDepth, tile.depth);
-                stats.tiles++;
-                stats.bytes += tile.bytes;
-                if (tile.state === TILE_READY) stats.ready++;
-                else if (tile.state === TILE_LOADING) stats.loading++;
-                else if (tile.state === TILE_QUEUED) stats.queued++;
-                else if (tile.state === TILE_FAILED) stats.failed++;
-            });
-        }
+        this.needsTreeStats = true;
         selection.forEach((tile) => {
             stats.maxSelectedDepth = Math.max(stats.maxSelectedDepth, tile.depth);
             stats.depthCounts[tile.depth] = (stats.depthCounts[tile.depth] ?? 0) + 1;
@@ -2398,6 +2426,7 @@ export class TileManager {
 
         if (this.walkingActive) stats.walk = this.walking.getStats();
         this.stats = stats;
+        if (this.diagnosticTrace) this.collectTreeStats();
         this.diagnosticTrace?.sample(stats, this.root.getWorldTransform().data, this.focusDirection);
     }
 
@@ -2642,13 +2671,33 @@ export class TileManager {
         };
     }
 
+    // Most frames have no stats consumer. Coalesce the full-tree pass across UI,
+    // recording and diagnostics, while keeping selection and queue counts per frame.
+    private collectTreeStats() {
+        if (!this.needsTreeStats) return;
+        this.needsTreeStats = false;
+        const stats = this.stats;
+        if (this.rootTile) {
+            forEachTile(this.rootTile, (tile) => {
+                this.maxLodDepth = Math.max(this.maxLodDepth, tile.depth);
+                stats.tiles++;
+                stats.bytes += tile.bytes;
+                if (tile.state === TILE_READY) stats.ready++;
+                else if (tile.state === TILE_LOADING) stats.loading++;
+                else if (tile.state === TILE_QUEUED) stats.queued++;
+                else if (tile.state === TILE_FAILED) stats.failed++;
+            });
+        }
+    }
+
     /**
      * Текущая статистика — для отладочной панели и тестов.
      *
      * @returns Копия статистики; счётчик очереди дополняется ещё не выданными заявками.
      */
     getStats(): TileStats {
-        return { ...this.stats, queued: this.stats.queued };
+        this.collectTreeStats();
+        return { ...this.stats };
     }
 
     /**
@@ -3074,6 +3123,7 @@ export class TileManager {
         if (!this.rootTile || this.disposed) {
             return;
         }
+        if (mode === 'quality') this.collectTreeStats();
         const cameraPos = this.camera.getPosition();
         const stack: Tile[] = [this.rootTile];
         while (stack.length > 0) {

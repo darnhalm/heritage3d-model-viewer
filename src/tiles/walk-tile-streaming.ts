@@ -14,6 +14,8 @@ export type WalkTileView = {
     includeSupport?: boolean;
     /** Radius of the 360-degree surrounding interior sphere in meters. */
     regionRadiusMeters?: number;
+    /** Whether regional prefetch should issue requests directly (false when TileManager traverses the sphere). */
+    requestPrefetch?: boolean;
 };
 
 export type WalkDebugSphere = {
@@ -121,6 +123,8 @@ export class WalkTileStreaming {
 
     private demandBytes = 0;
 
+    private requestPrefetch = true;
+
     private lastRegions: WalkDebugRegions | null = null;
 
     /** @returns Snapshot of the active interior/support spheres. */
@@ -174,8 +178,9 @@ export class WalkTileStreaming {
         const dt = Math.max(0, Math.min(0.25, view.deltaTime));
         this.elapsed += dt;
         const units = 1 / Math.max(0.000001, view.metersPerSceneUnit);
-        const regionRadius = Math.max(2, Math.min(30, Number.isFinite(view.regionRadiusMeters) ? Number(view.regionRadiusMeters) : 6));
+        const regionRadius = Math.max(2, Math.min(40, Number.isFinite(view.regionRadiusMeters) ? Number(view.regionRadiusMeters) : 8));
         const includeSupport = view.includeSupport ?? true;
+        this.requestPrefetch = view.requestPrefetch ?? true;
         const displacement = this.initialized ? camera.distance(this.position) : Infinity;
         if (!this.initialized || displacement > 10 * units) {
             this.clear();
@@ -190,8 +195,8 @@ export class WalkTileStreaming {
         this.lastRadius = regionRadius;
         this.dirty = false;
         this.refreshAt = this.elapsed + 0.15;
-        this.targets.forEach((_role, tile) => {
-            tile.walkPriority = undefined;
+        this.targets.forEach((role, tile) => {
+            if (role === 'support' || this.requestPrefetch) tile.walkPriority = undefined;
         });
         this.targets.clear();
         this.support.clear();
@@ -223,15 +228,17 @@ export class WalkTileStreaming {
         }
 
         const nearby: Tile[] = [];
-        let surroundingSphere: WalkDebugSphere | null = null;
+        const surroundingSphere: WalkDebugSphere = {
+            center: camera.clone(),
+            radius: regionRadius * units
+        };
         if (cachedBytes < budget * 0.9) {
             const region: Region = {
                 center: camera,
-                radius: regionRadius * units,
+                radius: surroundingSphere.radius,
                 error: 0.5 * units / scale * Math.max(1, view.memoryScale ?? 1),
                 support: false
             };
-            surroundingSphere = { center: region.center.clone(), radius: region.radius };
             this.visit(root, region, nearby, callbacks);
         }
         this.lastRegions = {
@@ -266,11 +273,13 @@ export class WalkTileStreaming {
         }
         if (support || existing !== 'support') {
             this.targets.set(tile, support ? 'support' : 'prefetch');
-            tile.walkPriority = support ? 'support' : 'prefetch';
+            if (support || (!visible && this.requestPrefetch)) {
+                tile.walkPriority = support ? 'support' : 'prefetch';
+            }
         }
         const requestable = tile.contentUris.length > 0 || tile.externalTilesetUri && !tile.externalRoot ||
             tile.implicit && !tile.implicit.expanded && !tile.implicit.pending;
-        if (requestable && tile.state === TILE_UNLOADED && this.requests < 12) {
+        if ((support || this.requestPrefetch) && requestable && tile.state === TILE_UNLOADED && this.requests < 12) {
             this.requests++;
             if (tile.externalTilesetUri || tile.implicit && !tile.implicit.expanded) callbacks.metadata(tile);
             else callbacks.content(tile);

@@ -341,7 +341,7 @@ const CURSOR_WAYPOINTS = [
  * @param props.mode - Выбранный режим очереди.
  * @returns Канвас с проигрыванием очереди.
  */
-const WalkTileIllustration = React.memo(({ lang, radius = 6, walking = false }: { lang?: string; radius?: number; walking?: boolean }) => {
+const WalkTileIllustration = React.memo(({ lang, radius = 8, walking = false }: { lang?: string; radius?: number; walking?: boolean }) => {
     const ref = React.useRef<HTMLCanvasElement>(null);
     const radiusRef = React.useRef(radius);
     const walkingRef = React.useRef(walking);
@@ -365,7 +365,7 @@ const WalkTileIllustration = React.memo(({ lang, radius = 6, walking = false }: 
 
         const renderPose = (t: number, phase: number) => {
             const { px, py } = pathAt(t);
-            const normalizedRadius = Math.max(0, Math.min(1, (radiusRef.current - 2) / 28));
+            const normalizedRadius = Math.max(0, Math.min(1, (radiusRef.current - 2) / 38));
             const sphereRx = 28 + normalizedRadius * 42;
             const sphereRy = sphereRx * 0.72;
             const supportRadius = 21;
@@ -921,7 +921,7 @@ class InfoPanel extends React.Component <{
                                         const disabledPriorityOptions: Record<string, string> = {};
                                         if (!surfaceEnabled) disabledPriorityOptions.surface = t('Around the grab point first', lang);
                                         const priorityValue = String(observerData.camera?.tilePriority ?? 'default');
-                                        const interiorRadius = Number(observerData.camera?.interiorRadius ?? 6);
+                                        const interiorRadius = Number(observerData.camera?.interiorRadius ?? 8);
                                         return (
                                             <>
                                                 <Label text={t('Tiles', lang)} class='popup-panel-heading' />
@@ -938,7 +938,7 @@ class InfoPanel extends React.Component <{
                                                         label={t('Interior sphere radius (m)', lang)}
                                                         precision={1}
                                                         min={2}
-                                                        max={30}
+                                                        max={40}
                                                         step={0.5}
                                                         value={interiorRadius}
                                                         setProperty={(value: number) => setProperty('camera.interiorRadius', value)}

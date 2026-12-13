@@ -3,8 +3,10 @@ import { Vec3 } from 'playcanvas';
 
 import { isMobileLayout, SD_PIXEL_SCALE, SPLAT_PIXEL_SCALE } from '../helpers';
 import { t } from '../i18n/translations';
+import { readJsonBounded, ResourceSizeError } from '../loaders/bounded-response';
 import { parseVariantColorMap } from '../spectral-material-variants';
 import { DEFAULT_THEME_COLOR } from '../theme';
+import { fetchModelResource } from '../url-policy';
 
 type Rgb = { r: number; g: number; b: number };
 
@@ -71,8 +73,6 @@ class SettingsService {
 
     private static readonly SETTINGS_FILE_SIZE_LIMIT_BYTES = 10 * 1024 * 1024;
 
-    private static readonly SETTINGS_HEAD_TIMEOUT_MS = 5000;
-
     private static readonly SETTINGS_MISS_CACHE_TTL_MS = 60 * 1000;
 
     private observer: Observer;
@@ -111,7 +111,19 @@ class SettingsService {
     // спрашивают у сервера одно и то же, но приходят в разное время: подложка нужна
     // как можно раньше, настройки — когда модель уже разобрана. Держим начатый поиск
     // здесь, чтобы второй спрашивающий получил тот же ответ, а не повторил запросы.
-    private remoteSettingsLookup: { key: string; promise: Promise<SettingsLookupResult> } | null = null;
+    private remoteSettingsLookup: { key: string; promise: Promise<SettingsLookupResult>; controller: AbortController } | null = null;
+
+    private suppliedSettingsLookup: { key: string; promise: Promise<SettingsLookupResult>; controller: AbortController } | null = null;
+
+    private settingsGeneration = 0;
+
+    cancelPendingSettings() {
+        this.settingsGeneration++;
+        this.remoteSettingsLookup?.controller.abort();
+        this.remoteSettingsLookup = null;
+        this.suppliedSettingsLookup?.controller.abort();
+        this.suppliedSettingsLookup = null;
+    }
 
     constructor(args: SettingsServiceArgs) {
         this.observer = args.observer;
@@ -156,114 +168,65 @@ class SettingsService {
         .replace('{size}', this.formatBytes(sizeBytes));
     }
 
-    private parseContentRangeTotal(contentRange: string | null): number | null {
-        if (!contentRange) return null;
-        const match = /^bytes\s+\d+-\d+\/(\d+|\*)$/i.exec(contentRange.trim());
-        if (!match || match[1] === '*') return null;
-        const total = Number(match[1]);
-        return Number.isFinite(total) && total > 0 ? total : null;
-    }
-
-    private async resolveRemoteFileSize(url: string): Promise<number | null> {
-        const headController = new AbortController();
-        const headTimeoutId = setTimeout(() => headController.abort(), SettingsService.SETTINGS_HEAD_TIMEOUT_MS);
+    private async fetchJsonWithSizeLimit(url: string, signal: AbortSignal, file?: ModelFile): Promise<Record<string, unknown> | null> {
+        const limit = SettingsService.SETTINGS_FILE_SIZE_LIMIT_BYTES;
         try {
-            const response = await fetch(url, { method: 'HEAD', signal: headController.signal, cache: 'no-store' });
-            if (response.ok) {
-                const contentLength = response.headers.get('content-length');
-                const bytes = Number(contentLength);
-                if (Number.isFinite(bytes) && bytes > 0) {
-                    return bytes;
-                }
-            }
-        } catch {
-            // ignore and try range probe
-        } finally {
-            clearTimeout(headTimeoutId);
-        }
-
-        const rangeController = new AbortController();
-        const rangeTimeoutId = setTimeout(() => rangeController.abort(), SettingsService.SETTINGS_HEAD_TIMEOUT_MS);
-        try {
-            const response = await fetch(url, {
-                method: 'GET',
-                headers: { Range: 'bytes=0-0' },
-                signal: rangeController.signal,
-                cache: 'no-store'
-            });
-            if (!response.ok) return null;
-
-            const rangeTotal = this.parseContentRangeTotal(response.headers.get('content-range'));
-            if (rangeTotal !== null) return rangeTotal;
-
-            const contentLength = response.headers.get('content-length');
-            const bytes = Number(contentLength);
-            return Number.isFinite(bytes) && bytes > 0 ? bytes : null;
-        } catch {
-            return null;
-        } finally {
-            clearTimeout(rangeTimeoutId);
-        }
-    }
-
-    private async exceedsSettingsSizeLimit(url: string, filename: string, knownSizeBytes?: number): Promise<string | null> {
-        if (typeof knownSizeBytes === 'number' && knownSizeBytes > SettingsService.SETTINGS_FILE_SIZE_LIMIT_BYTES) {
-            return this.formatSettingsLimitMessage(filename, knownSizeBytes);
-        }
-        if (!/^https?:\/\//i.test(url)) {
-            return null;
-        }
-        const resolvedBytes = await this.resolveRemoteFileSize(url);
-        if (resolvedBytes === null) return null;
-        if (resolvedBytes > SettingsService.SETTINGS_FILE_SIZE_LIMIT_BYTES) {
-            return this.formatSettingsLimitMessage(filename, resolvedBytes);
-        }
-        return null;
-    }
-
-    private async fetchJsonWithSizeLimit(url: string, signal?: AbortSignal): Promise<Record<string, unknown> | null> {
-        try {
-            const response = await fetch(url, { method: 'GET', signal, cache: 'no-store' });
-            if (!response.ok) return null;
-
-            let size = 0;
-            if (response.body?.getReader) {
-                const reader = response.body.getReader();
-                const chunks: Uint8Array[] = [];
-                const readChunk = (): Promise<boolean | null> => reader.read().then(({ done, value }) => {
-                    if (done) return true;
-                    if (value) {
-                        size += value.byteLength;
-                        if (size > SettingsService.SETTINGS_FILE_SIZE_LIMIT_BYTES) {
-                            return null;
-                        }
-                        chunks.push(value);
-                    }
-                    return readChunk();
-                });
-                const readResult = await readChunk();
-                if (readResult === null) {
-                    return null;
-                }
-                const merged = new Uint8Array(size);
-                let offset = 0;
-                chunks.forEach((chunk) => {
-                    merged.set(chunk, offset);
-                    offset += chunk.byteLength;
-                });
-                const text = new TextDecoder().decode(merged);
-                return JSON.parse(text) as Record<string, unknown>;
-            }
-
-            const text = await response.text();
-            size = new TextEncoder().encode(text).byteLength;
-            if (size > SettingsService.SETTINGS_FILE_SIZE_LIMIT_BYTES) {
+            if (file?.sizeBytes > limit) throw new ResourceSizeError(file.sizeBytes, limit);
+            const response = await fetchModelResource(url, { signal, cache: 'no-store' }, !!file);
+            if (!response.ok) {
+                await response.body?.cancel();
                 return null;
             }
-            return JSON.parse(text) as Record<string, unknown>;
-        } catch {
+            const data = await readJsonBounded(response, limit);
+            return data && typeof data === 'object' && !Array.isArray(data) ? data : null;
+        } catch (error) {
+            if (file && !signal.aborted && error instanceof ResourceSizeError) {
+                const message = this.formatSettingsLimitMessage(file.filename ?? url, error.bytes);
+                this.observer.set('ui.warnings', [...(this.observer.get('ui.warnings') ?? []), message]);
+            }
             return null;
         }
+    }
+
+    async applySettingsFile(file: ModelFile) {
+        this.cancelPendingSettings();
+        const generation = this.settingsGeneration;
+        const result = await this.suppliedFile(file, 0);
+        if (result && generation === this.settingsGeneration) {
+            this.applyViewerSettings(result.data);
+            this.syncSkyboxAndLightFromObserver();
+        }
+    }
+
+    // The loading background and the scene use the same explicit settings file.
+    // Inspect the actual response once, even if its URL came from a multi-file embed.
+    private suppliedSettingsFor(files?: ModelFile[]): Promise<SettingsLookupResult> {
+        const model = files?.find(f => f.filename && (this.isModelFilename(f.filename) || this.isGSplatFilename(f.filename)));
+        const base = model?.filename?.split('/').pop()?.replace(/\.[^/.]+$/, '');
+        if (!base) return Promise.resolve(null);
+        let best: ModelFile | undefined;
+        let version = -1;
+        for (const file of files) {
+            const candidate = SettingsService.settingsVersionFromFilename(file.filename ?? '', base);
+            if (candidate > version) {
+                best = file;
+                version = candidate;
+            }
+        }
+        return best ? this.suppliedFile(best, version) : Promise.resolve(null);
+    }
+
+    private suppliedFile(file: ModelFile, version: number): Promise<SettingsLookupResult> {
+        const key = file.url;
+        if (this.suppliedSettingsLookup?.key === key) return this.suppliedSettingsLookup.promise;
+        this.suppliedSettingsLookup?.controller.abort();
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), SettingsService.SETTINGS_FETCH_TIMEOUT_MS);
+        const promise = this.fetchJsonWithSizeLimit(key, controller.signal, file)
+        .then(data => (data ? { data, version } : null))
+        .finally(() => clearTimeout(timeout));
+        this.suppliedSettingsLookup = { key, promise, controller };
+        return promise;
     }
 
     private static getSolidBackgroundFromSettings(data: Record<string, unknown>): { background: string; backgroundColor: Rgb } | null {
@@ -465,7 +428,7 @@ class SettingsService {
         o.set('camera.mode', 'orbit');
         o.set('camera.flySpeed', 1);
         o.set('camera.walkLookSpeed', 1);
-        o.set('camera.interiorRadius', 6);
+        o.set('camera.interiorRadius', 8);
         o.set('camera.tilesetLighting', 'auto');
         o.set('camera.walkHeight', 'average');
         // Surface pivot and mouse-button mapping are user navigation preferences, not model
@@ -591,7 +554,7 @@ class SettingsService {
                 case 'camera.walkLookSpeed':
                     return clampFinite(value, 0.01, 3);
                 case 'camera.interiorRadius':
-                    return clampFinite(value, 2, 30);
+                    return clampFinite(value, 2, 40);
                 case 'camera.tilesetLighting':
                     return value === 'source' || value === 'unlit' || value === 'lit' ? value : 'auto';
                 case 'camera.walkHeight':
@@ -757,7 +720,7 @@ class SettingsService {
      * @param signal - сигнал отмены поиска.
      * @returns Самая старшая найденная версия настроек или `null`, если рядом ничего нет.
      */
-    private async fetchBestRemoteSettings(firstModelUrl: string, signal?: AbortSignal): Promise<SettingsLookupResult> {
+    private async fetchBestRemoteSettings(firstModelUrl: string, signal: AbortSignal): Promise<SettingsLookupResult> {
         const candidates = SettingsService.settingsUrlCandidatesForModelUrl(firstModelUrl);
         let best: SettingsLookupResult = null;
         for (const candidate of candidates) {
@@ -802,7 +765,7 @@ class SettingsService {
         const promise = this.fetchBestRemoteSettings(firstModelUrl, controller.signal)
         .catch((): SettingsLookupResult => null)
         .finally(() => clearTimeout(timeoutId));
-        this.remoteSettingsLookup = { key, promise };
+        this.remoteSettingsLookup = { key, promise, controller };
         return promise;
     }
 
@@ -861,32 +824,13 @@ class SettingsService {
     }
 
     preloadLoadingBackgroundFromSettings(firstModelUrl: string, allFiles?: ModelFile[]): Promise<void> {
-        const firstModelFilename = allFiles?.find(f => (f.filename && this.isModelFilename(f.filename)) || (f.filename && this.isGSplatFilename(f.filename))
-        )?.filename;
-        const baseName = firstModelFilename ? firstModelFilename.replace(/\.[^/.]+$/, '').split('/').pop() || '' : '';
-
-        const fromDroppedFiles = (): Promise<Record<string, unknown> | null> => {
-            if (!allFiles || !baseName) return Promise.resolve(null);
-            const best: { file: ModelFile; version: number } | null = allFiles.reduce(
-                (acc, f) => {
-                    if (!f.filename) return acc;
-                    const v = SettingsService.settingsVersionFromFilename(f.filename, baseName);
-                    if (v < 0) return acc;
-                    if (!acc || v > acc.version) return { file: f, version: v };
-                    return acc;
-                },
-                null as { file: ModelFile; version: number } | null
-            );
-            if (!best) return Promise.resolve(null);
-            return this.fetchJsonWithSizeLimit(best.file.url);
-        };
-
+        const generation = this.settingsGeneration;
         // Поиск в сети общий с `tryFetchAndApplySettings`, поэтому здесь его не обрываем:
         // подложка ждёт ответ не дольше своего таймаута, а сам запрос доживает до применения
         // настроек. Раньше эта отмена вместе с собственным веером запросов означала, что одну
         // и ту же пачку файлов страница спрашивала дважды за загрузку.
         const sources: Promise<Record<string, unknown> | null>[] = [
-            fromDroppedFiles(),
+            this.suppliedSettingsFor(allFiles).then(result => result?.data ?? null),
             // Загрузка началась — поиск заводим заново, чтобы применение настроек ниже по
             // течению получило ответ про эту загрузку, а не про предыдущую.
             this.remoteSettingsFor(firstModelUrl, true).then(result => result?.data ?? null)
@@ -905,7 +849,7 @@ class SettingsService {
             sources.forEach((source) => {
                 source
                 .then((result) => {
-                    if (resolved || !result) return;
+                    if (generation !== this.settingsGeneration || resolved || !result) return;
                     const background = SettingsService.getSolidBackgroundFromSettings(result);
                     if (!background) return;
 
@@ -925,43 +869,16 @@ class SettingsService {
     }
 
     tryFetchAndApplySettings(firstModelUrl: string, allFiles?: ModelFile[]): Promise<boolean> {
-        const firstModelFilename = allFiles?.find(f => (f.filename && this.isModelFilename(f.filename)) || (f.filename && this.isGSplatFilename(f.filename))
-        )?.filename;
-        const baseName = firstModelFilename ? firstModelFilename.replace(/\.[^/.]+$/, '').split('/').pop() || '' : '';
-        const warnings: string[] = [];
+        const generation = this.settingsGeneration;
         const cacheKey = this.resolveAbsoluteHttpUrl(firstModelUrl);
         const canUseMissCache = !!cacheKey && !this.shouldBypassSettingsMissCache(cacheKey);
         const skipRemoteLookup = !!cacheKey && canUseMissCache && this.hasFreshSettingsMissCache(cacheKey);
 
-        const fromDroppedFiles = (): Promise<{ data: Record<string, unknown>; version: number } | null> => {
-            if (!allFiles || !baseName) return Promise.resolve(null);
-            const best: { file: ModelFile; version: number } | null = allFiles.reduce(
-                (acc, f) => {
-                    if (!f.filename) return acc;
-                    const v = SettingsService.settingsVersionFromFilename(f.filename, baseName);
-                    if (v < 0) return acc;
-                    if (!acc || v > acc.version) return { file: f, version: v };
-                    return acc;
-                },
-                null as { file: ModelFile; version: number } | null
-            );
-            if (!best) return Promise.resolve(null);
-            const filename = best.file.filename ?? best.file.url;
-            return this.exceedsSettingsSizeLimit(best.file.url, filename, best.file.sizeBytes)
-            .then((limitWarning) => {
-                if (limitWarning) {
-                    warnings.push(limitWarning);
-                    return null;
-                }
-                return this.fetchJsonWithSizeLimit(best.file.url)
-                .then(data => (data ? { data, version: best.version } : null));
-            })
-            .catch((): null => null);
-        };
-
+        const supplied = this.suppliedSettingsFor(allFiles);
         const candidates = SettingsService.settingsUrlCandidatesForModelUrl(firstModelUrl);
         if (candidates.length === 0 || skipRemoteLookup) {
-            return fromDroppedFiles().then((r) => {
+            return supplied.then((r) => {
+                if (generation !== this.settingsGeneration) return false;
                 if (r) {
                     this.applyViewerSettings(r.data);
                     this.syncSkyboxAndLightFromObserver();
@@ -974,11 +891,9 @@ class SettingsService {
             });
         }
 
-        return Promise.all([this.remoteSettingsFor(firstModelUrl), fromDroppedFiles()])
+        return Promise.all([this.remoteSettingsFor(firstModelUrl), supplied])
         .then((results) => {
-            if (warnings.length > 0) {
-                this.observer.set('ui.warnings', warnings);
-            }
+            if (generation !== this.settingsGeneration) return false;
             const ok = results.filter((r): r is { data: Record<string, unknown>; version: number } => {
                 if (!r || typeof r !== 'object') return false;
                 const record = r as { data?: unknown; version?: unknown };
@@ -1008,6 +923,7 @@ class SettingsService {
             return true;
         })
         .catch((err) => {
+            if (generation !== this.settingsGeneration) return false;
             if (typeof console !== 'undefined' && console.warn) {
                 console.warn('[model-viewer] Settings fetch failed:', err);
             }

@@ -127,6 +127,9 @@ import {
     type LazyMaterialVariantPlan,
     type LazyVariantGltfDocument
 } from './lazy-material-variants';
+import { boundedStream, readBounded, readJsonBounded } from './loaders/bounded-response';
+import { readModel } from './loaders/glb-source';
+import { createLazyVariantController, type LazyMaterialVariantController, type LazyVariantParseResult } from './loaders/variant-textures';
 import { lodColorAbgr, lodColorCss, lodColorRgb, lodContrastTextColor } from './lod-palette';
 import { Multiframe } from './multiframe';
 import { stackedBottom } from './overlay-stack';
@@ -139,7 +142,6 @@ import { ShadowCatcher } from './shadow-catcher';
 import { normalizeThemeColor } from './theme';
 import { TileResolutionTint } from './tile-resolution-tint';
 import { GeoscanResourceProvider } from './tiles/geoscan-resource';
-import { ThreeTzResourceProvider } from './tiles/three-tz';
 import { debugResourceName, type TileDebugContext } from './tiles/tile-debug-trace';
 import { normalizeProjectedDepth } from './tiles/tile-focus';
 import { dimColor, EDGE_WIDTH_UNIT, gridIndex, TileManager, type TileDebugInfo, type TileDebugMode, type TileDebugStyle } from './tiles/tile-manager';
@@ -148,7 +150,7 @@ import type { TileResourceProvider } from './tiles/tile-resource';
 import { File, HierarchyNode, MorphTargetData, ObserverData, SceneCamera } from './types';
 import type { TileReplayTimeline, TimelineState as TileReplayTimelineState } from './ui/tile-replay-timeline';
 import type { TimelineUnit } from './ui/timeline-units';
-import { safeDecodeURIComponent } from './url-policy';
+import { fetchModelResource, safeDecodeURIComponent } from './url-policy';
 import { MeasurementController, PoiController, SelectionController, MicrophoneController, SurfacePivotController, type SceneHelperEntry } from './viewer/controllers';
 import { CachedMeshGeometry, getCachedMeshGeometry, intersectMeshTriangles, intersectMeshTrianglesDetailed } from './viewer/controllers/mesh-raycast';
 import { WalkPlacementController } from './viewer/controllers/walk-placement-controller';
@@ -396,6 +398,7 @@ type MeshoptCompressionExt = {
     filter: string;
 };
 type GltfBufferLike = {
+    byteOffset?: number;
     uri?: string;
     extensions?: {
         EXT_meshopt_compression?: MeshoptCompressionExt;
@@ -413,27 +416,8 @@ type GltfTextureLike = {
 type AssetProcessContinuation = (err: string | null, result: unknown) => void;
 type AssetLoadProcessOptions = Record<string, unknown>;
 
-type LazyMaterialVariantController = {
-    loadVariant: (name: string) => Promise<void>;
-};
-
-type LazyVariantParseResult = {
-    materials: StandardMaterial[];
-    textures: Asset[];
-};
-
 type LazyVariantRuntimeDocument = LazyVariantGltfDocument & {
     bufferViews?: object[];
-};
-
-const lazyTextureExtension = (mimeType?: string) => {
-    switch (mimeType) {
-        case 'image/ktx2': return 'ktx2';
-        case 'image/webp': return 'webp';
-        case 'image/jpeg': return 'jpg';
-        case 'image/avif': return 'avif';
-        default: return 'png';
-    }
 };
 
 const sourceTextureContainer = (image?: GltfImageLike): string | undefined => {
@@ -459,85 +443,6 @@ const gltfTextureSource = (texture: GltfTextureLike): number | undefined => {
         extensions.EXT_texture_webp?.source ??
         extensions.EXT_texture_avif?.source ??
         texture.source;
-};
-
-const copyTextureSampling = (source: Texture, target: Texture) => {
-    target.minFilter = source.minFilter;
-    target.magFilter = source.magFilter;
-    target.addressU = source.addressU;
-    target.addressV = source.addressV;
-    target.addressW = source.addressW;
-    target.anisotropy = source.anisotropy;
-    target.compareOnRead = source.compareOnRead;
-    target.compareFunc = source.compareFunc;
-};
-
-const createLazyVariantController = (
-    app: App,
-    plan: LazyMaterialVariantPlan,
-    gltf: LazyVariantRuntimeDocument,
-    result: LazyVariantParseResult,
-    imageBytes: Map<number, Uint8Array>
-): LazyMaterialVariantController => {
-    const loadedTextures = new Set<number>();
-    const pendingTextures = new Map<number, Promise<void>>();
-
-    const loadTexture = (textureIndex: number): Promise<void> => {
-        if (loadedTextures.has(textureIndex)) return Promise.resolve();
-        const pending = pendingTextures.get(textureIndex);
-        if (pending) return pending;
-        const imageIndex = plan.textureImages[textureIndex];
-        const bytes = imageBytes.get(imageIndex);
-        const image = gltf.images?.[imageIndex];
-        const placeholderAsset = result.textures[textureIndex];
-        const placeholder = placeholderAsset?.resource as Texture | undefined;
-        if (!bytes || !image || !placeholderAsset || !placeholder) return Promise.resolve();
-
-        const extension = lazyTextureExtension(image.mimeType);
-        const name = image.name || `variant-texture-${textureIndex}`;
-        const copy = bytes.slice();
-        const asset = new Asset(name, 'texture', {
-            url: `${name}.${extension}`,
-            filename: `${name}.${extension}`,
-            contents: copy.buffer
-        }, { srgb: plan.srgbTextures.has(textureIndex) });
-        const promise = new Promise<void>((resolve, reject) => {
-            asset.once('load', () => {
-                const texture = asset.resource as Texture;
-                copyTextureSampling(placeholder, texture);
-                result.materials.forEach((material) => {
-                    StandardMaterial.TEXTURE_PARAMETERS.forEach((property) => {
-                        if ((material as unknown as Record<string, unknown>)[property] === placeholder) {
-                            (material as unknown as Record<string, unknown>)[property] = texture;
-                        }
-                    });
-                    material.update();
-                });
-                placeholderAsset.resource = texture;
-                asset.resource = null;
-                app.assets.remove(asset);
-                placeholder.destroy();
-                loadedTextures.add(textureIndex);
-                pendingTextures.delete(textureIndex);
-                resolve();
-            });
-            asset.once('error', (error: unknown) => {
-                pendingTextures.delete(textureIndex);
-                app.assets.remove(asset);
-                reject(error);
-            });
-            app.assets.add(asset);
-            app.assets.load(asset);
-        });
-        pendingTextures.set(textureIndex, promise);
-        return promise;
-    };
-
-    return {
-        loadVariant: async (name: string) => {
-            await Promise.all([...plan.variantTextures.get(name) ?? []].map(loadTexture));
-        }
-    };
 };
 
 /** Engine input devices keep their DOM move handler private; the viewer wraps it (see constructor). */
@@ -1014,6 +919,38 @@ class Viewer {
     // Таймер «ползущего» прогресса загрузки; гасится на первом кадре модели.
     loadCreepTimer: ReturnType<typeof setInterval> | null = null;
 
+    private animationProgressHandler: () => void;
+
+    private sceneRequest = new AbortController();
+
+    private containerId = 0;
+
+    private loadSequence = 0;
+
+    private loadFallback: ReturnType<typeof setTimeout> | null = null;
+
+    private invalidateLoad(reset: boolean) {
+        this.loadSequence++;
+        this.settingsService.cancelPendingSettings();
+        if (this.loadFallback) clearTimeout(this.loadFallback);
+        this.loadFallback = null;
+        if (this.loadCreepTimer) clearInterval(this.loadCreepTimer);
+        this.loadCreepTimer = null;
+        if (this.viewerReadyTimer) clearTimeout(this.viewerReadyTimer);
+        this.viewerReadyTimer = null;
+        if (reset) {
+            this.sceneRequest.abort();
+            this.sceneRequest = new AbortController();
+            this.variantSelectionGeneration++;
+            this.appliedVariant = '';
+            this.observer.set('scene.variants.loading', '');
+            this.disposeSpzWorker();
+            this.firstFrame = false;
+            this.loadTimestamp = null;
+            this.lastModelFile = null;
+        }
+    }
+
     skyboxLoaded: boolean;
 
     animSpeed: number;
@@ -1378,6 +1315,8 @@ class Viewer {
 
     private variantSelectionGeneration = 0;
 
+    private appliedVariant = '';
+
     private modelMaterialLighting = new TileMaterialLighting();
 
     /** Исходная привязка материала каждого примитива до применения KHR_materials_variants. */
@@ -1680,8 +1619,12 @@ class Viewer {
                 const mf = this.lastModelFile;
                 if (!mf || !mf.url || mf.archiveFetch) return null;
                 try {
-                    const res = await fetch(mf.url);
-                    const buf = new Uint8Array(await res.arrayBuffer());
+                    const res = await fetchModelResource(mf.url, { signal: this.sceneRequest.signal }, true);
+                    if (!res.ok) {
+                        await res.body?.cancel();
+                        return null;
+                    }
+                    const buf = new Uint8Array(await readBounded(res, Viewer.MODEL_FILE_SIZE_LIMIT_BYTES));
                     return { glb: bytesToBase64(buf), filename: mf.filename ?? 'model.glb' };
                 } catch {
                     return null;
@@ -2907,9 +2850,14 @@ class Viewer {
 
     destroy() {
         if (this.destroyed) return;
+        this.invalidateLoad(true);
+        this.skyboxGeneration++;
+        this.clearRepresentations();
+        this.destroyTileManager();
         this.hdrMedia.removeEventListener('change', this.onHdrDisplayChange);
         window.removeEventListener('focus', this.onHdrDisplayChange);
         this.clearHdrSurface();
+        if (this.animationProgressHandler) this.observer.unbind('animationUpdate', this.animationProgressHandler);
         this.destroyed = true;
         this.tileReplayTimeline?.destroy();
         this.tileReplayTimeline = null;
@@ -3575,6 +3523,13 @@ class Viewer {
 
             // skybox
             'skybox.value': (value: string) => {
+                const background = this.observer.get('skybox.background');
+                this.deferredEnvironment = value === 'Paul Lobe Haus' && background === 'Solid Color' &&
+                    (!this.meshInstances.length && !this.tileManager || this.observer.get('scene.unlit'));
+                if (this.deferredEnvironment) {
+                    if (this.skyboxLoaded) this.clearSkybox();
+                    return;
+                }
                 if (this.skyboxUrls.has(value)) {
                     const url = this.skyboxUrls.get(value);
                     this.loadFiles([{ url, filename: url }]);
@@ -3587,7 +3542,13 @@ class Viewer {
             'skybox.blur': this.setSkyboxBlur.bind(this),
             'skybox.exposure': this.setSkyboxExposure.bind(this),
             'skybox.rotation': this.setSkyboxRotation.bind(this),
-            'skybox.background': this.setSkyboxBackground.bind(this),
+            'skybox.background': (value: string) => {
+                this.setSkyboxBackground(value);
+                if (value !== 'Solid Color') this.ensureDefaultEnvironment();
+            },
+            'scene.unlit': (value: boolean) => {
+                if (!value && (this.meshInstances.length || this.tileManager)) this.ensureDefaultEnvironment();
+            },
             'skybox.backgroundColor': this.setBackgroundColor.bind(this),
             'skybox.domeProjection.domeRadius': this.setSkyboxDomeRadius.bind(this),
             'skybox.domeProjection.tripodOffset': this.setSkyboxTripodOffset.bind(this),
@@ -3929,7 +3890,21 @@ class Viewer {
         this.renderNextFrame();
     }
 
+    private deferredEnvironment = false;
+
+    private skyboxGeneration = 0;
+
+    private ensureDefaultEnvironment() {
+        if (!this.deferredEnvironment) return;
+        const background = this.observer.get('skybox.background');
+        if (background === 'Solid Color' && this.observer.get('scene.unlit')) return;
+        this.deferredEnvironment = false;
+        const url = this.skyboxUrls.get('Paul Lobe Haus');
+        if (url && this.observer.get('skybox.value') === 'Paul Lobe Haus') this.loadSkybox([{ url, filename: url }]);
+    }
+
     private clearSkybox() {
+        this.skyboxGeneration++;
         this.app.scene.envAtlas = null;
         this.app.scene.setSkybox(null);
         this.renderNextFrame();
@@ -3960,6 +3935,7 @@ class Viewer {
             return;
         }
 
+        const generation = ++this.skyboxGeneration;
         if (files.length !== 6) {
             // load equirectangular skybox
             const textureAsset = new Asset('skybox_equi', 'texture', {
@@ -3972,7 +3948,7 @@ class Viewer {
                     // assume RGBA data (pngs) are RGBM
                     texture.type = TEXTURETYPE_RGBM;
                 }
-                this.initSkybox(texture);
+                if (generation === this.skyboxGeneration) this.initSkybox(texture);
 
                 // if we don't unload the texture asset and user selects it a second time, the
                 // brightness is completely wrong.
@@ -4026,7 +4002,7 @@ class Viewer {
             });
             cubemapAsset.loadFaces = true;
             cubemapAsset.on('load', () => {
-                this.initSkybox(cubemapAsset.resource as Texture);
+                if (generation === this.skyboxGeneration) this.initSkybox(cubemapAsset.resource as Texture);
             });
             app.assets.add(cubemapAsset);
             app.assets.load(cubemapAsset);
@@ -4439,6 +4415,7 @@ class Viewer {
 
     // reset the viewer, unloading resources
     resetScene() {
+        this.invalidateLoad(true);
         this.resetSurfaceFocus();
         this.stopCameraFlyTransition();
         this.clearHdrSurface();
@@ -7225,21 +7202,34 @@ class Viewer {
     }
 
     // load gltf model given its url and list of external urls
-    private loadGltf(
+    private async loadGltf(
         gltfUrl: File,
         externalUrls: Array<File>,
         warnings: string[],
         onProgress?: (progress: number) => void,
         onTexture?: (seenDelta: number, doneDelta: number) => void
     ) {
-        return new Promise((resolve, reject) => {
-        // provide buffer view callback so we can handle models compressed with MeshOptimizer
-        // https://github.com/zeux/meshoptimizer
+        const signal = gltfUrl.loadSignal ?? this.sceneRequest.signal;
+        const response = await fetchModelResource(gltfUrl.url, { signal }, true);
+        if (!response.ok) {
+            await response.body?.cancel();
+            throw new FormattedLoadError(this.formatMissingRemoteFileMessage(gltfUrl.filename ?? gltfUrl.url, response.status));
+        }
+        const { contents, deferred } = await readModel(response, signal, Viewer.MODEL_FILE_SIZE_LIMIT_BYTES,
+            (bytes, total) => onProgress?.(total ? Math.min(1, bytes / total) : 0));
+        onProgress?.(1);
+        return new Promise<Asset>((resolve, reject) => {
+            // provide buffer view callback so we can handle models compressed with MeshOptimizer
+            // https://github.com/zeux/meshoptimizer
             const processBufferView = (
                 gltfBuffer: GltfBufferLike,
                 buffers: Array<Uint8Array>,
                 continuation: AssetProcessContinuation
             ) => {
+                if (deferred?.hasView(gltfBuffer)) {
+                    continuation(null, new Uint8Array(0));
+                    return;
+                }
                 if (gltfBuffer.extensions?.EXT_meshopt_compression) {
                     const extensionDef = gltfBuffer.extensions.EXT_meshopt_compression;
 
@@ -7293,8 +7283,8 @@ class Viewer {
             };
 
             const createPlaceholderTexture = (name: string, lazy = false) => {
-            // Missing resources stay magenta. Lazy resources are neutral because they are
-            // deliberately invisible until their material variant is selected.
+                // Missing resources stay magenta. Lazy resources are neutral because they are
+                // deliberately invisible until their material variant is selected.
                 const texture = new Texture(this.app.graphicsDevice, {
                     name: `${lazy ? 'lazy' : 'placeholder'}-${name}`,
                     width: 2,
@@ -7330,14 +7320,14 @@ class Viewer {
                         continuation(null, textureAsset);
                     });
                     textureAsset.on('error', (err: string) => {
-                    // Texture failed to load - warn but continue with placeholder
+                        // Texture failed to load - warn but continue with placeholder
                         warnings.push(`Failed to load texture '${u.filename}': ${err}`);
                         continuation(null, createPlaceholderTexture(u.filename));
                     });
                     this.app.assets.add(textureAsset);
                     this.app.assets.load(textureAsset);
                 } else if (gltfImage.uri && !gltfImage.uri.startsWith('data:')) {
-                // External texture referenced but not provided - warn but continue with placeholder
+                    // External texture referenced but not provided - warn but continue with placeholder
                     warnings.push(`External texture not found: '${gltfImage.uri}'`);
                     continuation(null, createPlaceholderTexture(gltfImage.uri));
                 } else {
@@ -7397,8 +7387,8 @@ class Viewer {
                     this.app.assets.add(bufferAsset);
                     this.app.assets.load(bufferAsset);
                 } else if (gltfBuffer.uri && !gltfBuffer.uri.startsWith('data:')) {
-                // External buffer file referenced but not provided
-                // Check if only the current .gltf file was dragged (no other files provided)
+                    // External buffer file referenced but not provided
+                    // Check if only the current .gltf file was dragged (no other files provided)
                     const onlyGltfFile = externalUrls.length === 1 &&
                     this.isModelFilename(externalUrls[0].filename) &&
                     externalUrls[0].filename === gltfUrl.filename;
@@ -7430,9 +7420,9 @@ class Viewer {
                                 const bufferViewIndex = gltf.images?.[imageIndex]?.bufferView;
                                 const view = bufferViewIndex === undefined ? undefined : gltf.bufferViews?.[bufferViewIndex];
                                 const bytes = view && hdrViews.get(view);
-                                if (bytes) imageBytes.set(imageIndex, bytes.slice());
+                                if (bytes && !deferred?.hasImage(imageIndex)) imageBytes.set(imageIndex, bytes.slice());
                             });
-                            lazyController = createLazyVariantController(this.app, lazyPlan, gltf, result, imageBytes);
+                            lazyController = createLazyVariantController(this.app, lazyPlan, gltf, result, imageBytes, deferred, signal);
                         }
                         hdrViews.clear();
                     }
@@ -7452,7 +7442,9 @@ class Viewer {
                     processAsync: processBuffer
                 }
             };
-            const containerAsset = new Asset(gltfUrl.filename, 'container', gltfUrl, null, {
+            // Keep PlayCanvas's URL cache separate across overlapping loads of the same file.
+            const source = { url: `${gltfUrl.url}#viewer-${++this.containerId}`, filename: gltfUrl.filename, contents };
+            const containerAsset = new Asset(gltfUrl.filename, 'container', source, null, {
                 ...(containerAssetOptions as object)
             });
             // Картинки внутри .glb разбирает сам движок: сюда (`processImage`) он за ними не
@@ -7480,27 +7472,37 @@ class Viewer {
                 }
             };
 
-            containerAsset.on('load', () => {
+            containerAsset.once('load', () => {
+                (containerAsset.file as { contents?: ArrayBuffer }).contents = null;
                 if (embeddedSurface) this.embeddedHdr.set(containerAsset, embeddedSurface);
                 if (lazyController) this.lazyMaterialVariants.set(containerAsset, lazyController);
                 stopCountingTextures();
                 resolve(containerAsset);
             });
-            containerAsset.on('error', (err: string) => {
+            containerAsset.once('error', (err: string) => {
+                (containerAsset.file as { contents?: ArrayBuffer }).contents = null;
+                this.app.assets.remove(containerAsset);
                 stopCountingTextures();
                 reject(err);
             });
-            this.attachSizeGuard(containerAsset, gltfUrl, reject, onProgress);
             this.app.assets.add(containerAsset);
             this.app.assets.load(containerAsset);
-        })
-        .catch(err => this.refineRemoteLoadError(gltfUrl, err));
+        });
     }
 
-    private loadPly(url: File, externalUrls: Array<File>, onProgress?: (progress: number) => void) {
+    private async loadPly(url: File, externalUrls: Array<File>, onProgress?: (progress: number) => void) {
         if (this.isSpzFilename(url.filename ?? url.url ?? '')) {
             return this.loadSpzAsCompressedPly(url, onProgress)
             .catch(err => this.refineRemoteLoadError(url, err));
+        }
+        if (/\.ply(?:[?#]|$)/i.test(url.filename ?? url.url)) {
+            const response = await fetchModelResource(url.url, { signal: url.loadSignal }, true);
+            if (!response.ok) {
+                await response.body?.cancel();
+                throw new FormattedLoadError(this.formatMissingRemoteFileMessage(url.filename ?? url.url, response.status));
+            }
+            const stream = await boundedStream(response, Viewer.MODEL_FILE_SIZE_LIMIT_BYTES);
+            return this.loadPlyStream(url, url.filename ?? url.url, stream, onProgress);
         }
         const urls: Record<string, string> = {};
         externalUrls.forEach((externalUrl) => {
@@ -7607,12 +7609,15 @@ class Viewer {
      */
     private async loadSpzAsCompressedPly(url: File, onProgress?: (progress: number) => void): Promise<Asset> {
         const source = url.filename ?? url.url ?? '';
-        const response = await fetch(url.url);
+        const response = await fetchModelResource(url.url, { signal: url.loadSignal }, true);
         if (!response.ok) {
             throw new Error(`Failed to load "${source}" (HTTP ${response.status})`);
         }
 
-        const rawBytes = await this.readBodyWithProgress(response, onProgress, Viewer.MODEL_FILE_SIZE_LIMIT_BYTES);
+        const rawBytes = await readBounded(response, Viewer.MODEL_FILE_SIZE_LIMIT_BYTES, {
+            progress: (bytes, total) => onProgress?.(total ? Math.min(1, bytes / total) : 0)
+        });
+        url.loadSignal?.throwIfAborted();
         const plyBuffer = await this.decodeSpzInWorker(rawBytes);
         onProgress?.(1);
 
@@ -7621,75 +7626,28 @@ class Viewer {
             headers: { 'content-length': String(plyBuffer.byteLength) }
         });
 
+        return this.loadPlyStream(url, filename, contents);
+    }
+
+    private loadPlyStream(url: File, filename: string, contents: Response, onProgress?: (progress: number) => void) {
         return new Promise<Asset>((resolve, reject) => {
             // The engine's PlyParser awaits `contents` and reads `.body` from it (see
             // parsers/ply.js), i.e. it expects a Response — but the typings declare an
             // ArrayBuffer, which is what the other handlers use. Hence the cast.
-            const file = { url: url.url, filename, contents: contents as unknown as ArrayBuffer };
+            const file = { url: `viewer-${++this.containerId}.ply`, filename, contents: contents as unknown as ArrayBuffer };
             const asset = new Asset(filename, 'gsplat', file);
-            asset.on('load', () => resolve(asset));
-            asset.on('error', (err: string) => reject(err));
+            if (onProgress) this.attachSizeGuard(asset, url, reject, onProgress);
+            asset.once('load', () => {
+                (asset.file as { contents?: ArrayBuffer }).contents = null;
+                resolve(asset);
+            });
+            asset.once('error', (err: string) => {
+                this.app.assets.remove(asset);
+                reject(err);
+            });
             this.app.assets.add(asset);
             this.app.assets.load(asset);
         });
-    }
-
-    /**
-     * Read a response body, reporting download progress when the server tells us the total size.
-     *
-     * @param response - The response to drain.
-     * @param onProgress - Progress callback, 0..1.
-     * @param maxBytes - Maximum allowed body size in bytes.
-     * @returns The full body.
-     */
-    private async readBodyWithProgress(
-        response: Response,
-        onProgress?: (progress: number) => void,
-        maxBytes = Viewer.MODEL_FILE_SIZE_LIMIT_BYTES
-    ): Promise<ArrayBuffer> {
-        const total = Number(response.headers.get('content-length') ?? 0);
-        if (Number.isFinite(total) && total > maxBytes) {
-            await response.body?.cancel().catch(() => {});
-            throw new Error(`Model file exceeds size limit (${maxBytes} bytes).`);
-        }
-        if (!response.body) {
-            const buf = await response.arrayBuffer();
-            if (buf.byteLength > maxBytes) {
-                throw new Error(`Model file exceeds size limit (${maxBytes} bytes).`);
-            }
-            return buf;
-        }
-
-        const reader = response.body.getReader();
-        const chunks: Uint8Array[] = [];
-        let received = 0;
-        try {
-            for (;;) {
-                // eslint-disable-next-line no-await-in-loop -- draining a stream is inherently sequential
-                const { done, value } = await reader.read();
-                if (done) break;
-                if (!value) continue;
-                received += value.byteLength;
-                if (received > maxBytes) {
-                    throw new Error(`Model file exceeds size limit (${maxBytes} bytes).`);
-                }
-                chunks.push(value);
-                if (onProgress && total > 0) {
-                    onProgress(Math.min(1, received / total));
-                }
-            }
-        } finally {
-            await reader.cancel().catch(() => {});
-            reader.releaseLock();
-        }
-
-        const body = new Uint8Array(received);
-        let offset = 0;
-        for (const chunk of chunks) {
-            body.set(chunk, offset);
-            offset += chunk.byteLength;
-        }
-        return body.buffer;
     }
 
     // returns true if the filename has one of the recognized model extensions
@@ -7700,6 +7658,7 @@ class Viewer {
     }
 
     isGSplatFilename(filename: string) {
+        if (this.isViewerSettingsFilename(filename)) return false;
         const parts = filename.split('?')[0].split('/').pop().split('.');
         const result = parts.length > 0 && ['ply', 'json', 'sog', 'spz'].includes(parts.pop().toLowerCase());
         return result;
@@ -7758,7 +7717,10 @@ class Viewer {
             const { CopcResourceProvider } = await import('./tiles/copc-resource');
             return CopcResourceProvider.open(file);
         }
-        if (this.isThreeTzFilename(file.filename ?? file.url)) return ThreeTzResourceProvider.open(file);
+        if (this.isThreeTzFilename(file.filename ?? file.url)) {
+            const { ThreeTzResourceProvider } = await import('./tiles/three-tz');
+            return ThreeTzResourceProvider.open(file);
+        }
         return undefined;
     }
 
@@ -7890,7 +7852,7 @@ class Viewer {
         const headController = new AbortController();
         const headTimeoutId = setTimeout(() => headController.abort(), Viewer.REMOTE_HEAD_TIMEOUT_MS);
         try {
-            const response = await fetch(url, { method: 'HEAD', signal: headController.signal, cache: 'no-store' });
+            const response = await fetchModelResource(url, { method: 'HEAD', signal: headController.signal, cache: 'no-store' });
             if (response.ok) {
                 return null;
             }
@@ -7906,7 +7868,7 @@ class Viewer {
         const rangeController = new AbortController();
         const rangeTimeoutId = setTimeout(() => rangeController.abort(), Viewer.REMOTE_HEAD_TIMEOUT_MS);
         try {
-            const response = await fetch(url, {
+            const response = await fetchModelResource(url, {
                 method: 'GET',
                 headers: { Range: 'bytes=0-0' },
                 signal: rangeController.signal,
@@ -7925,6 +7887,7 @@ class Viewer {
             return refusedStatus;
         } finally {
             clearTimeout(rangeTimeoutId);
+            rangeController.abort();
         }
     }
 
@@ -7976,7 +7939,7 @@ class Viewer {
      * @returns Never — always throws.
      */
     private async refineRemoteLoadError(file: File, err: unknown): Promise<never> {
-        if (err instanceof FormattedLoadError) {
+        if (file.loadSignal?.aborted || err instanceof FormattedLoadError) {
             throw err;
         }
         const fileUrl = file.url ?? '';
@@ -8089,6 +8052,14 @@ class Viewer {
                 this.resetScene();
             }
 
+            if (!resetScene) this.invalidateLoad(false);
+            const sequence = this.loadSequence;
+            const current = () => this.loadSequence === sequence;
+            const request = new AbortController();
+            const signal = request.signal;
+            const cancel = () => request.abort();
+            const scene = this.sceneRequest.signal;
+            scene.addEventListener('abort', cancel, { once: true });
             const loadTimestamp = Date.now();
             const modelFiles = files.filter(f => this.isModelFilename(f.filename) || this.isGSplatFilename(f.filename));
 
@@ -8114,8 +8085,8 @@ class Viewer {
             this.clearCta();
             this.preloadLoadingBackgroundFromSettings(modelFiles[0]?.url, files).catch(() => {});
 
-            // Defer load to next frame so the progress bar can paint at 0%
-            requestAnimationFrame(() => {
+            // Start asynchronous network I/O immediately. Parsing follows the first await.
+            {
                 const warnings: string[] = rejectedFiles.slice();
                 const total = modelFiles.length;
                 const progressPerFile: number[] = new Array(total).fill(0);
@@ -8131,6 +8102,7 @@ class Viewer {
                 let texturesDone = 0;
                 // Монотонно (бар не откатывается назад), потолок 99 — ровно 100 ставит первый кадр.
                 const setProgress = (v: number) => {
+                    if (!current() || signal.aborted) return;
                     const nv = Math.max(lastProgressValue, Math.min(Viewer.STAGE_ASSEMBLY, v));
                     lastProgressValue = nv;
                     if (Math.round(nv) !== lastSet) {
@@ -8172,7 +8144,10 @@ class Viewer {
 
                 /** Оборвать ожидание: закачка не отвечает, ждать дальше нечего. */
                 const failStalled = () => {
+                    if (!current()) return;
                     settled = true;
+                    cancel();
+                    this.settingsService.cancelPendingSettings();
                     if (this.loadCreepTimer) {
                         clearInterval(this.loadCreepTimer);
                         this.loadCreepTimer = null;
@@ -8220,9 +8195,15 @@ class Viewer {
                 }, 160);
                 this.loadCreepTimer = creepInterval;
 
-                const promises = modelFiles.map((file, modelIndex) => {
+                const staged = new Set<Asset>();
+                const release = (asset: Asset) => {
+                    this.app.assets.remove(asset);
+                    asset.unload();
+                };
+                const promises = modelFiles.map((source, modelIndex) => {
+                    const file = { ...source, loadSignal: signal };
                     const onProgress = (p: number) => {
-                        if (p > progressPerFile[modelIndex]) {
+                        if (p === 0 || p > progressPerFile[modelIndex]) {
                             lastProgressAt = Date.now();
                         }
                         progressPerFile[modelIndex] = p;
@@ -8233,7 +8214,12 @@ class Viewer {
                         this.loadPly(file, files, onProgress);
                 });
 
-                const wrappedPromises = promises.map((p, i) => p.then((asset) => {
+                const wrappedPromises = promises.map((p, i) => p.then((asset: Asset) => {
+                    if (signal.aborted) {
+                        if (asset) release(asset);
+                        signal.throwIfAborted();
+                    }
+                    if (asset) staged.add(asset);
                     progressPerFile[i] = 1;
                     setAggregateProgress();
                     return asset;
@@ -8241,12 +8227,14 @@ class Viewer {
 
                 Promise.all(wrappedPromises)
                 .then((assets: Asset[]) => {
+                    signal.throwIfAborted();
                     settled = true;
                     this.loadTimestamp = loadTimestamp;
 
                     // add assets to the scene
                     assets.forEach((asset) => {
                         if (asset) {
+                            staged.delete(asset);
                             this.addToScene(asset);
                         }
                     });
@@ -8278,9 +8266,12 @@ class Viewer {
                     const firstModelUrl = modelFiles[0]?.url;
                     const embedView = this.initialEmbedSceneView;
                     this.postSceneLoad();
+                    this.ensureDefaultEnvironment();
+                    if (!current()) return;
 
                     this.tryFetchAndApplySettings(firstModelUrl, files)
                     .then((settingsApplied) => {
+                        if (!current() || signal.aborted) return;
                         // Без sidecar-настроек сброс к умолчаниям снова включает ловушку теней —
                         // для unlit-сцены возвращаем её выключенной.
                         if (!settingsApplied) {
@@ -8297,6 +8288,12 @@ class Viewer {
                     .catch(err => console.warn('[model-viewer] Background settings apply failed:', err));
                 })
                 .catch((err) => {
+                    staged.forEach(release);
+                    staged.clear();
+                    if (signal.aborted) return;
+                    cancel();
+                    if (!current()) return;
+                    this.settingsService.cancelPendingSettings();
                     settled = true;
                     console.log(err);
                     if (warnings.length > 0) {
@@ -8314,7 +8311,10 @@ class Viewer {
                 .finally(() => {
                     // В норме индикатор гасит ПЕРВЫЙ КАДР модели (onPostrender/firstFrame).
                     // Здесь — только подстраховка: если кадр по какой-то причине не наступит.
-                    setTimeout(() => {
+                    if (signal.aborted) scene.removeEventListener('abort', cancel);
+                    if (!current() || signal.aborted) return;
+                    this.loadFallback = setTimeout(() => {
+                        if (!current()) return;
                         if (this.loadCreepTimer) {
                             clearInterval(this.loadCreepTimer); this.loadCreepTimer = null;
                         }
@@ -8322,10 +8322,11 @@ class Viewer {
                         this.observer.set('ui.loadingBackgroundReady', false);
                     }, 10000);
                 });
-            });
+            }
         } else {
-            // load skybox
-            this.loadSkybox(files);
+            const backgrounds = files.filter(f => !this.isViewerSettingsFilename(f.filename ?? f.url));
+            if (backgrounds.length) this.loadSkybox(backgrounds);
+            else if (files.length === 1) this.settingsService.applySettingsFile(files[0]);
         }
 
         // return true if a model/scene was loaded and false otherwise
@@ -8386,7 +8387,16 @@ class Viewer {
         }
     }
 
+    private warmupBytes = 0;
+
     private prefetchAlternativeRepresentationRoots() {
+        const device = navigator as Navigator & { deviceMemory?: number; connection?: { saveData?: boolean; effectiveType?: string } };
+        if (device.connection?.saveData || ['slow-2g', '2g', '3g'].includes(device.connection?.effectiveType ?? '')) {
+            this.representationWarmup?.abort();
+            return;
+        }
+        const budget = (device.deviceMemory >= 8 ? 32 : 8) * 1024 * 1024;
+        if (this.warmupBytes >= budget) return;
         const now = performance.now();
         if (now < this.nextRepresentationWarmup) return;
         this.nextRepresentationWarmup = now + 500;
@@ -8412,11 +8422,15 @@ class Viewer {
             if (file.geoscanType === 'CESIUM_TILES' || file.geoscanType && !file.resourceVersion) return;
             if (this.isCopcFilename(file.filename ?? file.url)) {
                 const { CopcResourceProvider } = await import('./tiles/copc-resource');
-                await CopcResourceProvider.prefetchRootContent(file);
+                request.signal.throwIfAborted();
+                const bytes = await CopcResourceProvider.prefetchRootContent(file, budget - this.warmupBytes);
+                if (!request.signal.aborted) this.warmupBytes += bytes;
             } else if (this.isThreeTzFilename(file.filename ?? file.url)) {
-                const memory = Number((navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8);
-                await ThreeTzResourceProvider.prefetchRootContent(file, !file.geoscanType && memory >= 8 ? 192 * 1024 * 1024 : 16 * 1024 * 1024,
+                const { ThreeTzResourceProvider } = await import('./tiles/three-tz');
+                request.signal.throwIfAborted();
+                const bytes = await ThreeTzResourceProvider.prefetchRootContent(file, budget - this.warmupBytes,
                     entry.minimumRenderableDepth ?? 0, request.signal);
+                if (!request.signal.aborted) this.warmupBytes += bytes;
             }
         })().catch((error) => {
             if (!request.signal.aborted) console.debug('Alternative model warm-up unavailable', error);
@@ -8449,6 +8463,7 @@ class Viewer {
         this.cancelRepresentationSwitch();
         this.representationSettings = null;
         this.warmedRepresentations.clear();
+        this.warmupBytes = 0;
         this.observer.set('scene.representations', {
             list: '[]', selected: '', loading: '', error: '', manifestUrl: '', geoscanSource: ''
         });
@@ -8466,9 +8481,9 @@ class Viewer {
         this.observer.set('ui.spinner', true);
         this.observer.set('ui.error', null);
         try {
-            const response = await fetch(url, { signal: request.signal, credentials: 'omit' });
+            const response = await fetchModelResource(url, { signal: request.signal, credentials: 'omit' }, true);
             if (!response.ok) throw new Error(`Project catalog: HTTP ${response.status}`);
-            const data = await response.json();
+            const data = await readJsonBounded(response, 4 * 1024 * 1024);
             request.signal.throwIfAborted();
             const entries = parseRepresentations(data, url).filter(item => this.isThreeTzFilename(item.url) || this.isTilesetFilename(item.url) || this.isCopcFilename(item.url) || this.isTiffFilename(item.url));
             if (!entries.length) throw new Error('The project has no supported tile models.');
@@ -8627,8 +8642,10 @@ class Viewer {
         if (resetScene) {
             this.resetScene();
         }
+        if (!resetScene) this.invalidateLoad(false);
         this.destroyTileManager();
         const loadGeneration = this.tilesetLoadGeneration;
+        const sequence = this.loadSequence;
 
         const loadAbortController = new AbortController();
         this.tilesetLoadAbortController = loadAbortController;
@@ -8771,6 +8788,7 @@ class Viewer {
             // и переключатель «по объектам».
             this.observer.set('scene.isTileset', true);
             this.updateViewCubeVisibility();
+            if (!this.useUnlitTileMaterials()) this.ensureDefaultEnvironment();
             // Верх ползунка LOD — глубина уже загруженного дерева (растёт по мере
             // разворачивания неявного дерева, см. handleTileChange).
             this.observer.set('scene.tilesetMaxDepth', manager.getTreeDepth());
@@ -8784,6 +8802,7 @@ class Viewer {
             } else if (!geoscan) {
                 settingsApplied = await this.tryFetchAndApplySettings(url, [file]);
             }
+            if (this.tileManager !== manager || loadGeneration !== this.tilesetLoadGeneration) return;
             if (representation?.sceneTransform) this.applySceneTransform(representation.sceneTransform);
             if (this.tileManager !== manager) {
                 return;
@@ -8826,14 +8845,17 @@ class Viewer {
             }
             return true;
         } catch (err) {
+            if (loadGeneration !== this.tilesetLoadGeneration) return;
             console.error(err);
             this.observer.set('ui.error', err?.toString() ?? String(err));
             this.destroyTileManager();
         } finally {
-            this.observer.set('ui.loadProgress', 100);
-            this.observer.set('ui.spinner', false);
-            this.observer.set('ui.loadingBackgroundReady', false);
-            this.renderNextFrame();
+            if (this.loadSequence === sequence) {
+                this.observer.set('ui.loadProgress', 100);
+                this.observer.set('ui.spinner', false);
+                this.observer.set('ui.loadingBackgroundReady', false);
+                this.renderNextFrame();
+            }
         }
     }
 
@@ -9763,42 +9785,13 @@ class Viewer {
         this.debugTileCamera.axis(frozen.world, axisSize);
         const farCenter = new Vec3();
         frozen.world.transformPoint(new Vec3(0, 0, -farDistance), farCenter);
-        this.debugTileCamera.line(origin, farCenter, 0xff00ffff);
-
-        for (let i = 0; i < 4; ++i) {
-            const next = (i + 1) % 4;
-            this.debugTileCamera.line(nearCorners[i], nearCorners[next], 0xffffffff);
-            this.debugTileCamera.line(farCorners[i], farCorners[next], 0xff00ffff);
-            this.debugTileCamera.line(
-                frozen.orthographic ? nearCorners[i] : origin,
-                farCorners[i],
-                0xffffff00
-            );
-        }
-
-        // Сетка дальнего сечения делает угол/аспект FOV читаемыми со стороны.
-        const interpolate = (a: Vec3, b: Vec3, t: number) => new Vec3(
-            a.x + (b.x - a.x) * t,
-            a.y + (b.y - a.y) * t,
-            a.z + (b.z - a.z) * t
-        );
-        for (let i = 1; i < 4; ++i) {
-            const t = i / 4;
-            this.debugTileCamera.line(
-                interpolate(farCorners[0], farCorners[1], t),
-                interpolate(farCorners[3], farCorners[2], t),
-                0x8000ffff
-            );
-            this.debugTileCamera.line(
-                interpolate(farCorners[0], farCorners[3], t),
-                interpolate(farCorners[1], farCorners[2], t),
-                0x8000ffff
-            );
-        }
-
         const walkRegions = this.observer.get('debug.tileFreeze') ? this.tileManager?.getDebugWalkRegions() ?? null : null;
         if (walkRegions) {
             const camPos = this.camera.getPosition();
+            const axisLen = Math.max(0.2, Math.min(1.5, (walkRegions.region?.radius ?? 1) * 0.12));
+            this.debugTileCamera.line(origin, new Vec3(origin.x + axisLen, origin.y, origin.z), 0xffff4444);
+            this.debugTileCamera.line(origin, new Vec3(origin.x, origin.y + axisLen, origin.z), 0xff44ff44);
+            this.debugTileCamera.line(origin, new Vec3(origin.x, origin.y, origin.z + axisLen), 0xff4488ff);
             const drawSphere = (center: Vec3, radius: number, fillClr: number, edgeClr: number) => {
                 if (!Number.isFinite(radius) || radius <= 0) return;
                 const ax = new Vec3(radius, 0, 0);
@@ -9811,20 +9804,45 @@ class Viewer {
             if (walkRegions.region) {
                 drawSphere(walkRegions.region.center, walkRegions.region.radius, 0x16ad8f56, 0x68d6ba86);
             }
-            if (walkRegions.ahead) {
-                drawSphere(walkRegions.ahead.center, walkRegions.ahead.radius, 0x20a0bc79, 0x88a0bc79);
-                this.debugTileCamera.line(
-                    walkRegions.region?.center ?? walkRegions.support?.center ?? camPos,
-                    walkRegions.ahead.center,
-                    0xd0a0bc79
-                );
-            }
             if (walkRegions.support) {
                 drawSphere(walkRegions.support.center, walkRegions.support.radius, 0x2c3da3e8, 0xb08dd5ff);
             }
-        }
+        } else {
+            this.debugTileCamera.line(origin, farCenter, 0xff00ffff);
 
-        this.debugTileCameraSolid.frustumFaces(nearCorners, farCorners);
+            for (let i = 0; i < 4; ++i) {
+                const next = (i + 1) % 4;
+                this.debugTileCamera.line(nearCorners[i], nearCorners[next], 0xffffffff);
+                this.debugTileCamera.line(farCorners[i], farCorners[next], 0xff00ffff);
+                this.debugTileCamera.line(
+                    frozen.orthographic ? nearCorners[i] : origin,
+                    farCorners[i],
+                    0xffffff00
+                );
+            }
+
+            // Сетка дальнего сечения делает угол/аспект FOV читаемыми со стороны.
+            const interpolate = (a: Vec3, b: Vec3, t: number) => new Vec3(
+                a.x + (b.x - a.x) * t,
+                a.y + (b.y - a.y) * t,
+                a.z + (b.z - a.z) * t
+            );
+            for (let i = 1; i < 4; ++i) {
+                const t = i / 4;
+                this.debugTileCamera.line(
+                    interpolate(farCorners[0], farCorners[1], t),
+                    interpolate(farCorners[3], farCorners[2], t),
+                    0x8000ffff
+                );
+                this.debugTileCamera.line(
+                    interpolate(farCorners[0], farCorners[3], t),
+                    interpolate(farCorners[1], farCorners[2], t),
+                    0x8000ffff
+                );
+            }
+
+            this.debugTileCameraSolid.frustumFaces(nearCorners, farCorners);
+        }
         this.debugTileCamera.update();
         this.debugTileCameraSolid.update();
     }
@@ -10048,16 +10066,14 @@ class Viewer {
                     if (generation === this.variantSelectionGeneration) {
                         this.observer.set('scene.variants.loading', '');
                         this.observer.set('ui.error', `Не удалось загрузить слой «${variant}»: ${String(error)}`);
-                        this.observer.set('scene.variant.selected', '');
+                        this.observer.set('scene.variant.selected', this.appliedVariant);
                     }
                     return;
                 }
                 if (generation !== this.variantSelectionGeneration) return;
-                this.observer.set('scene.variants.loading', '');
             }
-        } else {
-            this.observer.set('scene.variants.loading', '');
         }
+        this.observer.set('scene.variants.loading', '');
 
         // Всегда начинаем с исходной привязки. Вариант может описывать лишь часть
         // примитивов; без сброса остальные сохранили бы материал предыдущего варианта.
@@ -10092,6 +10108,7 @@ class Viewer {
         this.updateSelectedUvSets();
         this.updateTexelDensityStats();
         this.dirtyTexelDensityHeatmap = true;
+        this.appliedVariant = variant;
         this.renderNextFrame();
         this.loadEmbeddedHdrForActiveVariant();
     }
@@ -10786,7 +10803,7 @@ class Viewer {
             eyeHeight: this.cameraControls.walkEyeHeight,
             deltaTime,
             includeSupport: this.cameraControls.mode === 'walk',
-            regionRadiusMeters: Number(this.observer.get('camera.interiorRadius')) || 6
+            regionRadiusMeters: Number(this.observer.get('camera.interiorRadius')) || 8
         } : undefined);
         this.publishTileUiStats();
         this.prefetchAlternativeRepresentationRoots();
@@ -10971,7 +10988,8 @@ class Viewer {
 
         // handle animation update
         const observer = this.observer;
-        observer.on('animationUpdate', () => {
+        if (this.animationProgressHandler) observer.unbind('animationUpdate', this.animationProgressHandler);
+        this.animationProgressHandler = () => {
             // set progress
             for (let i = 0; i < this.entities.length; ++i) {
                 const entity = this.entities[i];
@@ -10990,7 +11008,8 @@ class Viewer {
                     break;
                 }
             }
-        });
+        };
+        observer.on('animationUpdate', this.animationProgressHandler);
 
         // dirty everything
         this.dirtySelectionHighlight = true;
