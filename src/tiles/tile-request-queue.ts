@@ -250,11 +250,13 @@ export class TileRequestQueue {
         }
 
         while (this.active < this.maxConcurrent && this.entries.length > 0) {
+            // A single-slot queue can still use its idle slot. compareTilePriority
+            // gives support and the current view precedence over all background work.
             const background = (entry: QueueEntry) => this.walking && entry.tile.walkPriority === 'prefetch' &&
                 !(entry.tile.lastUsedFrame === this.frame && entry.tile.inFrustum);
             let best = -1;
             for (let i = 0; i < this.entries.length; i++) {
-                if (background(this.entries[i]) && this.activeBackground >= Math.min(1, this.maxConcurrent - 1)) continue;
+                if (background(this.entries[i]) && this.activeBackground >= 1) continue;
                 if (best < 0 || compareTilePriority(this.entries[i].tile, this.entries[best].tile, this.frame) < 0) best = i;
             }
             if (best < 0) break;

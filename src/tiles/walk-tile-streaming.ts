@@ -14,8 +14,6 @@ export type WalkTileView = {
     includeSupport?: boolean;
     /** Radius of the 360-degree surrounding interior sphere in meters. */
     regionRadiusMeters?: number;
-    /** Whether regional prefetch should issue requests directly (false when TileManager traverses the sphere). */
-    requestPrefetch?: boolean;
 };
 
 export type WalkDebugSphere = {
@@ -27,6 +25,11 @@ export type WalkDebugRegions = {
     support: WalkDebugSphere | null;
     region: WalkDebugSphere | null;
     ahead: WalkDebugSphere | null;
+};
+
+export const interiorRadius = (view: WalkTileView): number => {
+    const metres = Number.isFinite(view.regionRadiusMeters) ? Number(view.regionRadiusMeters) : 8;
+    return Math.max(2, Math.min(40, metres)) / Math.max(0.000001, view.metersPerSceneUnit);
 };
 
 const cloneSphere = (sphere: WalkDebugSphere | null): WalkDebugSphere | null => (
@@ -123,7 +126,13 @@ export class WalkTileStreaming {
 
     private demandBytes = 0;
 
-    private requestPrefetch = true;
+    private availableBytes = 0;
+
+    private underPressure = false;
+
+    private readonly reservations = new Map<Tile, number>();
+
+    readonly surroundings: Tile[] = [];
 
     private lastRegions: WalkDebugRegions | null = null;
 
@@ -142,6 +151,24 @@ export class WalkTileStreaming {
     }
 
 
+    /**
+     * Reconcile a background reservation before attaching its decoded content.
+     * @param tile - Requested tile.
+     * @param bytes - Actual content size.
+     * @returns Whether the tile still fits the shared reserve and cache.
+     */
+    acceptPrefetch(tile: Tile, bytes: number): boolean {
+        this.knownBytes.set(tile, bytes);
+        const estimate = this.reservations.get(tile);
+        if (estimate === undefined) return false;
+        const total = this.demandBytes - estimate + bytes;
+        if (total > this.reserveBytes || bytes > this.availableBytes + estimate) return false;
+        this.availableBytes += estimate - bytes;
+        this.reservations.set(tile, bytes);
+        this.demandBytes = total;
+        return true;
+    }
+
     /** Reconsider regional coverage when content or transforms change. */
     invalidate() {
         this.dirty = true;
@@ -156,6 +183,9 @@ export class WalkTileStreaming {
         this.support.clear();
         this.protectedTiles.clear();
         this.held.clear();
+        this.surroundings.length = 0;
+        this.reservations.clear();
+        this.prefetchBytes = 0;
         this.initialized = false;
         this.lastRadius = 0;
         this.dirty = true;
@@ -178,9 +208,10 @@ export class WalkTileStreaming {
         const dt = Math.max(0, Math.min(0.25, view.deltaTime));
         this.elapsed += dt;
         const units = 1 / Math.max(0.000001, view.metersPerSceneUnit);
-        const regionRadius = Math.max(2, Math.min(40, Number.isFinite(view.regionRadiusMeters) ? Number(view.regionRadiusMeters) : 8));
+        const regionRadius = interiorRadius(view);
         const includeSupport = view.includeSupport ?? true;
-        this.requestPrefetch = view.requestPrefetch ?? true;
+        const reserve = Math.min(24 * 1024 * 1024, budget * 0.15);
+        const underPressure = cachedBytes >= budget * 0.9;
         const displacement = this.initialized ? camera.distance(this.position) : Infinity;
         if (!this.initialized || displacement > 10 * units) {
             this.clear();
@@ -190,13 +221,14 @@ export class WalkTileStreaming {
             this.position.copy(camera);
         }
         if (!this.dirty && this.elapsed < this.refreshAt && camera.distance(this.anchor) < 0.25 * units &&
-            Math.abs(regionRadius - this.lastRadius) <= 1e-4) return;
+            Math.abs(regionRadius - this.lastRadius) <= 1e-4 && reserve === this.reserveBytes &&
+            includeSupport === !!this.lastRegions?.support && underPressure === this.underPressure) return;
         this.anchor.copy(camera);
         this.lastRadius = regionRadius;
         this.dirty = false;
         this.refreshAt = this.elapsed + 0.15;
-        this.targets.forEach((role, tile) => {
-            if (role === 'support' || this.requestPrefetch) tile.walkPriority = undefined;
+        this.targets.forEach((_role, tile) => {
+            tile.walkPriority = undefined;
         });
         this.targets.clear();
         this.support.clear();
@@ -204,7 +236,11 @@ export class WalkTileStreaming {
         this.visited = 0;
         this.requests = 0;
         this.frame = frame;
-        this.reserveBytes = Math.min(24 * 1024 * 1024, budget * 0.15);
+        this.reserveBytes = reserve;
+        this.underPressure = underPressure;
+        this.availableBytes = Math.max(0, budget - cachedBytes);
+        this.reservations.clear();
+        this.surroundings.length = 0;
         this.prefetchBytes = 0;
         this.demandBytes = 0;
         // Source error is not necessarily world error after a model has been scaled.
@@ -227,12 +263,12 @@ export class WalkTileStreaming {
             supportSphere = { center: support.center.clone(), radius: support.radius };
         }
 
-        const nearby: Tile[] = [];
+        const nearby = this.surroundings;
         const surroundingSphere: WalkDebugSphere = {
             center: camera.clone(),
-            radius: regionRadius * units
+            radius: regionRadius
         };
-        if (cachedBytes < budget * 0.9) {
+        if (!underPressure) {
             const region: Region = {
                 center: camera,
                 radius: surroundingSphere.radius,
@@ -247,39 +283,48 @@ export class WalkTileStreaming {
             ahead: null
         };
         // A short grace period uses only the small regional reserve, never the full cache.
-        nearby.forEach(tile => this.held.set(tile, this.elapsed + 2));
+        nearby.forEach((tile) => {
+            if (this.reservations.has(tile)) this.held.set(tile, this.elapsed + 2);
+        });
         [...this.held].sort((a, b) => b[1] - a[1]).forEach(([tile, expires]) => {
+            // Grace-period tiles and in-flight reservations share one limit.
+            const extra = this.reservations.has(tile) ? 0 : tile.bytes;
             if (expires <= this.elapsed || tile.state !== TILE_READY || cachedBytes >= budget ||
-                this.prefetchBytes + tile.bytes > this.reserveBytes) {
+                tile.lastUsedFrame === frame || this.protectedTiles.has(tile) ||
+                (tile.obb && distanceToObb(tile.obb, camera) > regionRadius) ||
+                this.demandBytes + extra > this.reserveBytes) {
                 this.held.delete(tile);
                 return;
             }
-            if (!this.protectedTiles.has(tile)) {
-                this.prefetchBytes += tile.bytes;
-                this.protectedTiles.add(tile);
-            }
+            this.demandBytes += extra;
+            this.prefetchBytes += tile.bytes;
+            this.protectedTiles.add(tile);
         });
     }
 
     private want(tile: Tile, support: boolean, callbacks: Requests): boolean {
+        // Visible tiles have already been handled by the view traversal. Still
+        // descend through visible ancestors to find offscreen branches.
+        const visible = tile.lastUsedFrame === this.frame && tile.inFrustum;
+        if (!support && visible) return true;
         const existing = this.targets.get(tile);
         if (!existing && this.targets.size >= 64) return false;
         if (tile.bytes > 0) this.knownBytes.set(tile, tile.bytes);
-        const visible = tile.lastUsedFrame === this.frame && tile.inFrustum;
-        if (!support && !visible && !existing && tile.contentUris.length) {
+        if (!support && !existing && tile.contentUris.length) {
             const estimate = this.knownBytes.get(tile) ?? 2 * 1024 * 1024;
-            if (this.demandBytes + estimate > this.reserveBytes) return false;
+            const pending = tile.state === TILE_READY ? 0 : estimate;
+            if (this.demandBytes + estimate > this.reserveBytes || pending > this.availableBytes) return false;
+            this.availableBytes -= pending;
             this.demandBytes += estimate;
+            this.reservations.set(tile, estimate);
         }
         if (support || existing !== 'support') {
             this.targets.set(tile, support ? 'support' : 'prefetch');
-            if (support || (!visible && this.requestPrefetch)) {
-                tile.walkPriority = support ? 'support' : 'prefetch';
-            }
+            tile.walkPriority = support ? 'support' : 'prefetch';
         }
         const requestable = tile.contentUris.length > 0 || tile.externalTilesetUri && !tile.externalRoot ||
             tile.implicit && !tile.implicit.expanded && !tile.implicit.pending;
-        if ((support || this.requestPrefetch) && requestable && tile.state === TILE_UNLOADED && this.requests < 12) {
+        if (requestable && tile.state === TILE_UNLOADED && this.requests < 12) {
             this.requests++;
             if (tile.externalTilesetUri || tile.implicit && !tile.implicit.expanded) callbacks.metadata(tile);
             else callbacks.content(tile);

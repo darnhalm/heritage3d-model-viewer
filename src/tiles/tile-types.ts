@@ -146,7 +146,7 @@ export type Tile = {
     /** Walking-only loading intent; never controls visual visibility. */
     walkPriority?: 'support' | 'prefetch';
     /** Токен отмены текущей загрузки контента. */
-    loadToken: { cancelled: boolean; controller?: AbortController; walkOnly?: boolean } | null;
+    loadToken: { cancelled: boolean; controller?: AbortController } | null;
 
     /**
      * Узел неявного дерева, за которым стоит ещё не загруженное поддерево масок.

@@ -99,6 +99,11 @@ test('stats windows (MiniStats + tile HUD + App.stats) report accurate telemetry
 
     await page.evaluate(() => {
         const v = (window as any).viewer;
+        // Place all three test tiles within the 8 m sphere. The initial framing
+        // is outside it, where the interior traversal correctly stops at the root.
+        const V = v.camera.getPosition().constructor;
+        const center = v.sceneBounds.center;
+        v.cameraControls.reset(center.clone(), new V(center.x, center.y, center.z + 5));
         v.observer.set('debug.stats', true);
         v.observer.set('debug.tileDebug', true);
         v.renderNextFrame();
@@ -147,6 +152,7 @@ test('stats windows (MiniStats + tile HUD + App.stats) report accurate telemetry
         };
     });
     expect(metrics.ready).toBe(3);
+    expect(metrics.selected).toBeGreaterThan(0);
     expect(metrics.failed).toBe(0);
     expect(metrics.traversalMs).toBeGreaterThanOrEqual(0);
     expect(metrics.nodesVisited).toBeGreaterThanOrEqual(4);
@@ -433,7 +439,7 @@ test('Walk mode efficiency: smooth forward motion preloads support and ahead pat
         const manager = new Manager({ app: v.app, camera: v.camera, parent: v.sceneContentRoot, onChange: () => v.renderNextFrame() });
         await manager.load(new URL('/walk-eff/tileset.json', location.href).href);
         v.cameraControls.reset(new V(0, 1.75, 12), new V(0, 1.75, 0));
-        v.cameraControls.mode = 'walk';
+        v.observer.set('camera.mode', 'walk');
         v.observer.set('camera.tilePriority', 'walk');
         v.tileManager = manager;
         v.renderNextFrame();
@@ -469,6 +475,15 @@ test('Walk mode efficiency: smooth forward motion preloads support and ahead pat
     expect(walkState.kids.find((k: any) => k.uri === 'ahead.glb')?.state).toBe('ready');
     expect(walkState.kids.find((k: any) => k.uri === 'distant.glb')?.state).toBe('unloaded');
 
+    // Camera navigation and tile priority are independent. Orbit drops floor
+    // support, whereas leaving the interior policy releases the whole region.
     await page.evaluate(() => (window as any).viewer.observer.set('camera.mode', 'orbit'));
+    await pumpFrames(page, 3);
+    const orbit = await page.evaluate(() => {
+        const v = (window as any).viewer;
+        return { priority: v.observer.get('camera.tilePriority'), support: v.getTileStats().walk?.support };
+    });
+    expect(orbit).toEqual({ priority: 'walk', support: 0 });
+    await page.evaluate(() => (window as any).viewer.observer.set('camera.tilePriority', 'default'));
     await page.waitForFunction(() => (window as any).viewer.getTileStats()?.walk == null);
 });

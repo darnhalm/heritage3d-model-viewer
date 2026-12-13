@@ -139,3 +139,38 @@ test('cancelling a regional metadata entry preserves the same tile geometry requ
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(started).toEqual(['geometry']);
 });
+
+test('background admission charges queued bytes and remembers an underestimated tile', () => {
+    const regions = new WalkRegions(), requested = new Set<any>();
+    const first = tile(0, 1, 4), second = tile(0, 1, 5), tree = root([first, second]);
+    const position = new engine.Vec3(0, 1.75, 0);
+    const options = { ...view, includeSupport: false, deltaTime: 0.01 };
+    const mib = 1024 * 1024;
+    // The reserve at 32 MiB is 4.8 MiB. Two estimated 2 MiB tiles fit.
+    regions.update(tree, position, options, 1, 32 * mib, 0, 1, callbacks(requested));
+    expect([...requested]).toEqual([first, second]);
+    expect(regions.acceptPrefetch(first, mib)).toBe(true);
+    ready(first).bytes = mib;
+    expect(regions.acceptPrefetch(second, 4 * mib)).toBe(false);
+    second.state = 'unloaded';
+    requested.clear();
+    regions.invalidate();
+    regions.update(tree, position, options, 2, 32 * mib, mib, 1, callbacks(requested));
+    expect(requested.size).toBe(0);
+    // A newly available reserve is effective even before the ordinary 150 ms refresh.
+    regions.update(tree, position, options, 3, 64 * mib, mib, 1, callbacks(requested));
+    expect([...requested]).toEqual([second]);
+});
+
+test('switching to orbit immediately releases support even without camera motion', () => {
+    const regions = new WalkRegions(), requested = new Set<any>();
+    const floor = ready(tile()), tree = root([floor]);
+    const position = new engine.Vec3(0, 1.75, 0);
+    const options = { ...view, deltaTime: 0.01 };
+    regions.update(tree, position, options, 1, budget, floor.bytes, 1, callbacks(requested));
+    expect(regions.support.has(floor)).toBe(true);
+    regions.update(tree, position, { ...options, includeSupport: false }, 2, budget, floor.bytes, 1, callbacks(requested));
+    expect(regions.support.size).toBe(0);
+    expect(regions.getDebugRegions()?.support).toBeNull();
+    expect(floor.walkPriority).toBe('prefetch');
+});

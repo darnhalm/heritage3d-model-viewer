@@ -44,7 +44,7 @@ import {
 } from './tile-types';
 import { buildTileTree, fetchTilesetJson, findTightBoundingBox, forEachTile, recomputeWorldVolumes } from './tileset-loader';
 import {
-    cloneWalkRegions, lerpWalkRegions, WalkTileStreaming,
+    cloneWalkRegions, interiorRadius, lerpWalkRegions, WalkTileStreaming,
     type WalkDebugRegions, type WalkTileView
 } from './walk-tile-streaming';
 import { isMobileLayout } from '../helpers';
@@ -650,7 +650,7 @@ export class TileManager {
 
     private interiorSphereRadius: number | null = null;
 
-    private interiorMinOffscreenDistance = 0;
+    private readonly runningTiles = new Set<Tile>();
 
     private readonly walkingImplicitQueued = new Set<Tile>();
 
@@ -1265,7 +1265,7 @@ export class TileManager {
      *
      * Вызывается вьюером каждый кадр (в том числе когда рендера не будет — обход дешёвый,
      * а решение «нужен ли кадр» принимается по изменению набора видимых тайлов).
-     * @param walkView - Enables regional loading only for the live walking camera.
+     * @param walkView - Interior sphere for orbit, fly or walk, with optional floor support.
      */
     update(walkView?: WalkTileView) {
         if (!this.rootTile || this.disposed || !this.root.enabled) {
@@ -1316,34 +1316,11 @@ export class TileManager {
         const byteBudget = this.cacheByteBudget();
         this.updateErrorTargetScale(cachedBytes, byteBudget);
 
-        const wasWalkingActive = this.walkingActive;
+        const wasInterior = this.interiorSphereRadius !== null;
         this.walkingActive = !!walkView && !this.frozen && !this.queue.isPaused;
-        const interiorUnits = walkView ? 1 / Math.max(0.000001, walkView.metersPerSceneUnit) : 1;
-        const interiorMeters = walkView ? Math.max(2, Math.min(40, Number.isFinite(walkView.regionRadiusMeters) ? Number(walkView.regionRadiusMeters) : 8)) : 0;
-        this.interiorSphereRadius = walkView ? interiorMeters * interiorUnits : null;
-        this.interiorMinOffscreenDistance = walkView ? 2.5 * interiorUnits : 0;
+        this.interiorSphereRadius = walkView ? interiorRadius(walkView) : null;
         this.queue.setWalking(this.walkingActive);
-        if (!this.walkingActive) {
-            this.walking.clear();
-            if (wasWalkingActive) {
-                this.loaded.forEach((tile) => {
-                    tile.walkPriority = undefined;
-                });
-            }
-            this.queue.remove((tile, entry) => {
-                if (entry.walkMetadata) {
-                    this.walkingImplicitQueued.delete(tile);
-                    return true;
-                }
-                if (!tile.loadToken?.walkOnly) return false;
-                this.diagnosticTrace?.event('content-discarded', tile);
-                tile.loadToken.cancelled = true;
-                tile.loadToken.controller?.abort();
-                tile.loadToken = null;
-                tile.state = TILE_UNLOADED;
-                return true;
-            });
-        }
+        if (!this.walkingActive && wasInterior) this.walking.clear();
 
         // Replay the exact set that was rendered at this instant. Re-running traversal from
         // camera/load timestamps is only an approximation and loses cached selection changes.
@@ -1358,7 +1335,10 @@ export class TileManager {
         }
 
         this.beginRefinementFrame();
-        this.queue.setCollecting(this.walkingActive || !!this.interactive);
+        // Finish updating both sets of requests before dispatching, including the
+        // frame that switches back from interior to ordinary streaming.
+        const reconcileInterior = wasInterior || !!walkView;
+        this.queue.setCollecting(reconcileInterior || !!this.interactive);
         const selection: Tile[] = [];
         const traversalStart = performance.now();
         this.visit(this.rootTile, selection);
@@ -1368,7 +1348,7 @@ export class TileManager {
         this.frameTraversalMs = performance.now() - traversalStart;
         if (this.walkingActive) {
             const scale = this.root.getWorldTransform().getScale();
-            this.walking.update(this.rootTile, this.view.cameraPos, { ...walkView, loadSeconds: this.walkingLoadSeconds, memoryScale: this.errorTargetScale, requestPrefetch: false }, this.frame, byteBudget, cachedBytes,
+            this.walking.update(this.rootTile, this.view.cameraPos, { ...walkView, loadSeconds: this.walkingLoadSeconds, memoryScale: this.errorTargetScale }, this.frame, byteBudget, cachedBytes,
                 Math.max(Math.abs(scale.x), Math.abs(scale.y), Math.abs(scale.z)), {
                     content: tile => this.requestContent(tile),
                     metadata: (tile) => {
@@ -1386,34 +1366,36 @@ export class TileManager {
                     },
                     intersectsClip: tile => this.intersectsClipBox(tile)
                 });
-        } else {
-            this.walking.clear();
+            this.appendSurroundings(selection);
         }
-        // Drop only obsolete walking requests. Ordinary visible traversal remains unchanged.
-        this.queue.remove((tile, entry) => {
-            if (entry.walkMetadata && (tile.implicit?.expanded || !this.walking.hasTarget(tile) && tile.lastUsedFrame !== this.frame)) {
-                this.walkingImplicitQueued.delete(tile);
-                return true;
-            }
-            if (tile.loadToken?.walkOnly && tile.lastUsedFrame !== this.frame && !this.walking.hasTarget(tile)) {
-                this.diagnosticTrace?.event('content-discarded', tile);
-                tile.loadToken?.controller?.abort();
-                if (tile.loadToken) tile.loadToken.cancelled = true;
-                tile.loadToken = null;
-                tile.state = TILE_UNLOADED;
-                return true;
-            }
-            return false;
-        });
         this.admitHierarchyOfFrame();
         this.admitCandidatesOfFrame();
-        if (Number.isFinite(this.maxPendingRequests)) {
+        if (reconcileInterior || Number.isFinite(this.maxPendingRequests)) {
+            // Membership, not the priority assigned at enqueue time, determines
+            // whether a request is still needed after a turn or radius change.
+            const inRegion = (tile: Tile) => this.walking.hasTarget(tile) && this.intersectsClipBox(tile) &&
+                (tile.walkPriority === 'support' || !tile.obb || distanceToObb(tile.obb, this.view.cameraPos) <= this.interiorSphereRadius);
+            const needed = (tile: Tile) => tile.lastUsedFrame === this.frame || inRegion(tile);
             this.queue.remove((tile, entry) => {
-                if (tile.lastUsedFrame === this.frame || this.walking.hasTarget(tile)) return false;
-                if (entry.walkMetadata) this.walkingImplicitQueued.delete(tile);
-                else this.resetQueuedTile(tile);
+                if (entry.walkMetadata) {
+                    if (tile.implicit?.expanded || !inRegion(tile)) {
+                        this.walkingImplicitQueued.delete(tile);
+                        return true;
+                    }
+                    return false;
+                }
+                if (needed(tile)) return false;
+                this.resetQueuedTile(tile);
                 return true;
             });
+            if (reconcileInterior && !this.frozen && !this.queue.isPaused) {
+                this.runningTiles.forEach((tile) => {
+                    if (!needed(tile) && tile.loadToken && !tile.loadToken.cancelled) {
+                        tile.loadToken.cancelled = true;
+                        tile.loadToken.controller?.abort();
+                    }
+                });
+            }
             this.queue.trim(this.maxPendingRequests).forEach((entry) => {
                 if (entry.walkMetadata) this.walkingImplicitQueued.delete(entry.tile);
                 else this.resetQueuedTile(entry.tile);
@@ -1430,6 +1412,24 @@ export class TileManager {
         this.updateStats(selection, byteBudget);
     }
 
+    // Keep the ready rear cover enabled for an immediate turn. Never add a
+    // descendant over a REPLACE parent still covering missing visible siblings.
+    private appendSurroundings(selection: Tile[]) {
+        if (!this.walking.surroundings.length) return;
+        let visible: Set<Tile> | undefined;
+        for (const tile of this.walking.surroundings) {
+            if (tile.state !== TILE_READY || !this.walking.protectedTiles.has(tile) ||
+                tile.lastUsedFrame === this.frame || !tile.obb || this.frustum.containsSphere(tile.obb.sphere) ||
+                distanceToObb(tile.obb, this.view.cameraPos) > this.interiorSphereRadius ||
+                !this.intersectsClipBox(tile) || this.lodIsolate !== null && tile.depth !== this.lodIsolate ||
+                tile.depth < this.minimumRenderableDepth) continue;
+            visible ??= new Set(selection);
+            let ancestor = tile.parent;
+            while (ancestor && !(ancestor.refine === 'REPLACE' && visible.has(ancestor))) ancestor = ancestor.parent;
+            if (!ancestor) selection.push(tile);
+        }
+    }
+
     /**
      * Обойти тайл: посчитать метрики, заказать контент, выбрать что показывать.
      *
@@ -1444,16 +1444,18 @@ export class TileManager {
         if (!this.intersectsClipBox(tile)) {
             return true;
         }
-        const interiorMode = this.interiorSphereRadius !== null;
-        if (interiorMode && tile.obb && distanceToObb(tile.obb, this.view.cameraPos) > this.interiorSphereRadius!) {
-            if (tile.walkPriority === 'prefetch') tile.walkPriority = undefined;
-            return true;
-        }
-        // Тайл без поддержанных габаритов (`region`) считаем видимым и бесконечно грубым:
-        // лучше показать лишнее, чем потерять геометрию.
+        // The view and the bounded 360° traversal share the same radial limit.
+        // Only the view decides when visible REPLACE children can replace a parent.
         tile.inFrustum = !tile.obb || this.frustum.containsSphere(tile.obb.sphere) !== 0;
-        if (!interiorMode && !tile.inFrustum) {
-            return true;
+        if (!tile.inFrustum) return true;
+        const distance = tile.obb ? distanceToObb(tile.obb, this.view.cameraPos) : 0;
+        if (this.interiorSphereRadius !== null && distance > this.interiorSphereRadius) return true;
+        tile.lastUsedFrame = this.frame;
+        tile.distance = distance;
+        tile.central = this.isCentral(tile);
+        if (tile.walkPriority === 'prefetch') {
+            tile.walkPriority = undefined;
+            this.walking.invalidate();
         }
 
         if (tile.externalTilesetUri && !tile.externalRoot && tile.state === TILE_UNLOADED) {
@@ -1475,24 +1477,7 @@ export class TileManager {
         const terminal = children.length === 0 && !tile.externalTilesetUri &&
             (!tile.implicit || tile.implicit.expanded);
 
-        tile.lastUsedFrame = this.frame;
-        tile.distance = tile.obb ? distanceToObb(tile.obb, this.view.cameraPos) : 0;
-        tile.central = this.isCentral(tile);
-        if (interiorMode) {
-            if (tile.inFrustum) {
-                if (tile.walkPriority === 'prefetch') tile.walkPriority = undefined;
-            } else if (tile.walkPriority !== 'support') {
-                tile.walkPriority = 'prefetch';
-            }
-        } else if (tile.walkPriority !== undefined) {
-            tile.walkPriority = undefined;
-        }
-        const errorDistance = interiorMode && !tile.inFrustum ?
-            Math.max(tile.distance, this.interiorMinOffscreenDistance) :
-            tile.distance;
-        tile.error = terminal ? 0 : (tile.obb ?
-            this.projectedError(tile, errorDistance) :
-            Infinity);
+        tile.error = terminal ? 0 : (tile.obb ? this.projectedError(tile) : Infinity);
 
         if (this.interactive && tile.implicit && !tile.implicit.expanded && !tile.implicit.pending) {
             this.offerHierarchyCandidate(tile);
@@ -1549,11 +1534,10 @@ export class TileManager {
             selection.push(...sub);
             return true;
         }
-        // In sphere-only interior mode, do not fall back to a coarse ancestor once all
-        // children inside the sphere reported coverage (i.e. all remaining branches are outside).
-        if (interiorMode && covered) {
-            return true;
-        }
+        // A culled branch needs no fallback. An empty child *inside* the sphere
+        // still needs its ready ancestor, even though selectSelf returned true.
+        if (this.interiorSphereRadius !== null && covered &&
+            !children.some(child => child.lastUsedFrame === this.frame)) return true;
         // If refinement produced no visible/renderable child, keep the deepest ready ancestor.
         // Sparse trees and imperfect child bounds otherwise make a detailed tile disappear as
         // the camera approaches even though no finer content exists for the current view.
@@ -1675,9 +1659,7 @@ export class TileManager {
 
     private enqueueContent(tile: Tile) {
         tile.state = TILE_QUEUED;
-        const token = { cancelled: false,
-            controller: new AbortController(),
-            walkOnly: !!tile.walkPriority && tile.lastUsedFrame !== this.frame };
+        const token = { cancelled: false, controller: new AbortController() };
         tile.loadToken = token;
 
         this.diagnosticTrace?.event('content-queued', tile);
@@ -1689,10 +1671,19 @@ export class TileManager {
                     return;
                 }
                 tile.state = TILE_LOADING;
+                this.runningTiles.add(tile);
                 this.diagnosticTrace?.event('content-start', tile);
                 try {
                     const started = performance.now();
                     const content = await loadTileContent(this.app, tile.contentUris, token, this.resourceProvider);
+                    if (content && this.walkingActive && tile.walkPriority === 'prefetch' &&
+                        !this.walking.acceptPrefetch(tile, content.bytes)) {
+                        destroyTileContent(this.app, content.entity, content.assets, content.cleanup);
+                        tile.state = TILE_UNLOADED;
+                        this.walking.invalidate();
+                        this.diagnosticTrace?.event('content-discarded', tile);
+                        return;
+                    }
                     if (content) this.walkingLoadSeconds += (Math.min(8, (performance.now() - started) / 1000) - this.walkingLoadSeconds) * 0.2;
                     this.attachContent(tile, content);
                     this.diagnosticTrace?.event(content ? 'content-ready' : 'content-cancelled', tile);
@@ -1704,6 +1695,9 @@ export class TileManager {
                     if (!token.cancelled) {
                         console.warn(`Тайл не загрузился: ${tile.contentUris.join(', ')}`, err);
                     }
+                } finally {
+                    this.runningTiles.delete(tile);
+                    if (token.cancelled) this.walking.invalidate();
                 }
             }
         });
@@ -2090,9 +2084,7 @@ export class TileManager {
     private requestExternalTileset(tile: Tile) {
         const uri = tile.externalTilesetUri;
         tile.state = TILE_QUEUED;
-        const token = { cancelled: false,
-            controller: new AbortController(),
-            walkOnly: !!tile.walkPriority && tile.lastUsedFrame !== this.frame };
+        const token = { cancelled: false, controller: new AbortController() };
         tile.loadToken = token;
         this.diagnosticTrace?.event('external-queued', tile);
         // External JSON can fan out into hundreds of archive reads. Share the geometry
@@ -2102,10 +2094,12 @@ export class TileManager {
             run: async () => {
                 if (token.cancelled || this.disposed) return;
                 tile.state = TILE_LOADING;
+                this.runningTiles.add(tile);
                 this.diagnosticTrace?.event('external-start', tile);
                 try {
                     const json = await fetchTilesetJson(uri, this.resourceProvider, token.controller.signal);
-                    if (token.cancelled || this.disposed) return;
+                    token.controller.signal.throwIfAborted();
+                    if (this.disposed) return;
                     const warnings: string[] = [];
                     tile.externalRoot = buildTileTree(json.root, {
                         baseUrl: uri,
@@ -2125,6 +2119,9 @@ export class TileManager {
                     tile.state = token.cancelled ? TILE_UNLOADED : TILE_FAILED;
                     this.diagnosticTrace?.event(token.cancelled ? 'external-cancelled' : 'external-failed', tile, err);
                     if (!token.cancelled) console.warn(`Внешний тайлсет не загрузился: ${uri}`, err);
+                } finally {
+                    this.runningTiles.delete(tile);
+                    if (token.cancelled) this.walking.invalidate();
                 }
             }
         });
@@ -2220,11 +2217,11 @@ export class TileManager {
         );
     }
 
-    private projectedError(tile: Tile, distance = tile.distance): number {
+    private projectedError(tile: Tile): number {
         const camera = this.camera.camera;
         return camera.projection === PROJECTION_ORTHOGRAPHIC ?
             tile.geometricError * this.view.viewportHeight / (2 * camera.orthoHeight) :
-            screenSpaceError(tile.geometricError, distance, this.view.sseDenominator, this.view.viewportHeight);
+            screenSpaceError(tile.geometricError, tile.distance, this.view.sseDenominator, this.view.viewportHeight);
     }
 
     private renderHeight(): number {
@@ -3210,6 +3207,7 @@ export class TileManager {
         this.debugPickedTile = null;
         this.debugIsolatePicked = false;
         this.queue.clear();
+        this.runningTiles.clear();
         this.walkingImplicitQueued.clear();
         this.walking.clear();
         if (this.rootTile) {
