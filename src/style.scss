@@ -5600,6 +5600,21 @@ $panel-focus-shadow: 0 0 7px 1px rgba(var(--theme-glow-rgb), 0.18) !important;
     text-decoration-thickness: 2px;
 }
 
+.xr-launch-button {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 0 !important;
+    line-height: 40px !important;
+    display: inline-flex !important;
+    align-items: center;
+    justify-content: center;
+
+    &.xr-prompt {
+        background-color: rgba(var(--theme-primary-rgb), 0.25);
+        border-color: var(--theme-primary);
+    }
+}
+
 // Share the central toolbar baseline, including its visible button margin and timeline offsets.
 .viewport-switcher-stack {
     position: absolute;

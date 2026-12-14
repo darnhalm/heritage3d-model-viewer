@@ -15,7 +15,8 @@ import {
     TextureHandler,
     GSplatComponentSystem,
     GSplatHandler,
-    ScriptComponentSystem
+    ScriptComponentSystem,
+    XrManager
 } from 'playcanvas';
 
 class App extends AppBase {
@@ -39,6 +40,7 @@ class App extends AppBase {
         appOptions.scriptsOrder = options.scriptsOrder;
 
         appOptions.lightmapper = Lightmapper;
+        appOptions.xr = XrManager;
 
         this.init(appOptions);
     }

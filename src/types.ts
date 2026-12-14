@@ -375,7 +375,20 @@ export interface ObserverData {
         viewportWidth: number,
         viewportHeight: number,
         /** Текущее расстояние от камеры до точки вращения. */
-        cameraDistance?: number
+        cameraDistance?: number,
+        xrVrSupported?: boolean,
+        xrArSupported?: boolean,
+        xrActive?: boolean,
+        xrMode?: 'vr' | 'mr' | null,
+        xrNeedsWebGLReload?: boolean
+    },
+    xr: {
+        comfortVignette: boolean,
+        vignetteStrength: number,
+        turnMode: 'smooth' | 'snap',
+        snapAngle: number,
+        moveSpeed: number,
+        turnSpeed: number
     },
     poi: {
         enabled: boolean,

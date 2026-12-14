@@ -158,6 +158,7 @@ import { OrthoCanvas } from './viewer/ortho-canvas';
 import { SettingsService } from './viewer/settings-service';
 import { SurfaceFocus } from './viewer/surface-focus';
 import { TileClipBounds } from './viewer/tile-clip-bounds';
+import { XrSessionController, type XrSessionMode } from './xr/xr-controller';
 /**
  * Во сколько раз мельче рисуется сцена, пока камера движется.
  *
@@ -748,6 +749,14 @@ class Viewer {
     prevCameraMat: Mat4;
 
     camera: Entity;
+
+    private vrOrigin: Entity;
+
+    private xrController: XrSessionController | null = null;
+
+    private savedCameraControlsEnabledBeforeXr = true;
+
+    private savedCameraPoseBeforeXr: { position: Vec3; rotation: Quat } | null = null;
 
     initialCameraPosition: Vec3 | null;
 
@@ -1688,10 +1697,15 @@ class Viewer {
         app.scene.layers.remove(depthLayer);
         app.scene.layers.insertOpaque(depthLayer, 2);
 
+        // create the VR/MR rig parent (identity transform on desktop; moved by XR locomotion)
+        const vrOrigin = new Entity('VrOrigin');
+        this.app.root.addChild(vrOrigin);
+        this.vrOrigin = vrOrigin;
+
         // create the camera
         const camera = new Entity('Camera');
         camera.setPosition(0, 1, 10);
-        this.app.root.addChild(camera);
+        vrOrigin.addChild(camera);
         camera.addComponent('camera', {
             fov: 75,
             frustumCulling: true,
@@ -2348,6 +2362,57 @@ class Viewer {
 
         this.app.scene.layers.getLayerByName('World').transparentSortMode = SORTMODE_BACK2FRONT;
 
+        this.xrController = new XrSessionController({
+            app: this.app,
+            observer: this.observer,
+            camera: this.camera,
+            vrOrigin: this.vrOrigin,
+            probeWalkSurface: (origin, direction, maxDistance) => this.probeWalkSurface(origin, direction, maxDistance),
+            getSceneBounds: () => (this.tileManager ? this.tileManager.bounds : this.dynamicSceneBounds),
+            getEyeHeight: () => this.cameraControls.walkEyeHeight,
+            getMetersPerSceneUnit: () => {
+                const unitScale = Number(this.observer.get('measure.unitScale') ?? 1);
+                return Number.isFinite(unitScale) && unitScale > 0 ? unitScale : 1;
+            },
+            isWalkMode: () => this.cameraControls.mode === 'walk',
+            onSessionStart: () => {
+                this.savedCameraControlsEnabledBeforeXr = this.cameraControls.enabled;
+                this.savedCameraPoseBeforeXr = {
+                    position: this.camera.getLocalPosition().clone(),
+                    rotation: this.camera.getLocalRotation().clone()
+                };
+                this.cameraControls.enabled = false;
+                if (this.walkPlacementController?.active) {
+                    this.cancelWalkPlacement();
+                }
+                if (this.multiframe) {
+                    this.multiframe.enabled = false;
+                }
+                this.destroyRenderTargets();
+                this.camera.setLocalPosition(0, 0, 0);
+                this.camera.setLocalRotation(Quat.IDENTITY);
+                this.app.renderNextFrame = true;
+            },
+            onSessionEnd: () => {
+                this.cameraControls.enabled = this.savedCameraControlsEnabledBeforeXr;
+                if (this.savedCameraPoseBeforeXr) {
+                    this.camera.setLocalPosition(this.savedCameraPoseBeforeXr.position);
+                    this.camera.setLocalRotation(this.savedCameraPoseBeforeXr.rotation);
+                    this.savedCameraPoseBeforeXr = null;
+                }
+                if (this.multiframe) {
+                    this.multiframe.enabled = !this.orthoCanvas &&
+                        !!this.observer.get('camera.hq') &&
+                        !this.observer.get('camera.taa');
+                }
+                this.canvasResize = true;
+                this.renderNextFrame();
+            },
+            onError: (message: string) => {
+                this.observer.set('ui.error', message);
+            }
+        });
+
         this.hdrMedia.addEventListener('change', this.onHdrDisplayChange);
         window.addEventListener('focus', this.onHdrDisplayChange);
 
@@ -2882,6 +2947,8 @@ class Viewer {
         this.selectionController?.dispose?.();
         this.surfacePivotController?.dispose?.();
         this.walkPlacementController?.dispose();
+        this.xrController?.destroy();
+        this.xrController = null;
         this.microphoneController?.dispose?.();
         this.canvas.removeEventListener('mousedown', this.onTilePickMouseDown);
         document.removeEventListener('mousemove', this.onTilePickMouseMove);
@@ -2905,12 +2972,21 @@ class Viewer {
         }
     }
 
+    startXr(mode: XrSessionMode) {
+        this.xrController?.start(mode);
+    }
+
+    endXr() {
+        this.xrController?.end();
+    }
+
     /**
      * True only when CameraFrame needs to exist; the legacy path stays allocation-free.
      *
      * @returns Whether an effect backed by CameraFrame is active.
      */
     private isPostProcessingRequested(): boolean {
+        if (this.xrController?.active) return false;
         if (this.orthoCanvas) return false;
         if (this.hasHdrSource()) {
             return this.observer.get('camera.taa') === true ||
@@ -9233,7 +9309,7 @@ class Viewer {
         let bestDistance = maxDistance;
         let bestHit: WalkSurfaceHit | null = null;
 
-        const tileSupport = this.cameraControls.mode === 'walk' && this.tileManager;
+        const tileSupport = (this.cameraControls.mode === 'walk' || !!this.xrController?.active) && this.tileManager;
         const meshes = tileSupport ? [...this.renderedMeshInstances(this.meshInstances), ...tileSupport.getWalkMeshInstances()] : this.getPickableMeshInstances();
         for (const meshInstance of meshes) {
             // Offscreen support entities are deliberately disabled for rendering.
@@ -10753,30 +10829,36 @@ class Viewer {
         if (this.tileReplayPlaying) {
             this.advanceTileReplay(this.tileManager?.getRecordingDuration() ?? 0, deltaTime);
         }
-        this.updateCameraFlyTransition(deltaTime);
-        this.updatePoiObserverTransition(deltaTime);
-        this.updateDoubleClickZoomTransition(deltaTime);
+        const xrActive = !!this.xrController?.active;
+        if (xrActive) {
+            this.xrController!.update(deltaTime);
+            this.app.renderNextFrame = true;
+        } else {
+            this.updateCameraFlyTransition(deltaTime);
+            this.updatePoiObserverTransition(deltaTime);
+            this.updateDoubleClickZoomTransition(deltaTime);
 
-        // Disabled controls still consume pointer/key deltas during a programmed flight.
-        // Letting them accumulate until the final frame causes a jump on handover.
-        this.cameraControls.update(deltaTime);
-        // Export cameras temporarily leave the view; keep its focus until the view is restored.
-        if (!this.isCapturingCoverImage && !this.isCapturingTopDown) {
-            const hadDof = this.surfaceFocus.active;
-            const dofEnabled = this.observer.get('camera.autoDof') === true &&
-                Number(this.observer.get('camera.dofStrength')) > 0 &&
-                this.cameraControls.mode === 'orbit' && !this.orthoCanvas && !this.activeSceneCamera &&
-                !this.cameraFlyTransition && !this.observer.get('poi.playing') && !this.walkPlacementController.active &&
-                (!!this.tileManager || this.meshInstances.length > 0);
-            const isolatedFragment = this.observer.get('fragment.enabled') && !this.observer.get('fragment.invert');
-            const subjectBounds = this.selectedNode ? this.selectedFocusBounds :
-                (dofEnabled && this.tileManager ? this.tileManager.focusBounds : this.dynamicSceneBounds);
-            const focusChanged = this.surfaceFocus.update(this.camera.camera, deltaTime,
-                dofEnabled ? this.focusMetersPerUnit() : null, dofEnabled,
-                isolatedFragment ? fragmentLocalBounds : subjectBounds, this.observer.get('camera.dofDistance'),
-                isolatedFragment ? this.fragmentBoxEntity.getWorldTransform() : undefined);
-            if (hadDof !== this.surfaceFocus.active) this.destroyRenderTargets();
-            if (focusChanged) this.renderNextFrame();
+            // Disabled controls still consume pointer/key deltas during a programmed flight.
+            // Letting them accumulate until the final frame causes a jump on handover.
+            this.cameraControls.update(deltaTime);
+            // Export cameras temporarily leave the view; keep its focus until the view is restored.
+            if (!this.isCapturingCoverImage && !this.isCapturingTopDown) {
+                const hadDof = this.surfaceFocus.active;
+                const dofEnabled = this.observer.get('camera.autoDof') === true &&
+                    Number(this.observer.get('camera.dofStrength')) > 0 &&
+                    this.cameraControls.mode === 'orbit' && !this.orthoCanvas && !this.activeSceneCamera &&
+                    !this.cameraFlyTransition && !this.observer.get('poi.playing') && !this.walkPlacementController.active &&
+                    (!!this.tileManager || this.meshInstances.length > 0);
+                const isolatedFragment = this.observer.get('fragment.enabled') && !this.observer.get('fragment.invert');
+                const subjectBounds = this.selectedNode ? this.selectedFocusBounds :
+                    (dofEnabled && this.tileManager ? this.tileManager.focusBounds : this.dynamicSceneBounds);
+                const focusChanged = this.surfaceFocus.update(this.camera.camera, deltaTime,
+                    dofEnabled ? this.focusMetersPerUnit() : null, dofEnabled,
+                    isolatedFragment ? fragmentLocalBounds : subjectBounds, this.observer.get('camera.dofDistance'),
+                    isolatedFragment ? this.fragmentBoxEntity.getWorldTransform() : undefined);
+                if (hadDof !== this.surfaceFocus.active) this.destroyRenderTargets();
+                if (focusChanged) this.renderNextFrame();
+            }
         }
         if (this.observer.get('debug.tileRecording')) {
             this.tileManager?.setDiagnosticContext(this.tileDiagnosticContext());
@@ -10785,10 +10867,12 @@ class Viewer {
 
         // Surface markers use the camera pose produced above. In particular, a pan marker must
         // move in the same frame as its grabbed point instead of visually trailing by one frame.
-        this.surfacePivotController?.update();
+        if (!xrActive) {
+            this.surfacePivotController?.update();
+        }
 
         // Синхронизируем навигационный куб с ориентацией камеры (только когда он виден).
-        if (this.viewCube && this.viewCube.dom.style.display !== 'none') {
+        if (!xrActive && this.viewCube && this.viewCube.dom.style.display !== 'none') {
             this.viewCube.update(this.camera.getWorldTransform());
         }
 
@@ -10797,12 +10881,12 @@ class Viewer {
         // Обход дерева тайлов идёт каждый кадр, даже когда рендера не будет: он дешёвый, а
         // решение «нужен ли кадр» принимает сам менеджер — по изменению набора видимых
         // тайлов (у приложения `autoRender === false`).
-        const interior = this.observer.get('camera.tilePriority') === 'walk';
+        const interior = xrActive || this.observer.get('camera.tilePriority') === 'walk';
         this.tileManager?.update(interior ? {
             metersPerSceneUnit: Number(this.observer.get('measure.unitScale')) || 1,
             eyeHeight: this.cameraControls.walkEyeHeight,
             deltaTime,
-            includeSupport: this.cameraControls.mode === 'walk',
+            includeSupport: xrActive || this.cameraControls.mode === 'walk',
             regionRadiusMeters: Number(this.observer.get('camera.interiorRadius')) || 8
         } : undefined);
         this.publishTileUiStats();
@@ -11449,6 +11533,14 @@ class Viewer {
             camera.gammaCorrection = GAMMA_NONE;
             camera.toneMapping = TONEMAP_NONE;
             this.multiframe.enabled = false;
+        }
+        if (this.xrController?.active) {
+            this.multiframe.enabled = false;
+            this.destroyRenderTargets();
+            if (this.perfEnabled) {
+                this.perfOnFrameRenderTotalMs += performance.now() - perfStart;
+            }
+            return;
         }
         // rebuild render targets
         this.rebuildRenderTargets();
@@ -12804,7 +12896,9 @@ class Viewer {
 
         // perform multiframe update. returned flag indicates whether more frames
         // are needed.
-        if (this.hasHdrSource() && rt?.colorBuffer && this.hdrOutput) {
+        if (this.xrController?.active) {
+            this.multiframeBusy = false;
+        } else if (this.hasHdrSource() && rt?.colorBuffer && this.hdrOutput) {
             this.hdrOutput.render(rt.colorBuffer, this.observer.get('camera.hdrExposure'), this.observer.get('runtime.hdrActive'), null,
                 !!this.postProcessingFrame, this.orthoCanvas ? null : this.hdrLutOptions(),
                 this.orthoCanvas ? { easu: false, sharpness: 0 } :

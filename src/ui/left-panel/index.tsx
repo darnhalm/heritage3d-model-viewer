@@ -1115,6 +1115,9 @@ class SettingsPanel extends React.Component <{ observerData: ObserverData, setPr
         if (camera.autoDof !== previous.autoDof || camera.dofStrength !== previous.dofStrength || camera.dofDistance !== previous.dofDistance) return true;
         return JSON.stringify(nextProps.observerData.debug) !== JSON.stringify(this.props.observerData.debug) ||
                JSON.stringify(nextProps.observerData.theme) !== JSON.stringify(this.props.observerData.theme) ||
+               JSON.stringify(nextProps.observerData.xr) !== JSON.stringify(this.props.observerData.xr) ||
+               nextProps.observerData.runtime?.xrVrSupported !== this.props.observerData.runtime?.xrVrSupported ||
+               nextProps.observerData.runtime?.xrArSupported !== this.props.observerData.runtime?.xrArSupported ||
                nextProps.observerData.runtime?.activeDeviceType !== this.props.observerData.runtime?.activeDeviceType ||
                nextProps.observerData.runtime?.requestedBackend !== this.props.observerData.runtime?.requestedBackend ||
                nextProps.observerData?.ui?.language !== this.props.observerData?.ui?.language;
@@ -1155,6 +1158,9 @@ class SettingsPanel extends React.Component <{ observerData: ObserverData, setPr
             else window.location.assign(url.href);
         };
 
+        const xrSupported = !!(props.observerData.runtime?.xrVrSupported || props.observerData.runtime?.xrArSupported);
+        const xrData = props.observerData.xr;
+
         return (
             <Panel headerText={t('Display', lang)} id='settings-panel' flexShrink={'0'} flexGrow={'0'} collapsible={false}>
                 {props.observerData.camera.mode !== '2d' && (
@@ -1168,6 +1174,61 @@ class SettingsPanel extends React.Component <{ observerData: ObserverData, setPr
                     label='WebGPU / WebGL 2'
                     value={active === 'webgl'}
                     setProperty={(value: boolean) => switchTo(value ? 'webgl' : 'webgpu')} />
+                {xrSupported && xrData && <>
+                    <Toggle
+                        label={t('Turn vignette (VR)', lang)}
+                        value={xrData.comfortVignette !== false}
+                        setProperty={(value: boolean) => props.setProperty('xr.comfortVignette', value)} />
+                    {xrData.comfortVignette !== false && (
+                        <Slider
+                            label={t('Vignette strength', lang)}
+                            precision={2}
+                            min={0.2}
+                            max={1}
+                            step={0.05}
+                            value={xrData.vignetteStrength ?? 0.75}
+                            setProperty={(value: number) => props.setProperty('xr.vignetteStrength', value)} />
+                    )}
+                    <Select
+                        label={t('VR turn mode', lang)}
+                        type='string'
+                        options={[
+                            { v: 'smooth', t: t('Smooth turn', lang) },
+                            { v: 'snap', t: t('Snap turn', lang) }
+                        ]}
+                        value={xrData.turnMode ?? 'smooth'}
+                        setProperty={(value: string) => props.setProperty('xr.turnMode', value === 'snap' ? 'snap' : 'smooth')} />
+                    {xrData.turnMode === 'snap' ? (
+                        <Select
+                            label={t('Snap angle', lang)}
+                            type='number'
+                            options={[
+                                { v: 30, t: '30°' },
+                                { v: 45, t: '45°' },
+                                { v: 60, t: '60°' },
+                                { v: 90, t: '90°' }
+                            ]}
+                            value={xrData.snapAngle ?? 45}
+                            setProperty={(value: number) => props.setProperty('xr.snapAngle', Number(value) || 45)} />
+                    ) : (
+                        <Slider
+                            label={t('VR turn speed', lang)}
+                            precision={0}
+                            min={30}
+                            max={180}
+                            step={10}
+                            value={xrData.turnSpeed ?? 90}
+                            setProperty={(value: number) => props.setProperty('xr.turnSpeed', value)} />
+                    )}
+                    <Slider
+                        label={t('VR walk speed', lang)}
+                        precision={1}
+                        min={0.5}
+                        max={5}
+                        step={0.1}
+                        value={xrData.moveSpeed ?? 1.8}
+                        setProperty={(value: number) => props.setProperty('xr.moveSpeed', value)} />
+                </>}
                 <Toggle
                     label={t('Grid', lang)}
                     value={debugData?.grid ?? false}

@@ -220,6 +220,11 @@ class PopupButtonControls extends React.Component <{ observerData: ObserverData,
         const showMeasureButton = (!(embed?.enabled) || embed.measure) && !isMobileLayout();
         const showFitButton = !(embed?.enabled) || embed.fit;
         const showFullscreenButton = !(embed?.enabled) || embed.fullscreen;
+        const hasScene = this.props.observerData.scene.nodes !== '[]' || !!this.props.observerData.scene.isTileset;
+        const showVrButton = !!this.props.observerData.runtime?.xrVrSupported && hasScene;
+        const showMrButton = !!this.props.observerData.runtime?.xrArSupported && hasScene;
+        const xrNeedsReload = !!this.props.observerData.runtime?.xrNeedsWebGLReload;
+        const xrPrompt = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('xrPrompt') : null;
         const image = cameraMode === '2d';
         const hd = image ? this.props.observerData.scene.imageHd : this.props.observerData.camera.hq;
         const showHdButton = !(embed?.enabled) || embed.hd;
@@ -344,6 +349,26 @@ class PopupButtonControls extends React.Component <{ observerData: ObserverData,
                                 this.props.setProperty('camera.mode', mode);
                             }
                         }}
+                    />
+                ))}</React.Fragment>}
+                {showVrButton && <React.Fragment key='vr'>{wrap(t(xrNeedsReload ? 'Switch to WebGL 2 for VR' : 'Enter VR', lang), (
+                    <Button
+                        text='VR'
+                        class={['popup-button', 'xr-launch-button', ...(xrPrompt === 'vr' ? ['xr-prompt'] : [])]}
+                        id='vr-button'
+                        width={40}
+                        height={40}
+                        onClick={() => window.viewer?.startXr?.('vr')}
+                    />
+                ))}</React.Fragment>}
+                {showMrButton && <React.Fragment key='mr'>{wrap(t(xrNeedsReload ? 'Switch to WebGL 2 for MR' : 'Enter MR (Passthrough)', lang), (
+                    <Button
+                        text='MR'
+                        class={['popup-button', 'xr-launch-button', ...(xrPrompt === 'mr' ? ['xr-prompt'] : [])]}
+                        id='mr-button'
+                        width={40}
+                        height={40}
+                        onClick={() => window.viewer?.startXr?.('mr')}
                     />
                 ))}</React.Fragment>}
                 {showFullscreenButton && <React.Fragment key='fullscreen'>{wrap(this.props.observerData.ui.fullscreen ? t('Exit fullscreen', lang) : t('Fullscreen', lang), (

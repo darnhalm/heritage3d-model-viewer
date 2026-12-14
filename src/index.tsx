@@ -383,7 +383,20 @@ const observerData: ObserverData = {
         gsplatRenderer: '',
         viewportWidth: 0,
         viewportHeight: 0,
-        cameraDistance: 0
+        cameraDistance: 0,
+        xrVrSupported: false,
+        xrArSupported: false,
+        xrActive: false,
+        xrMode: null,
+        xrNeedsWebGLReload: false
+    },
+    xr: {
+        comfortVignette: true,
+        vignetteStrength: 0.75,
+        turnMode: 'smooth',
+        snapAngle: 45,
+        moveSpeed: 1.8,
+        turnSpeed: 90
     },
     poi: {
         enabled: false,

@@ -1,0 +1,536 @@
+import type { Observer } from '@playcanvas/observer';
+import {
+    DEVICETYPE_WEBGL2,
+    LAYERID_SKYBOX,
+    XRHAND_LEFT,
+    XRHAND_RIGHT,
+    XRSPACE_LOCAL,
+    XRSPACE_LOCALFLOOR,
+    XRTYPE_AR,
+    XRTYPE_VR,
+    Color,
+    Entity,
+    Quat,
+    Vec3,
+    XrManager,
+    type AppBase,
+    type BoundingBox,
+    type XrInputSource
+} from 'playcanvas';
+
+import { XrTeleportHelper, type WalkSurfaceProbeFn } from './xr-teleport';
+import { XrComfortVignette } from './xr-vignette';
+
+export type XrSessionMode = 'vr' | 'mr';
+
+type XrControllerOptions = {
+    app: AppBase;
+    observer: Observer;
+    camera: Entity;
+    vrOrigin: Entity;
+    probeWalkSurface: WalkSurfaceProbeFn;
+    getSceneBounds: () => BoundingBox;
+    getEyeHeight: () => number;
+    getMetersPerSceneUnit: () => number;
+    isWalkMode: () => boolean;
+    onSessionStart: (mode: XrSessionMode) => void;
+    onSessionEnd: () => void;
+    onError: (message: string) => void;
+};
+
+const STICK_DEADZONE = 0.18;
+const SNAP_HIGH_THRESHOLD = 0.65;
+const SNAP_LOW_THRESHOLD = 0.35;
+const WALK_STEP_HEIGHT_METERS = 0.45;
+const WALK_RADIUS_METERS = 0.3;
+const MIN_WALKABLE_NORMAL_Y = 0.35;
+const MAX_WALL_NORMAL_Y = 0.55;
+
+const tmpForward = new Vec3();
+const tmpRight = new Vec3();
+const tmpMove = new Vec3();
+const tmpHeadWorld = new Vec3();
+const tmpProbeOrigin = new Vec3();
+const tmpOriginPos = new Vec3();
+const tmpRotQuat = new Quat();
+const tmpRayOrigin = new Vec3();
+const tmpRayDir = new Vec3();
+const DOWN = new Vec3(0, -1, 0);
+
+const applyStickDeadzone = (value: number) => {
+    const abs = Math.abs(value);
+    if (abs < STICK_DEADZONE) return 0;
+    return Math.sign(value) * ((abs - STICK_DEADZONE) / (1 - STICK_DEADZONE));
+};
+
+const readStickAxes = (source: XrInputSource | null): { x: number; y: number } => {
+    const axes = source?.gamepad?.axes;
+    if (!axes || axes.length < 2) return { x: 0, y: 0 };
+    // Standard Quest Touch Plus ("xr-standard") places primary thumbstick at axes[2], axes[3].
+    const ix = axes.length >= 4 ? 2 : 0;
+    const iy = axes.length >= 4 ? 3 : 1;
+    return {
+        x: applyStickDeadzone(axes[ix] ?? 0),
+        y: applyStickDeadzone(axes[iy] ?? 0)
+    };
+};
+
+const isButtonPressed = (source: XrInputSource | null, index: number): boolean => {
+    const btn = source?.gamepad?.buttons?.[index];
+    return !!btn && (btn.pressed || btn.value > 0.5);
+};
+
+/**
+ * Meta Quest 3 WebXR controller supporting both VR (`immersive-vr`) and
+ * colour Passthrough MR (`immersive-ar`) over a shared `vrOrigin -> camera` rig.
+ */
+export class XrSessionController {
+    private readonly opts: XrControllerOptions;
+
+    private readonly vignette: XrComfortVignette;
+
+    private readonly teleport: XrTeleportHelper;
+
+    private nativeVrAvailable = false;
+
+    private nativeArAvailable = false;
+
+    private webglVrAvailable = false;
+
+    private webglArAvailable = false;
+
+    private activeMode: XrSessionMode | null = null;
+
+    private pendingMode: XrSessionMode | null = null;
+
+    private snapReady = true;
+
+    private wasTriggerHeld = false;
+
+    private wasExitButtonHeld = false;
+
+    private teleportCandidate: Vec3 | null = null;
+
+    private savedSkyboxLayerEnabled = true;
+
+    private savedCameraClearColor = new Color(0, 0, 0, 0);
+
+    private savedWrapperBg = '';
+
+    private disposed = false;
+
+    constructor(opts: XrControllerOptions) {
+        this.opts = opts;
+        this.vignette = new XrComfortVignette(opts.app, opts.camera);
+        this.teleport = new XrTeleportHelper(opts.app);
+
+        const xr = opts.app.xr;
+        if (!xr) return;
+
+        this.nativeVrAvailable = xr.isAvailable(XRTYPE_VR);
+        this.nativeArAvailable = xr.isAvailable(XRTYPE_AR);
+
+        xr.on(`available:${XRTYPE_VR}`, (available: boolean) => {
+            this.nativeVrAvailable = available;
+            this.syncSupportObserver();
+        });
+        xr.on(`available:${XRTYPE_AR}`, (available: boolean) => {
+            this.nativeArAvailable = available;
+            this.syncSupportObserver();
+        });
+
+        // Probe WebGL 2 WebXR support asynchronously so Quest 3 running in default
+        // WebGPU mode (without XRGPUBinding) still surfaces VR/MR buttons and can reload to ?webgl.
+        this.probeWebGLSupport().catch(() => {});
+
+        xr.on('start', () => {
+            if (this.disposed) return;
+            const mode: XrSessionMode = xr.type === XRTYPE_AR ? 'mr' : (this.pendingMode ?? 'vr');
+            this.pendingMode = null;
+            this.activeMode = mode;
+            this.snapReady = true;
+            this.wasTriggerHeld = false;
+            this.wasExitButtonHeld = false;
+            this.teleportCandidate = null;
+            this.vignette.reset();
+
+            this.applyModeVisuals(mode);
+            this.placeRigAtStart(mode);
+
+            this.opts.observer.set('runtime.xrActive', true);
+            this.opts.observer.set('runtime.xrMode', mode);
+            this.opts.onSessionStart(mode);
+        });
+
+        xr.on('end', () => {
+            if (this.disposed) return;
+            this.activeMode = null;
+            this.pendingMode = null;
+            this.teleport.clear();
+            this.vignette.reset();
+            this.restoreVisuals();
+            this.resetRigTransform();
+
+            this.opts.observer.set('runtime.xrActive', false);
+            this.opts.observer.set('runtime.xrMode', null);
+            this.opts.onSessionEnd();
+        });
+
+        this.syncSupportObserver();
+    }
+
+    get active(): boolean {
+        return this.activeMode !== null && !!this.opts.app.xr?.active;
+    }
+
+    get mode(): XrSessionMode | null {
+        return this.activeMode;
+    }
+
+    private async probeWebGLSupport() {
+        try {
+            const [vr, ar] = await Promise.all([
+                XrManager.isDeviceSupported(DEVICETYPE_WEBGL2, XRTYPE_VR),
+                XrManager.isDeviceSupported(DEVICETYPE_WEBGL2, XRTYPE_AR)
+            ]);
+            if (this.disposed) return;
+            this.webglVrAvailable = vr;
+            this.webglArAvailable = ar;
+            this.syncSupportObserver();
+        } catch {
+            // WebXR unavailable in this browser.
+        }
+    }
+
+    private syncSupportObserver() {
+        const isWebGPU = this.opts.app.graphicsDevice.isWebGPU;
+        const vrSupported = this.nativeVrAvailable || (isWebGPU && this.webglVrAvailable);
+        const arSupported = this.nativeArAvailable || (isWebGPU && this.webglArAvailable);
+        this.opts.observer.set('runtime.xrVrSupported', vrSupported);
+        this.opts.observer.set('runtime.xrArSupported', arSupported);
+        this.opts.observer.set('runtime.xrNeedsWebGLReload',
+            isWebGPU && ((!this.nativeVrAvailable && this.webglVrAvailable) || (!this.nativeArAvailable && this.webglArAvailable)));
+    }
+
+    /**
+     * Launch VR (`immersive-vr`) or Quest 3 Passthrough MR (`immersive-ar`).
+     * Must be invoked from a direct user gesture (button click).
+     *
+     * @param mode - Target XR session mode (`vr` or `mr`).
+     */
+    start(mode: XrSessionMode) {
+        const xr = this.opts.app.xr;
+        if (!xr || this.active) return;
+
+        const xrType = mode === 'mr' ? XRTYPE_AR : XRTYPE_VR;
+        const nativeAvailable = mode === 'mr' ? this.nativeArAvailable : this.nativeVrAvailable;
+        const webglAvailable = mode === 'mr' ? this.webglArAvailable : this.webglVrAvailable;
+
+        if (!nativeAvailable) {
+            if (this.opts.app.graphicsDevice.isWebGPU && webglAvailable) {
+                const nextUrl = new URL(window.location.href);
+                nextUrl.searchParams.delete('webgpu');
+                nextUrl.searchParams.set('webgl', '1');
+                nextUrl.searchParams.set('xrPrompt', mode);
+                window.location.assign(nextUrl.toString());
+                return;
+            }
+            this.opts.onError('WebXR is not supported on this device.');
+            return;
+        }
+
+        const cam = this.opts.camera.camera;
+        if (!cam) return;
+
+        this.pendingMode = mode;
+        const startSession = (spaceType: string, allowLocalFallback: boolean) => {
+            xr.start(cam, xrType, spaceType, {
+                optionalFeatures: ['hand-tracking'],
+                callback: (err: Error | null) => {
+                    if (!err) return;
+                    if (allowLocalFallback && spaceType === XRSPACE_LOCALFLOOR) {
+                        startSession(XRSPACE_LOCAL, false);
+                        return;
+                    }
+                    this.pendingMode = null;
+                    this.opts.onError(err.message || 'Failed to start WebXR session.');
+                }
+            });
+        };
+
+        startSession(XRSPACE_LOCALFLOOR, true);
+    }
+
+    end() {
+        this.opts.app.xr?.end();
+    }
+
+    private applyModeVisuals(mode: XrSessionMode) {
+        const skyboxLayer = this.opts.app.scene.layers.getLayerById(LAYERID_SKYBOX);
+        this.savedSkyboxLayerEnabled = skyboxLayer?.enabled ?? true;
+
+        const cam = this.opts.camera.camera;
+        if (cam) {
+            this.savedCameraClearColor.copy(cam.clearColor);
+        }
+        const wrapper = document.getElementById('canvas-wrapper');
+        this.savedWrapperBg = wrapper?.style.backgroundColor ?? '';
+
+        if (mode === 'mr') {
+            if (skyboxLayer) skyboxLayer.enabled = false;
+            if (cam) cam.clearColor = new Color(0, 0, 0, 0);
+            if (wrapper) wrapper.style.backgroundColor = 'transparent';
+        }
+    }
+
+    private restoreVisuals() {
+        const skyboxLayer = this.opts.app.scene.layers.getLayerById(LAYERID_SKYBOX);
+        if (skyboxLayer) {
+            skyboxLayer.enabled = this.savedSkyboxLayerEnabled;
+        }
+        const cam = this.opts.camera.camera;
+        if (cam) {
+            cam.clearColor = this.savedCameraClearColor.clone();
+        }
+        const wrapper = document.getElementById('canvas-wrapper');
+        if (wrapper) {
+            wrapper.style.backgroundColor = this.savedWrapperBg;
+        }
+    }
+
+    private resetRigTransform() {
+        this.opts.vrOrigin.setLocalPosition(0, 0, 0);
+        this.opts.vrOrigin.setLocalEulerAngles(0, 0, 0);
+    }
+
+    private placeRigAtStart(mode: XrSessionMode) {
+        const camWorldPos = this.opts.camera.getPosition().clone();
+        const camForward = this.opts.camera.forward.clone();
+        const yaw = Math.atan2(-camForward.x, -camForward.z) * (180 / Math.PI);
+        const eyeHeight = this.opts.getEyeHeight();
+        const bounds = this.opts.getSceneBounds();
+        const farClip = Math.max(100, this.opts.camera.camera?.farClip ?? 1000);
+
+        let floorPoint: Vec3 | null = null;
+
+        if (this.opts.isWalkMode()) {
+            const down = this.opts.probeWalkSurface(camWorldPos, DOWN, eyeHeight * 2.5);
+            floorPoint = down ? down.point : new Vec3(camWorldPos.x, camWorldPos.y - eyeHeight, camWorldPos.z);
+        } else {
+            const down = this.opts.probeWalkSurface(camWorldPos, DOWN, farClip);
+            if (down && Math.abs(down.normal.y) >= MIN_WALKABLE_NORMAL_Y) {
+                floorPoint = down.point;
+            } else {
+                const forwardHit = this.opts.probeWalkSurface(camWorldPos, camForward, farClip);
+                if (forwardHit && Math.abs(forwardHit.normal.y) >= MIN_WALKABLE_NORMAL_Y) {
+                    floorPoint = forwardHit.point;
+                }
+            }
+        }
+
+        if (!floorPoint) {
+            const units = 1 / Math.max(1e-6, this.opts.getMetersPerSceneUnit());
+            const center = bounds.center;
+            const extents = bounds.halfExtents;
+            if (mode === 'mr') {
+                // Stand ~1.5 m in front of the model at floor level for room-scale MR inspection.
+                const offset = Math.max(1.5 * units, Math.min(3 * units, extents.length() * 1.4));
+                floorPoint = new Vec3(center.x, bounds.getMin().y, center.z + offset);
+            } else {
+                floorPoint = new Vec3(center.x, bounds.getMin().y, center.z);
+            }
+        }
+
+        // In XRSPACE_LOCALFLOOR, the headset's local Y equals the user's real height above floor.
+        // Putting vrOrigin.y at the virtual floor aligns physical and virtual floors 1:1.
+        this.opts.vrOrigin.setPosition(floorPoint.x, floorPoint.y, floorPoint.z);
+        this.opts.vrOrigin.setEulerAngles(0, yaw, 0);
+    }
+
+    /**
+     * Per-frame Quest 3 Touch Plus locomotion, turning, floor clamping, teleport, and vignette.
+     *
+     * @param dt - Frame delta time in seconds.
+     */
+    update(dt: number) {
+        if (!this.active) return;
+
+        const xr = this.opts.app.xr;
+        const stepDt = Math.max(0, Math.min(0.1, dt));
+        const units = 1 / Math.max(1e-6, this.opts.getMetersPerSceneUnit());
+
+        let leftSource: XrInputSource | null = null;
+        let rightSource: XrInputSource | null = null;
+        for (const source of xr.input.inputSources) {
+            if (source.handedness === XRHAND_LEFT) leftSource = source;
+            else if (source.handedness === XRHAND_RIGHT) rightSource = source;
+        }
+
+        // B (right) or Y (left) exits VR/MR cleanly.
+        const exitHeld = isButtonPressed(rightSource, 5) || isButtonPressed(leftSource, 5);
+        if (exitHeld && !this.wasExitButtonHeld) {
+            this.wasExitButtonHeld = true;
+            this.end();
+            return;
+        }
+        this.wasExitButtonHeld = exitHeld;
+
+        // 1. Turning (Right thumbstick X) + comfort vignette rate tracking.
+        const rightStick = readStickAxes(rightSource);
+        const turnMode = this.opts.observer.get('xr.turnMode') === 'snap' ? 'snap' : 'smooth';
+        const turnSpeed = Math.max(20, Math.min(220, Number(this.opts.observer.get('xr.turnSpeed')) || 90));
+        const snapAngle = Math.max(15, Math.min(90, Number(this.opts.observer.get('xr.snapAngle')) || 45));
+
+        let yawDeltaDeg = 0;
+        let angularRateDegPerSec = 0;
+
+        if (turnMode === 'smooth') {
+            if (Math.abs(rightStick.x) > 0) {
+                angularRateDegPerSec = -rightStick.x * turnSpeed;
+                yawDeltaDeg = angularRateDegPerSec * stepDt;
+            }
+        } else {
+            const absX = Math.abs(rightStick.x);
+            if (this.snapReady && absX >= SNAP_HIGH_THRESHOLD) {
+                yawDeltaDeg = -Math.sign(rightStick.x) * snapAngle;
+                this.snapReady = false;
+                this.vignette.pulse(0.65);
+            } else if (!this.snapReady && absX <= SNAP_LOW_THRESHOLD) {
+                this.snapReady = true;
+            }
+        }
+
+        if (Math.abs(yawDeltaDeg) > 1e-5) {
+            this.rotateRigAroundHead(yawDeltaDeg);
+        }
+
+        // 2. Walking (Left thumbstick X/Y) constrained to walkable tiles/meshes.
+        const leftStick = readStickAxes(leftSource);
+        const moveSpeed = Math.max(0.4, Math.min(6, Number(this.opts.observer.get('xr.moveSpeed')) || 1.8));
+
+        if (Math.hypot(leftStick.x, leftStick.y) > 0) {
+            this.applyWalkStep(leftStick.x, leftStick.y, moveSpeed * units * stepDt, units);
+        }
+
+        // 3. Teleport (hold Right Trigger to aim, release on valid floor to jump).
+        const triggerHeld = isButtonPressed(rightSource, 0);
+        if (triggerHeld && rightSource) {
+            tmpRayOrigin.copy(rightSource.getOrigin());
+            tmpRayDir.copy(rightSource.getDirection()).normalize();
+            this.teleportCandidate = this.teleport.aim(
+                tmpRayOrigin,
+                tmpRayDir,
+                this.opts.getMetersPerSceneUnit(),
+                this.opts.probeWalkSurface
+            );
+        } else {
+            if (this.wasTriggerHeld && this.teleportCandidate) {
+                this.teleportHeadToFloor(this.teleportCandidate);
+                this.vignette.pulse(0.55);
+            }
+            this.teleport.clear();
+            this.teleportCandidate = null;
+        }
+        this.wasTriggerHeld = triggerHeld;
+
+        // 4. Comfort vignette driven by turn angular speed (and snap/teleport pulses).
+        const vignetteEnabled = this.opts.observer.get('xr.comfortVignette') !== false;
+        const vignetteStrength = Number(this.opts.observer.get('xr.vignetteStrength') ?? 0.75);
+        this.vignette.update(angularRateDegPerSec, stepDt, vignetteEnabled, vignetteStrength);
+    }
+
+    private rotateRigAroundHead(yawDeltaDeg: number) {
+        tmpHeadWorld.copy(this.opts.camera.getPosition());
+        tmpOriginPos.copy(this.opts.vrOrigin.getPosition());
+        tmpOriginPos.sub(tmpHeadWorld);
+        tmpRotQuat.setFromEulerAngles(0, yawDeltaDeg, 0);
+        tmpRotQuat.transformVector(tmpOriginPos, tmpOriginPos);
+        tmpOriginPos.add(tmpHeadWorld);
+        this.opts.vrOrigin.setPosition(tmpOriginPos);
+        this.opts.vrOrigin.rotate(0, yawDeltaDeg, 0);
+    }
+
+    private applyWalkStep(stickX: number, stickY: number, distance: number, units: number) {
+        // Project head forward onto horizontal XZ plane.
+        tmpForward.copy(this.opts.camera.forward);
+        tmpForward.y = 0;
+        if (tmpForward.lengthSq() < 1e-6) {
+            tmpForward.copy(this.opts.vrOrigin.forward);
+            tmpForward.y = 0;
+        }
+        tmpForward.normalize();
+
+        tmpRight.cross(tmpForward, Vec3.UP).normalize();
+
+        // Standard gamepad stick Y is -1 when pushed forward.
+        tmpMove.copy(tmpForward).mulScalar(-stickY).add(tmpRight.clone().mulScalar(stickX));
+        const len = tmpMove.length();
+        if (len < 1e-6) return;
+        tmpMove.mulScalar(distance / Math.max(1, len));
+
+        const stepDist = tmpMove.length();
+        const walkRadius = WALK_RADIUS_METERS * units;
+        const stepHeight = WALK_STEP_HEIGHT_METERS * units;
+        const eyeHeight = this.opts.getEyeHeight();
+
+        tmpHeadWorld.copy(this.opts.camera.getPosition());
+        tmpOriginPos.copy(this.opts.vrOrigin.getPosition());
+
+        // Waist-level obstacle check against near-vertical faces.
+        tmpProbeOrigin.set(tmpHeadWorld.x, Math.max(tmpOriginPos.y + stepHeight + 0.1 * units, tmpHeadWorld.y - eyeHeight * 0.45), tmpHeadWorld.z);
+        const obstacle = this.opts.probeWalkSurface(tmpProbeOrigin, tmpMove.clone().normalize(), stepDist + walkRadius);
+        if (obstacle && Math.abs(obstacle.normal.y) < MAX_WALL_NORMAL_Y && obstacle.distance <= stepDist + walkRadius) {
+            // Slide along wall normal instead of getting stuck abruptly.
+            const dot = tmpMove.x * obstacle.normal.x + tmpMove.z * obstacle.normal.z;
+            if (dot < 0) {
+                tmpMove.x -= obstacle.normal.x * dot;
+                tmpMove.z -= obstacle.normal.z * dot;
+            }
+        }
+
+        const nextHeadX = tmpHeadWorld.x + tmpMove.x;
+        const nextHeadZ = tmpHeadWorld.z + tmpMove.z;
+        const currentFloorY = tmpOriginPos.y;
+
+        tmpProbeOrigin.set(nextHeadX, currentFloorY + stepHeight + 0.5 * units, nextHeadZ);
+        const maxDrop = stepHeight + 0.5 * units + Math.max(eyeHeight, 2 * units);
+        const floor = this.opts.probeWalkSurface(tmpProbeOrigin, DOWN, maxDrop);
+
+        if (!floor || Math.abs(floor.normal.y) < MIN_WALKABLE_NORMAL_Y) {
+            // Do not step off into unstreamed tile void or steep cliffs.
+            return;
+        }
+        if (floor.point.y > currentFloorY + stepHeight + 1e-4) {
+            // Too steep/high step to climb.
+            return;
+        }
+
+        this.opts.vrOrigin.setPosition(
+            tmpOriginPos.x + tmpMove.x,
+            floor.point.y,
+            tmpOriginPos.z + tmpMove.z
+        );
+    }
+
+    private teleportHeadToFloor(targetPoint: Vec3) {
+        tmpHeadWorld.copy(this.opts.camera.getPosition());
+        tmpOriginPos.copy(this.opts.vrOrigin.getPosition());
+        const offsetX = tmpHeadWorld.x - tmpOriginPos.x;
+        const offsetZ = tmpHeadWorld.z - tmpOriginPos.z;
+        this.opts.vrOrigin.setPosition(
+            targetPoint.x - offsetX,
+            targetPoint.y,
+            targetPoint.z - offsetZ
+        );
+    }
+
+    destroy() {
+        if (this.disposed) return;
+        if (this.active) {
+            this.end();
+        }
+        this.disposed = true;
+        this.teleport.destroy();
+        this.vignette.destroy();
+    }
+}

@@ -515,7 +515,8 @@ class App extends React.Component<{ observer: Observer }> {
         const activePoiIndex = poiList.findIndex(poi => String(poi.id) === activePoiId);
         const currentPoiIndex = activePoiIndex >= 0 ? activePoiIndex : (poiList.length > 0 ? 0 : -1);
         const currentPoi = currentPoiIndex >= 0 ? poiList[currentPoiIndex] : null;
-        const showLeftPanel = !(embed?.enabled && !embed?.panel);
+        const xrActive = !!this.state?.runtime?.xrActive;
+        const showLeftPanel = !xrActive && !(embed?.enabled && !embed?.panel);
         const activePopup = this.state.ui.active;
         const showViewerBackdrop = this.state.scene.nodes !== '[]' && (activePopup === 'info' || activePopup === 'view');
         const showLoadControls = !embed?.enabled && (this.state?.ui?.cta ?? true);
@@ -527,11 +528,11 @@ class App extends React.Component<{ observer: Observer }> {
         const fragmentBusy = !!(this.state?.fragment?.selecting || this.state?.fragment?.initialized ||
             this.state?.fragment?.enabled);
         const crowdedByFragment = fragmentBusy && isMobileLayout();
-        const showPoiPlayer = poiList.length > 0 && !(embed?.enabled && !embed?.tour) && !crowdedByFragment;
+        const showPoiPlayer = !xrActive && poiList.length > 0 && !(embed?.enabled && !embed?.tour) && !crowdedByFragment;
         const poiMarkersVisible = this.state.ui.poiMarkersVisible;
-        const showPoiTimeline = !embed?.enabled && !!this.state?.poi?.enabled;
+        const showPoiTimeline = !xrActive && !embed?.enabled && !!this.state?.poi?.enabled;
         // Переключатель проекции живёт под навигационным кубом и показывается вместе с ним.
-        const showProjectionToggle = !!this.state?.camera?.viewCube;
+        const showProjectionToggle = !xrActive && !!this.state?.camera?.viewCube;
         const orthographic = !!this.state?.camera?.ortho;
         const showLoadProgressBackdrop = !!this.state?.ui?.spinner;
         const loadProgressBackdropColor = this.state?.ui?.loadingBackgroundReady && this.state?.skybox?.background === 'Solid Color' ?
@@ -726,7 +727,7 @@ class App extends React.Component<{ observer: Observer }> {
                         )}
                     </div>
                 )}
-                <PopupPanel observerData={this.state} setProperty={this._setStateProperty} />
+                {!xrActive && <PopupPanel observerData={this.state} setProperty={this._setStateProperty} />}
                 <ErrorBox observerData={this.state} setProperty={this._setStateProperty} />
                 <WarningsBox observerData={this.state} setProperty={this._setStateProperty} />
                 {showLoadProgressBackdrop && (

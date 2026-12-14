@@ -590,7 +590,19 @@ export const translations: Record<Lang, Record<string, string>> = {
         'Tour: Metadata body': 'Fill in Dublin Core fields (title, author, description, rights…). This metadata is shown in the Info panel next to the model.',
         'Tour: Export title': 'Step 8. Save settings',
         'Tour: Export body': 'Export all your choices as a settings file. If you put it next to the model, the viewer will load these settings automatically.',
-        'Tour: Help button': 'Show the tour again'
+        'Tour: Help button': 'Show the tour again',
+        'Enter VR': 'Enter VR',
+        'Enter MR (Passthrough)': 'Enter MR (Passthrough)',
+        'Switch to WebGL 2 for VR': 'Switch to WebGL 2 for VR',
+        'Switch to WebGL 2 for MR': 'Switch to WebGL 2 for MR',
+        'Turn vignette (VR)': 'Turn vignette (VR)',
+        'Vignette strength': 'Vignette strength',
+        'VR turn mode': 'VR turn mode',
+        'Smooth turn': 'Smooth',
+        'Snap turn': 'Snap',
+        'Snap angle': 'Snap angle',
+        'VR turn speed': 'Turn speed (°/s)',
+        'VR walk speed': 'VR walk speed (m/s)'
     },
     ru: {
         'Load HDR surface': 'Загрузить HDR-поверхность',
@@ -1181,7 +1193,19 @@ export const translations: Record<Lang, Record<string, string>> = {
         'Tour: Metadata body': 'Заполните поля Dublin Core (название, автор, описание, права…). Эти данные будут показаны в панели «Информация» рядом с моделью.',
         'Tour: Export title': 'Шаг 8. Сохраните файл настроек',
         'Tour: Export body': 'Экспортируйте все выбранные настройки в файл. Если положить его рядом с моделью — просмотрщик подхватит эти настройки автоматически при загрузке.',
-        'Tour: Help button': 'Показать тур снова'
+        'Tour: Help button': 'Показать тур снова',
+        'Enter VR': 'Войти в VR',
+        'Enter MR (Passthrough)': 'Войти в MR (сквозная камера)',
+        'Switch to WebGL 2 for VR': 'Переключиться на WebGL 2 для VR',
+        'Switch to WebGL 2 for MR': 'Переключиться на WebGL 2 для MR',
+        'Turn vignette (VR)': 'Затемнение при поворотах (VR)',
+        'Vignette strength': 'Сила затемнения',
+        'VR turn mode': 'Поворот в VR',
+        'Smooth turn': 'Плавный',
+        'Snap turn': 'Дискретный',
+        'Snap angle': 'Шаг поворота',
+        'VR turn speed': 'Скорость поворота (°/с)',
+        'VR walk speed': 'Скорость ходьбы VR (м/с)'
     },
     zh: {
         'Load HDR surface': '加载 HDR 表面',
@@ -1765,7 +1789,19 @@ export const translations: Record<Lang, Record<string, string>> = {
         'Tour: Metadata body': '填写 Dublin Core 字段（标题、作者、描述、版权……）。这些信息会显示在模型旁的“信息”面板中。',
         'Tour: Export title': '第 8 步：保存设置文件',
         'Tour: Export body': '将所选设置导出为文件。如果把它放在模型旁边，查看器将在加载时自动读取这些设置。',
-        'Tour: Help button': '再次显示教程'
+        'Tour: Help button': '再次显示教程',
+        'Enter VR': '进入 VR',
+        'Enter MR (Passthrough)': '进入 MR（透视）',
+        'Switch to WebGL 2 for VR': '切换到 WebGL 2 以启用 VR',
+        'Switch to WebGL 2 for MR': '切换到 WebGL 2 以启用 MR',
+        'Turn vignette (VR)': '转向暗角舒适模式 (VR)',
+        'Vignette strength': '暗角强度',
+        'VR turn mode': 'VR 转向方式',
+        'Smooth turn': '平滑转向',
+        'Snap turn': '分段转向',
+        'Snap angle': '分段角度',
+        'VR turn speed': '转向速度 (°/s)',
+        'VR walk speed': 'VR 行走速度 (m/s)'
     }
 };
 

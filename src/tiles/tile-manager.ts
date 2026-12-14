@@ -21,7 +21,7 @@
 import {
     BoundingBox, Entity, Frustum, Layer, Mat4, PROJECTION_ORTHOGRAPHIC, Quat, SEMANTIC_TEXCOORD0, SORTMODE_MANUAL, StandardMaterial, Vec3,
     FILTER_NEAREST, FILTER_LINEAR, FILTER_LINEAR_MIPMAP_LINEAR,
-    type AppBase, type CameraComponent, type MeshInstance, type RenderComponent, type Texture
+    type AppBase, type BoundingSphere, type CameraComponent, type MeshInstance, type RenderComponent, type Texture
 } from 'playcanvas';
 
 import { StreamedClayMaterials } from '../clay-material';
@@ -656,6 +656,15 @@ export class TileManager {
 
 
     private frustum = new Frustum();
+
+    private xrFrustums: Frustum[] = [];
+
+    private isSphereInFrustum(sphere: BoundingSphere): boolean {
+        if (this.xrFrustums.length > 0) {
+            return this.xrFrustums.some(f => f.containsSphere(sphere) !== 0);
+        }
+        return this.frustum.containsSphere(sphere) !== 0;
+    }
 
     /**
      * Заморозка отбора: пока `true`, фрустум и параметры камеры в `update` не
@@ -1301,12 +1310,29 @@ export class TileManager {
         // На заморозке держим фрустум и параметры камеры с момента заморозки: обход считает
         // ошибку и отбор от «первой» камеры, а живую можно свободно двигать.
         if (!this.frozen) {
-            tmpMat.mul2(cameraComponent.projectionMatrix, cameraComponent.viewMatrix);
-            this.frustum.setFromMat4(tmpMat);
+            const xrViews = cameraComponent.camera?.xrActive ? cameraComponent.camera.xrViews : null;
+            if (xrViews && xrViews.length > 0) {
+                while (this.xrFrustums.length < xrViews.length) {
+                    this.xrFrustums.push(new Frustum());
+                }
+                this.xrFrustums.length = xrViews.length;
+                for (let i = 0; i < xrViews.length; i++) {
+                    this.xrFrustums[i].setFromMat4(xrViews[i].projViewOffMat);
+                }
+                this.frustum.setFromMat4(xrViews[0].projViewOffMat);
+                this.view.cameraPos.copy(this.camera.getPosition());
+                this.view.viewportHeight = xrViews[0].viewport.w > 0 ? xrViews[0].viewport.w : this.renderHeight();
+                const p11 = Math.abs(xrViews[0].projMat.data[5]);
+                this.view.sseDenominator = p11 > 1e-6 ? 2 / p11 : 2 * Math.tan(0.5 * verticalFovRadians(cameraComponent));
+            } else {
+                this.xrFrustums.length = 0;
+                tmpMat.mul2(cameraComponent.projectionMatrix, cameraComponent.viewMatrix);
+                this.frustum.setFromMat4(tmpMat);
 
-            this.view.cameraPos.copy(this.camera.getPosition());
-            this.view.viewportHeight = this.renderHeight();
-            this.view.sseDenominator = 2 * Math.tan(0.5 * verticalFovRadians(cameraComponent));
+                this.view.cameraPos.copy(this.camera.getPosition());
+                this.view.viewportHeight = this.renderHeight();
+                this.view.sseDenominator = 2 * Math.tan(0.5 * verticalFovRadians(cameraComponent));
+            }
         }
 
         // Память меряется до обхода: обход обязан идти уже с поправленным порогом, иначе
@@ -1419,7 +1445,7 @@ export class TileManager {
         let visible: Set<Tile> | undefined;
         for (const tile of this.walking.surroundings) {
             if (tile.state !== TILE_READY || !this.walking.protectedTiles.has(tile) ||
-                tile.lastUsedFrame === this.frame || !tile.obb || this.frustum.containsSphere(tile.obb.sphere) ||
+                tile.lastUsedFrame === this.frame || !tile.obb || this.isSphereInFrustum(tile.obb.sphere) ||
                 distanceToObb(tile.obb, this.view.cameraPos) > this.interiorSphereRadius ||
                 !this.intersectsClipBox(tile) || this.lodIsolate !== null && tile.depth !== this.lodIsolate ||
                 tile.depth < this.minimumRenderableDepth) continue;
@@ -1446,7 +1472,7 @@ export class TileManager {
         }
         // The view and the bounded 360° traversal share the same radial limit.
         // Only the view decides when visible REPLACE children can replace a parent.
-        tile.inFrustum = !tile.obb || this.frustum.containsSphere(tile.obb.sphere) !== 0;
+        tile.inFrustum = !tile.obb || this.isSphereInFrustum(tile.obb.sphere);
         if (!tile.inFrustum) return true;
         const distance = tile.obb ? distanceToObb(tile.obb, this.view.cameraPos) : 0;
         if (this.interiorSphereRadius !== null && distance > this.interiorSphereRadius) return true;
