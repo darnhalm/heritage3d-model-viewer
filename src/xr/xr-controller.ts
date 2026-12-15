@@ -19,6 +19,8 @@ import {
 } from 'playcanvas';
 
 import { XrHandsVisuals } from './xr-hands';
+import { XrLookDownMap } from './xr-map';
+import { XrRulerTool } from './xr-ruler';
 import { XrTeleportHelper, type WalkSurfaceProbeFn } from './xr-teleport';
 import { XrComfortVignette } from './xr-vignette';
 import { XrWristMenu, type XrPoiTarget } from './xr-wrist-menu';
@@ -92,11 +94,21 @@ export class XrSessionController {
 
     private readonly hands: XrHandsVisuals;
 
+    private readonly ruler: XrRulerTool;
+
+    private readonly lookDownMap: XrLookDownMap;
+
     private readonly wristMenu: XrWristMenu;
 
     private readonly vignette: XrComfortVignette;
 
     private readonly teleport: XrTeleportHelper;
+
+    private mrTabletop = true;
+
+    private tabletopAnchor = new Vec3();
+
+    private tabletopScale = 1;
 
     private nativeVrAvailable = false;
 
@@ -129,6 +141,8 @@ export class XrSessionController {
     constructor(opts: XrControllerOptions) {
         this.opts = opts;
         this.hands = new XrHandsVisuals(opts.app);
+        this.ruler = new XrRulerTool(opts.app, opts.observer, opts.camera);
+        this.lookDownMap = new XrLookDownMap(opts.app, opts.observer, opts.camera);
         // Create wrist menu before vignette so the menu layer renders above scene walls
         // while the comfort vignette still overlays everything during turns.
         this.wristMenu = new XrWristMenu({
@@ -136,13 +150,37 @@ export class XrSessionController {
             observer: opts.observer,
             camera: opts.camera,
             onResetPosition: () => {
-                this.placeRigAtStart();
+                if (this.activeMode === 'mr' && this.mrTabletop) {
+                    this.placeRigForMrTabletop();
+                } else {
+                    this.placeRigAtStart();
+                }
                 this.vignette.pulse(0.5);
             },
             onExitXr: () => this.end(),
             onJumpToPoi: poi => this.jumpToPoi(poi),
             onSwitchRepresentation: opts.switchRepresentation,
-            onSkyBackgroundChanged: () => this.syncVrSkyClearColor()
+            onSkyBackgroundChanged: () => this.syncVrSkyClearColor(),
+            isRulerActive: () => this.ruler.active,
+            hasRulerMeasurement: () => this.ruler.hasMeasurement,
+            onToggleRuler: () => this.ruler.setActive(!this.ruler.active),
+            onClearRuler: () => this.ruler.clearMeasurement(),
+            isMapEnabled: () => this.lookDownMap.active,
+            onToggleMap: () => this.lookDownMap.setActive(!this.lookDownMap.active),
+            isMrTabletop: () => this.mrTabletop,
+            onSetMrTabletop: (tabletop: boolean) => {
+                if (this.mrTabletop === tabletop) return;
+                this.mrTabletop = tabletop;
+                if (this.activeMode === 'mr') {
+                    if (tabletop) {
+                        this.placeRigForMrTabletop();
+                    } else {
+                        this.opts.vrOrigin.setLocalScale(1, 1, 1);
+                        this.placeRigAtStart();
+                    }
+                    this.syncXrClipPlanes();
+                }
+            }
         });
         this.vignette = new XrComfortVignette(opts.app, opts.camera);
         this.teleport = new XrTeleportHelper(opts.app);
@@ -175,12 +213,21 @@ export class XrSessionController {
             this.wasTriggerHeld = false;
             this.wasExitButtonHeld = false;
             this.teleportCandidate = null;
+            this.mrTabletop = mode === 'mr';
             this.hands.syncExisting();
+            this.ruler.reset();
+            this.lookDownMap.prepare(this.opts.getSceneBounds());
             this.wristMenu.reset();
             this.vignette.reset();
 
             this.applyModeVisuals(mode);
-            this.placeRigAtStart();
+            if (mode === 'mr' && this.mrTabletop) {
+                this.placeRigForMrTabletop();
+            } else {
+                this.opts.vrOrigin.setLocalScale(1, 1, 1);
+                this.placeRigAtStart();
+            }
+            this.syncXrClipPlanes();
 
             this.opts.observer.set('runtime.xrActive', true);
             this.opts.observer.set('runtime.xrMode', mode);
@@ -193,6 +240,8 @@ export class XrSessionController {
             this.pendingMode = null;
             this.teleport.clear();
             this.hands.clear();
+            this.ruler.reset();
+            this.lookDownMap.reset();
             this.wristMenu.reset();
             this.vignette.reset();
             this.restoreVisuals();
@@ -364,16 +413,49 @@ export class XrSessionController {
     private resetRigTransform() {
         this.opts.vrOrigin.setLocalPosition(0, 0, 0);
         this.opts.vrOrigin.setLocalEulerAngles(0, 0, 0);
+        this.opts.vrOrigin.setLocalScale(1, 1, 1);
     }
 
     private syncXrClipPlanes() {
         const xr = this.opts.app.xr as unknown as { _setClipPlanes?: (near: number, far: number) => void } | null;
         if (!xr || typeof xr._setClipPlanes !== 'function') return;
         const units = 1 / Math.max(1e-6, this.opts.getMetersPerSceneUnit());
+        const rigScale = Math.max(1e-4, this.opts.vrOrigin.getLocalScale().x);
         const bounds = this.opts.getSceneBounds();
-        const near = Math.max(0.02, Math.min(0.25, 0.05 * units));
+        const near = Math.max(0.015, Math.min(0.25, 0.04 * units / rigScale));
         const far = Math.max(1000 * units, bounds.halfExtents.length() * 6, 2000);
         xr._setClipPlanes(near, far);
+    }
+
+    /**
+     * Position and scale `vrOrigin` for MR Tabletop Object View («Предметный вид»):
+     * places the entire model as a ~1.15 m tabletop diorama in front of the user at table height.
+     */
+    private placeRigForMrTabletop() {
+        const bounds = this.opts.getSceneBounds();
+        const units = 1 / Math.max(1e-6, this.opts.getMetersPerSceneUnit());
+        const maxExtent = Math.max(
+            bounds.halfExtents.x * 2,
+            bounds.halfExtents.y * 2,
+            bounds.halfExtents.z * 2,
+            0.2 * units
+        );
+
+        // Scale the XR rig so the model spans ~1.15 m on a virtual tabletop in front of the user.
+        this.tabletopScale = Math.max(units * 0.15, maxExtent / 1.15);
+        this.tabletopAnchor.set(bounds.center.x, bounds.getMin().y, bounds.center.z);
+
+        this.opts.vrOrigin.setLocalScale(this.tabletopScale, this.tabletopScale, this.tabletopScale);
+        this.opts.vrOrigin.setEulerAngles(0, 0, 0);
+
+        // In XRSPACE_LOCALFLOOR, user stands near local (0, eyeHeight, 0) facing -Z.
+        // Place the model's bottom-center at physical local (0, 0.85 m, -1.15 m).
+        const localTableOffset = new Vec3(0, 0.85 * this.tabletopScale, -1.15 * this.tabletopScale);
+        this.opts.vrOrigin.setPosition(
+            this.tabletopAnchor.x - localTableOffset.x,
+            this.tabletopAnchor.y - localTableOffset.y,
+            this.tabletopAnchor.z - localTableOffset.z
+        );
     }
 
     private placeRigAtStart() {
@@ -443,7 +525,10 @@ export class XrSessionController {
 
         const xr = this.opts.app.xr;
         const stepDt = Math.max(0, Math.min(0.1, dt));
-        const units = 1 / Math.max(1e-6, this.opts.getMetersPerSceneUnit());
+        const metersPerSceneUnit = Math.max(1e-6, this.opts.getMetersPerSceneUnit());
+        const units = 1 / metersPerSceneUnit;
+        const rigScale = Math.max(1e-4, this.opts.vrOrigin.getLocalScale().x);
+        const isMrTabletop = this.activeMode === 'mr' && this.mrTabletop;
 
         let leftSource: XrInputSource | null = null;
         let rightSource: XrInputSource | null = null;
@@ -461,49 +546,102 @@ export class XrSessionController {
         }
         this.wasExitButtonHeld = exitHeld;
 
-        // 1. Turning (Right thumbstick X) + comfort vignette rate tracking.
         const rightStick = readStickAxes(rightSource);
-        const turnMode = this.opts.observer.get('xr.turnMode') === 'snap' ? 'snap' : 'smooth';
-        const turnSpeed = Math.max(20, Math.min(220, Number(this.opts.observer.get('xr.turnSpeed')) || 90));
-        const snapAngle = Math.max(15, Math.min(90, Number(this.opts.observer.get('xr.snapAngle')) || 45));
+        const leftStick = readStickAxes(leftSource);
 
-        let yawDeltaDeg = 0;
         let angularRateDegPerSec = 0;
+        let walkAmount = 0;
 
-        if (turnMode === 'smooth') {
+        if (isMrTabletop) {
+            // MR Tabletop Object View («Предметный вид»):
+            // Right stick X rotates diorama around its center, Right stick Y scales it,
+            // Left stick X/Y pans the diorama across the room.
             if (Math.abs(rightStick.x) > 0) {
-                angularRateDegPerSec = -rightStick.x * turnSpeed;
-                yawDeltaDeg = angularRateDegPerSec * stepDt;
+                this.rotateRigAroundPoint(this.tabletopAnchor, rightStick.x * 95 * stepDt);
+            }
+            if (Math.abs(rightStick.y) > 0) {
+                const factor = Math.exp(rightStick.y * 1.15 * stepDt);
+                const nextScale = Math.max(units * 0.08, Math.min(units * 2500, this.tabletopScale * factor));
+                const ratio = nextScale / Math.max(1e-6, this.tabletopScale);
+                this.tabletopScale = nextScale;
+                tmpOriginPos.copy(this.opts.vrOrigin.getPosition()).sub(this.tabletopAnchor).mulScalar(ratio).add(this.tabletopAnchor);
+                this.opts.vrOrigin.setPosition(tmpOriginPos);
+                this.opts.vrOrigin.setLocalScale(nextScale, nextScale, nextScale);
+            }
+            if (Math.hypot(leftStick.x, leftStick.y) > 0) {
+                tmpForward.copy(this.opts.camera.forward);
+                tmpForward.y = 0;
+                if (tmpForward.lengthSq() < 1e-6) tmpForward.set(0, 0, -1);
+                else tmpForward.normalize();
+                tmpRight.cross(tmpForward, Vec3.UP).normalize();
+                const panDist = 0.9 * this.tabletopScale * stepDt;
+                tmpMove.copy(tmpForward).mulScalar(leftStick.y * panDist).add(tmpRight.clone().mulScalar(-leftStick.x * panDist));
+                tmpOriginPos.copy(this.opts.vrOrigin.getPosition()).add(tmpMove);
+                this.opts.vrOrigin.setPosition(tmpOriginPos);
             }
         } else {
-            const absX = Math.abs(rightStick.x);
-            if (this.snapReady && absX >= SNAP_HIGH_THRESHOLD) {
-                yawDeltaDeg = -Math.sign(rightStick.x) * snapAngle;
-                this.snapReady = false;
-                this.vignette.pulse(0.65);
-            } else if (!this.snapReady && absX <= SNAP_LOW_THRESHOLD) {
-                this.snapReady = true;
+            // 1. Turning (Right thumbstick X) + comfort vignette rate tracking.
+            const turnMode = this.opts.observer.get('xr.turnMode') === 'snap' ? 'snap' : 'smooth';
+            const turnSpeed = Math.max(20, Math.min(220, Number(this.opts.observer.get('xr.turnSpeed')) || 90));
+            const snapAngle = Math.max(15, Math.min(90, Number(this.opts.observer.get('xr.snapAngle')) || 45));
+
+            let yawDeltaDeg = 0;
+
+            if (turnMode === 'smooth') {
+                if (Math.abs(rightStick.x) > 0) {
+                    angularRateDegPerSec = -rightStick.x * turnSpeed;
+                    yawDeltaDeg = angularRateDegPerSec * stepDt;
+                }
+            } else {
+                const absX = Math.abs(rightStick.x);
+                if (this.snapReady && absX >= SNAP_HIGH_THRESHOLD) {
+                    yawDeltaDeg = -Math.sign(rightStick.x) * snapAngle;
+                    this.snapReady = false;
+                    this.vignette.pulse(0.8);
+                } else if (!this.snapReady && absX <= SNAP_LOW_THRESHOLD) {
+                    this.snapReady = true;
+                }
             }
-        }
 
-        if (Math.abs(yawDeltaDeg) > 1e-5) {
-            this.rotateRigAroundHead(yawDeltaDeg);
-        }
+            if (Math.abs(yawDeltaDeg) > 1e-5) {
+                this.rotateRigAroundHead(yawDeltaDeg);
+            }
 
-        // 2. Walking (Left thumbstick X/Y) constrained to walkable tiles/meshes.
-        const leftStick = readStickAxes(leftSource);
-        const moveSpeed = Math.max(0.4, Math.min(6, Number(this.opts.observer.get('xr.moveSpeed')) || 1.8));
-
-        if (Math.hypot(leftStick.x, leftStick.y) > 0) {
-            this.applyWalkStep(leftStick.x, leftStick.y, moveSpeed * units * stepDt, units);
+            // 2. Walking (Left thumbstick X/Y) constrained to walkable tiles/meshes.
+            const moveSpeed = Math.max(0.4, Math.min(6, Number(this.opts.observer.get('xr.moveSpeed')) || 1.8));
+            const stickMag = Math.hypot(leftStick.x, leftStick.y);
+            if (stickMag > 0) {
+                walkAmount = Math.min(1, stickMag);
+                this.applyWalkStep(leftStick.x, leftStick.y, moveSpeed * units * stepDt, units);
+            }
         }
 
         // 2b. PCUI 2D wrist / floating menu (left wrist or pinned in space; toggled by left X).
-        const pointingAtMenu = this.wristMenu.update(this.activeMode!, leftSource, rightSource, units);
+        const pointingAtMenu = this.wristMenu.update(this.activeMode!, leftSource, rightSource, rigScale);
+
+        // 2c. 3D VR/MR Ruler tool (places point-to-point measurements with floating distance badge).
+        const bounds = this.opts.getSceneBounds();
+        const maxRulerDist = Math.max(120 * units, bounds.halfExtents.length() * 5);
+        const rulerActive = this.ruler.update(
+            rightSource,
+            pointingAtMenu,
+            metersPerSceneUnit,
+            rigScale,
+            maxRulerDist,
+            this.opts.probeWalkSurface
+        );
+
+        // 2d. Indiana Jones-style look-down field map in VR.
+        this.lookDownMap.update(
+            this.activeMode === 'vr' && !pointingAtMenu,
+            metersPerSceneUnit,
+            rigScale,
+            this.opts.probeWalkSurface
+        );
 
         // 3. Teleport (hold Right Trigger to aim, release on valid floor to jump).
-        // Suppressed while aiming at the 2D VR menu so trigger clicks buttons instead.
-        if (pointingAtMenu) {
+        // Suppressed while aiming at the 2D menu, using the 3D ruler, or in MR tabletop mode.
+        if (pointingAtMenu || rulerActive || isMrTabletop) {
             this.teleport.clear();
             this.teleportCandidate = null;
             this.wasTriggerHeld = false;
@@ -515,13 +653,13 @@ export class XrSessionController {
                 this.teleportCandidate = this.teleport.aim(
                     tmpRayOrigin,
                     tmpRayDir,
-                    this.opts.getMetersPerSceneUnit(),
+                    metersPerSceneUnit,
                     this.opts.probeWalkSurface
                 );
             } else {
                 if (this.wasTriggerHeld && this.teleportCandidate) {
                     this.teleportHeadToFloor(this.teleportCandidate);
-                    this.vignette.pulse(0.55);
+                    this.vignette.pulse(0.75);
                 }
                 this.teleport.clear();
                 this.teleportCandidate = null;
@@ -530,12 +668,21 @@ export class XrSessionController {
         }
 
         // 4. Controller & hand-tracking visuals (official WebXR Input Profiles + fallback).
-        this.hands.update(pointingAtMenu || this.wasTriggerHeld);
+        this.hands.update(pointingAtMenu || rulerActive || this.wasTriggerHeld, rigScale);
 
-        // 5. Comfort vignette driven by turn angular speed (and snap/teleport pulses).
-        const vignetteEnabled = this.opts.observer.get('xr.comfortVignette') !== false;
+        // 5. Comfort vignette driven by both turning and walking (disabled in MR tabletop passthrough).
+        const vignetteEnabled = !isMrTabletop && this.opts.observer.get('xr.comfortVignette') !== false;
         const vignetteStrength = Number(this.opts.observer.get('xr.vignetteStrength') ?? 0.75);
-        this.vignette.update(angularRateDegPerSec, stepDt, vignetteEnabled, vignetteStrength);
+        this.vignette.update(angularRateDegPerSec, walkAmount, stepDt, vignetteEnabled, vignetteStrength);
+    }
+
+    private rotateRigAroundPoint(pivot: Vec3, yawDeltaDeg: number) {
+        tmpOriginPos.copy(this.opts.vrOrigin.getPosition()).sub(pivot);
+        tmpRotQuat.setFromEulerAngles(0, yawDeltaDeg, 0);
+        tmpRotQuat.transformVector(tmpOriginPos, tmpOriginPos);
+        tmpOriginPos.add(pivot);
+        this.opts.vrOrigin.setPosition(tmpOriginPos);
+        this.opts.vrOrigin.rotate(0, yawDeltaDeg, 0);
     }
 
     private rotateRigAroundHead(yawDeltaDeg: number) {
@@ -653,6 +800,8 @@ export class XrSessionController {
         }
         this.disposed = true;
         this.hands.destroy();
+        this.ruler.destroy();
+        this.lookDownMap.destroy();
         this.teleport.destroy();
         this.wristMenu.destroy();
         this.vignette.destroy();

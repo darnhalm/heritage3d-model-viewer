@@ -13,9 +13,15 @@ import {
     type AppBase
 } from 'playcanvas';
 
-const TEXTURE_SIZE = 128;
-const INNER_RADIUS = 0.34;
-const OUTER_RADIUS = 0.96;
+const TEXTURE_SIZE = 256;
+// Clear central aperture and smooth feathered boundary inside [0..1] radial UV space.
+// Beyond OUTER_RADIUS the mask is 100% solid black so the periphery stays completely sealed
+// even as the quad dynamically contracts to narrow the field of view during motion/turns.
+const INNER_RADIUS = 0.22;
+const OUTER_RADIUS = 0.44;
+const QUAD_DEPTH_M = -0.35;
+const OPEN_SCALE_M = 2.4;
+const CLOSED_SCALE_M = 1.42;
 
 const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
 
@@ -25,10 +31,9 @@ const smoothstep = (edge0: number, edge1: number, x: number) => {
 };
 
 /**
- * Stereo-safe peripheral comfort vignette attached to the active XR camera.
- * Uses a radial opacity texture on a camera-locked quad in a late transparent
- * layer so it works identically across WebGL 2, WebGPU, and both XR eye views
- * without allocating extra render targets or custom GLSL post-passes.
+ * Stereo-safe dynamic tunneling comfort vignette attached to the active XR camera.
+ * Contracts the peripheral aperture and fades in black vignetting smoothly during
+ * smooth walking, smooth turning, snap turns, and teleports.
  */
 export class XrComfortVignette {
     private readonly app: AppBase;
@@ -43,9 +48,9 @@ export class XrComfortVignette {
 
     private readonly texture: Texture;
 
-    private currentOpacity = 0;
+    private currentIntensity = 0;
 
-    private pulseOpacity = 0;
+    private pulseIntensity = 0;
 
     private disposed = false;
 
@@ -94,9 +99,9 @@ export class XrComfortVignette {
             layers: [this.layer.id]
         });
 
-        this.quadEntity.setLocalPosition(0, 0, -0.8);
+        this.quadEntity.setLocalPosition(0, 0, QUAD_DEPTH_M);
         this.quadEntity.setLocalEulerAngles(90, 0, 0);
-        this.quadEntity.setLocalScale(4.5, 1, 4.5);
+        this.quadEntity.setLocalScale(OPEN_SCALE_M, 1, OPEN_SCALE_M);
         this.quadEntity.enabled = false;
         this.cameraEntity.addChild(this.quadEntity);
 
@@ -139,85 +144,86 @@ export class XrComfortVignette {
     /**
      * Trigger a short peripheral pulse (e.g. on snap turn or teleport).
      *
-     * @param strength - Peak vignette opacity in [0..1].
+     * @param strength - Peak vignette intensity in [0..1].
      */
-    pulse(strength = 0.6) {
+    pulse(strength = 0.75) {
         if (this.disposed) return;
-        this.pulseOpacity = Math.max(this.pulseOpacity, clamp01(strength));
+        this.pulseIntensity = Math.max(this.pulseIntensity, clamp01(strength));
     }
 
     /** Clear any active vignette immediately (e.g. on XR session end). */
     reset() {
-        this.currentOpacity = 0;
-        this.pulseOpacity = 0;
-        if (!this.disposed) {
-            this.material.setParameter('material_opacity', 0);
-            this.quadEntity.enabled = false;
-        }
+        this.currentIntensity = 0;
+        this.pulseIntensity = 0;
+        this.quadEntity.enabled = false;
+        this.quadEntity.setLocalScale(OPEN_SCALE_M, 1, OPEN_SCALE_M);
+        this.material.setParameter('material_opacity', 0);
     }
 
     /**
-     * Smoothly drive peripheral darkening from angular turning rate and optional snap pulse.
+     * Update tunneling aperture and opacity from turning speed, walking deflection, and pulses.
      *
-     * @param angularSpeedDegPerSec - Turning speed in degrees/sec (e.g. right-stick yaw).
+     * @param angularRateDegPerSec - Signed yaw rate in degrees per second.
+     * @param walkAmount - Normalized walking stick magnitude in [0..1].
      * @param dt - Frame delta time in seconds.
-     * @param enabled - Whether comfort vignette is enabled in user settings.
-     * @param maxStrength - Maximum vignette opacity in [0..1].
+     * @param enabled - Whether the user enabled comfort vignette.
+     * @param strength - Maximum vignette strength in [0..1].
      */
-    update(angularSpeedDegPerSec: number, dt: number, enabled: boolean, maxStrength: number) {
+    update(
+        angularRateDegPerSec: number,
+        walkAmount: number,
+        dt: number,
+        enabled: boolean,
+        strength: number
+    ) {
         if (this.disposed) return;
 
-        if (!enabled || maxStrength <= 0.01) {
-            if (this.currentOpacity > 0 || this.quadEntity.enabled) {
+        if (!enabled) {
+            if (this.currentIntensity > 0 || this.quadEntity.enabled) {
                 this.reset();
             }
             return;
         }
 
-        const stepDt = Math.max(0, Math.min(0.1, dt));
-        this.pulseOpacity = Math.max(0, this.pulseOpacity - stepDt * 3.5);
+        const clampedStrength = clamp01(strength);
+        const turnFactor = clamp01(Math.abs(angularRateDegPerSec) / 75);
+        const walkFactor = clamp01(walkAmount);
+        const motionFactor = Math.max(turnFactor, walkFactor * 0.9);
+        const target = Math.max(motionFactor, this.pulseIntensity) * clampedStrength;
 
-        // Ramp vignette between 20 deg/s (below deadzone noise) and 110 deg/s.
-        const turnRatio = clamp01((Math.abs(angularSpeedDegPerSec) - 20) / 90);
-        const target = Math.max(turnRatio, this.pulseOpacity) * clamp01(maxStrength);
+        // Fast attack so motion sickness is suppressed immediately, smooth release on stop.
+        const rate = target > this.currentIntensity ? 18 : 7;
+        const alpha = 1 - Math.exp(-rate * Math.max(0, dt));
+        this.currentIntensity += (target - this.currentIntensity) * alpha;
 
-        const rate = target > this.currentOpacity ? 18 : 7;
-        const alpha = 1 - Math.exp(-stepDt * rate);
-        this.currentOpacity += (target - this.currentOpacity) * alpha;
+        // Decay one-shot snap/teleport pulse.
+        this.pulseIntensity = Math.max(0, this.pulseIntensity - dt * 3.8);
 
-        if (this.currentOpacity < 0.005 && target < 0.005) {
-            this.currentOpacity = 0;
+        if (this.currentIntensity < 0.008) {
+            this.currentIntensity = 0;
             this.quadEntity.enabled = false;
             return;
         }
 
-        // Keep quad comfortably inside camera near/far clip planes.
-        const farClip = this.cameraEntity.camera?.farClip ?? 1000;
-        const dist = Math.max(0.12, Math.min(0.8, farClip * 0.4));
-        const size = dist * 5.6;
-        this.quadEntity.setLocalPosition(0, 0, -dist);
-        this.quadEntity.setLocalScale(size, 1, size);
+        // Contract the tunnel physically as intensity rises, while keeping corners sealed.
+        const scale = OPEN_SCALE_M + (CLOSED_SCALE_M - OPEN_SCALE_M) * clamp01(this.currentIntensity);
+        const opacity = clamp01(0.18 + this.currentIntensity * 0.8);
 
-        const instances = this.quadEntity.render?.meshInstances ?? [];
-        for (const mi of instances) {
-            mi.cull = false;
-        }
-
-        this.material.setParameter('material_opacity', this.currentOpacity);
         this.quadEntity.enabled = true;
+        this.quadEntity.setLocalScale(scale, 1, scale);
+        this.material.setParameter('material_opacity', opacity);
     }
 
     destroy() {
         if (this.disposed) return;
         this.disposed = true;
-
+        this.quadEntity.destroy();
+        this.material.destroy();
+        this.texture.destroy();
         const cam = this.cameraEntity.camera;
         if (cam) {
             cam.layers = cam.layers.filter(id => id !== this.layer.id);
         }
-        this.app.scene.layers.removeTransparent(this.layer);
-        this.quadEntity.destroy();
-        this.material.destroy();
-        this.texture.destroy();
+        this.app.scene.layers.remove(this.layer);
     }
 }

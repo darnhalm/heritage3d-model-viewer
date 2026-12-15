@@ -104,9 +104,10 @@ export class XrHandsVisuals {
     /**
      * Update controller and hand joint poses every XR frame.
      *
-     * @param suppressRightRay - True when menu or teleport is already drawing a right-hand ray.
+     * @param suppressRightRay - True when menu, ruler, or teleport is already drawing a right-hand ray.
+     * @param rigScale - Active XR rig scale (scene units per physical meter) so controllers stay 1:1 real size.
      */
-    update(suppressRightRay: boolean) {
+    update(suppressRightRay: boolean, rigScale: number) {
         if (this.disposed || !this.app.xr?.active) return;
 
         for (const [source, visual] of this.controllers) {
@@ -117,6 +118,13 @@ export class XrHandsVisuals {
                     for (const [joint, jointEntity] of visual.jointMap) {
                         jointEntity.setPosition(joint.getPosition());
                         jointEntity.setRotation(joint.getRotation());
+                        if (visual.isFallback) {
+                            const r = Math.max(0.006, Math.min(0.016, joint.radius || 0.009)) * 2 * rigScale;
+                            jointEntity.setLocalScale(r, r, r);
+                        }
+                    }
+                    if (!visual.isFallback) {
+                        visual.entity.setLocalScale(rigScale, rigScale, rigScale);
                     }
                 }
             } else {
@@ -126,6 +134,7 @@ export class XrHandsVisuals {
                     visual.entity.enabled = true;
                     visual.entity.setPosition(pos);
                     visual.entity.setRotation(rot);
+                    visual.entity.setLocalScale(rigScale, rigScale, rigScale);
                 }
 
                 // Draw a short, subtle aiming indicator from the right controller so the user
@@ -133,7 +142,7 @@ export class XrHandsVisuals {
                 if (!suppressRightRay && source.handedness === XRHAND_RIGHT) {
                     const origin = source.getOrigin();
                     const dir = source.getDirection();
-                    tmpRayEnd.copy(origin).add(dir.clone().mulScalar(0.32));
+                    tmpRayEnd.copy(origin).add(dir.clone().mulScalar(0.32 * rigScale));
                     this.app.drawLine(origin, tmpRayEnd, tmpPointerColor);
                 }
             }

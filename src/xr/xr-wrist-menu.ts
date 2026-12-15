@@ -36,6 +36,14 @@ type XrWristMenuOptions = {
     onJumpToPoi: (poi: XrPoiTarget) => void;
     onSwitchRepresentation?: (id: string) => void;
     onSkyBackgroundChanged: () => void;
+    isRulerActive: () => boolean;
+    hasRulerMeasurement: () => boolean;
+    onToggleRuler: () => void;
+    onClearRuler: () => void;
+    isMapEnabled: () => boolean;
+    onToggleMap: () => void;
+    isMrTabletop: () => boolean;
+    onSetMrTabletop: (tabletop: boolean) => void;
 };
 
 type MenuHitbox = {
@@ -52,6 +60,10 @@ type MenuStateSnapshot = {
     accent: string;
     mode: XrSessionMode;
     pinned: boolean;
+    mrTabletop: boolean;
+    rulerActive: boolean;
+    hasRulerMeasurement: boolean;
+    mapEnabled: boolean;
     comfortVignette: boolean;
     vignetteStrength: number;
     turnMode: 'smooth' | 'snap';
@@ -62,6 +74,8 @@ type MenuStateSnapshot = {
     hasGsplat: boolean;
     lightEnabled: boolean;
     lightIntensity: number;
+    skyboxValue: string;
+    skyboxOptions: Array<{ v: string; t: string }>;
     skyboxAvailable: boolean;
     skyboxExposure: number;
     skyboxBackground: string;
@@ -84,7 +98,7 @@ const PCUI_TEXT_SECONDARY = '#aaaaaa';
 const PCUI_DEFAULT_ACCENT = '#ff3300';
 
 const CANVAS_W = 720;
-const CANVAS_H = 880;
+const CANVAS_H = 980;
 const WRIST_WIDTH_M = 0.34;
 const PINNED_WIDTH_M = 0.58;
 const ASPECT = CANVAS_H / CANVAS_W;
@@ -240,6 +254,8 @@ export class XrWristMenu {
 
     private wasTriggerHeld = false;
 
+    private lastRigScale = 1;
+
     private disposed = false;
 
     constructor(opts: XrWristMenuOptions) {
@@ -343,16 +359,17 @@ export class XrWristMenu {
      * @param mode - Active XR mode (`vr` or `mr`).
      * @param leftSource - Left Touch Plus controller if tracked.
      * @param rightSource - Right Touch Plus controller if tracked.
-     * @param units - Scene units per meter (`1 / metersPerSceneUnit`).
+     * @param rigScale - Active XR rig scale (scene units per physical meter).
      * @returns True when the right controller ray is currently interacting with the menu (suppresses teleport).
      */
     update(
         mode: XrSessionMode,
         leftSource: XrInputSource | null,
         rightSource: XrInputSource | null,
-        units: number
+        rigScale: number
     ): boolean {
         if (this.disposed) return false;
+        this.lastRigScale = rigScale;
 
         // Left X button (buttons[4] on Quest Touch Plus) toggles the 2D menu explicitly.
         const toggleBtn = leftSource?.gamepad?.buttons?.[4];
@@ -364,7 +381,7 @@ export class XrWristMenu {
                 this.manuallyClosed = false;
                 this.manuallyOpened = true;
                 if (!leftSource || !leftSource.grip) {
-                    this.pinInFrontOfHead(units);
+                    this.pinInFrontOfHead(rigScale);
                 }
                 this.visible = true;
             }
@@ -372,7 +389,7 @@ export class XrWristMenu {
         this.wasToggleButtonHeld = toggleHeld;
 
         // Update world pose: either pinned floating 2D window or attached to left wrist.
-        const widthUnits = (this.pinned ? PINNED_WIDTH_M : WRIST_WIDTH_M) * units;
+        const widthUnits = (this.pinned ? PINNED_WIDTH_M : WRIST_WIDTH_M) * rigScale;
         const heightUnits = widthUnits * ASPECT;
 
         if (this.pinned) {
@@ -380,7 +397,7 @@ export class XrWristMenu {
             this.rootEntity.setRotation(this.pinnedRot);
             this.visible = !this.manuallyClosed;
         } else if (leftSource) {
-            this.updateWristPose(leftSource, units);
+            this.updateWristPose(leftSource, rigScale);
             const facingHead = this.computeHeadFacingDot();
             if (this.manuallyOpened) {
                 this.visible = true;
@@ -646,12 +663,28 @@ export class XrWristMenu {
         }
 
         const skyVal = String(obs.get('skybox.value') ?? 'None');
+        let skyboxOptions: Array<{ v: string; t: string }> = [];
+        try {
+            const rawOpts = obs.get('skybox.options');
+            const parsedOpts = typeof rawOpts === 'string' ? JSON.parse(rawOpts) : rawOpts;
+            if (Array.isArray(parsedOpts)) {
+                skyboxOptions = parsedOpts
+                .filter((o): o is { v: string; t?: string } => !!o && typeof o.v === 'string')
+                .map(o => ({ v: o.v, t: String(o.t || o.v) }));
+            }
+        } catch {
+            skyboxOptions = [];
+        }
 
         return {
             lang,
             accent,
             mode,
             pinned: this.pinned,
+            mrTabletop: this.opts.isMrTabletop(),
+            rulerActive: this.opts.isRulerActive(),
+            hasRulerMeasurement: this.opts.hasRulerMeasurement(),
+            mapEnabled: this.opts.isMapEnabled(),
             comfortVignette: obs.get('xr.comfortVignette') !== false,
             vignetteStrength: Number(obs.get('xr.vignetteStrength') ?? 0.75),
             turnMode: obs.get('xr.turnMode') === 'snap' ? 'snap' : 'smooth',
@@ -662,6 +695,8 @@ export class XrWristMenu {
             hasGsplat: Boolean(obs.get('scene.hasGsplat')),
             lightEnabled: obs.get('light.enabled') !== false,
             lightIntensity: Number(obs.get('light.intensity') ?? 1),
+            skyboxValue: skyVal,
+            skyboxOptions,
             skyboxAvailable: skyVal !== 'None' && skyVal !== '',
             skyboxExposure: Number(obs.get('skybox.exposure') ?? 0),
             skyboxBackground: String(obs.get('skybox.background') ?? 'Solid Color'),
@@ -678,7 +713,7 @@ export class XrWristMenu {
         const ctx = this.ctx;
         const ru = s.lang === 'ru';
         const obs = this.opts.observer;
-        const units = 1 / Math.max(1e-6, Number(obs.get('measure.unitScale')) || 1);
+        const rigScale = this.lastRigScale;
 
         this.hitboxes = [];
         ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
@@ -724,7 +759,7 @@ export class XrWristMenu {
                 if (this.pinned) {
                     this.pinned = false;
                 } else {
-                    this.pinInFrontOfHead(units);
+                    this.pinInFrontOfHead(rigScale);
                 }
             }
         });
@@ -737,76 +772,146 @@ export class XrWristMenu {
             onClick: () => this.closeMenu()
         });
 
-        let y = 84;
+        let y = 80;
         const padX = 22;
         const rowW = CANVAS_W - padX * 2;
-        const rowH = 48;
-        const gap = 8;
+        const rowH = 44;
+        const gap = 7;
 
-        // Section 1: VR & Locomotion.
-        y = this.drawSectionHeader(ctx, padX, y, rowW, ru ? 'VR И ПЕРЕДВИЖЕНИЕ' : 'VR & LOCOMOTION');
+        // Section 1: Tools & Locomotion.
+        y = this.drawSectionHeader(ctx, padX, y, rowW, ru ? 'ИНСТРУМЕНТЫ И ПЕРЕДВИЖЕНИЕ' : 'TOOLS & LOCOMOTION');
 
-        this.drawToggleRow(
-            ctx,
-            'vignette',
-            padX,
-            y,
-            rowW,
-            rowH,
-            ru ? 'Затемнение при повороте' : 'Turn Vignette',
-            s.comfortVignette,
-            s.accent,
-            ru,
-            () => obs.set('xr.comfortVignette', !s.comfortVignette)
-        );
+        if (s.mode === 'mr') {
+            this.drawSegmentedRow(
+                ctx,
+                'mr-mode',
+                padX,
+                y,
+                rowW,
+                rowH,
+                ru ? 'Режим MR' : 'MR View',
+                ru ? 'Макет' : 'Tabletop',
+                '1:1',
+                s.mrTabletop,
+                s.accent,
+                () => this.opts.onSetMrTabletop(true),
+                () => this.opts.onSetMrTabletop(false)
+            );
+            y += rowH + gap;
+        }
+
+        // 3D Ruler toggle + Clear button when a measurement exists.
+        if (s.hasRulerMeasurement) {
+            this.drawSegmentedRow(
+                ctx,
+                'ruler',
+                padX,
+                y,
+                rowW,
+                rowH,
+                ru ? 'Линейка 3D' : '3D Ruler',
+                s.rulerActive ? (ru ? 'ВКЛ' : 'ON') : (ru ? 'Вкл' : 'Start'),
+                ru ? 'Сброс' : 'Clear',
+                s.rulerActive,
+                s.accent,
+                () => this.opts.onToggleRuler(),
+                () => this.opts.onClearRuler()
+            );
+        } else {
+            this.drawToggleRow(
+                ctx,
+                'ruler',
+                padX,
+                y,
+                rowW,
+                rowH,
+                ru ? 'Линейка 3D' : '3D Ruler',
+                s.rulerActive,
+                s.accent,
+                ru,
+                () => this.opts.onToggleRuler()
+            );
+        }
         y += rowH + gap;
 
-        this.drawStepperRow(
-            ctx,
-            'vignette-str',
-            padX,
-            y,
-            rowW,
-            rowH,
-            ru ? 'Сила затемнения' : 'Vignette Strength',
-            `${Math.round(s.vignetteStrength * 100)}%`,
-            s.accent,
-            () => obs.set('xr.vignetteStrength', Number(clamp(s.vignetteStrength - 0.15, 0.2, 1.0).toFixed(2))),
-            () => obs.set('xr.vignetteStrength', Number(clamp(s.vignetteStrength + 0.15, 0.2, 1.0).toFixed(2)))
-        );
-        y += rowH + gap;
+        if (s.mode === 'vr') {
+            this.drawToggleRow(
+                ctx,
+                'look-map',
+                padX,
+                y,
+                rowW,
+                rowH,
+                ru ? 'Карта при взгляде вниз' : 'Look-Down Map',
+                s.mapEnabled,
+                s.accent,
+                ru,
+                () => this.opts.onToggleMap()
+            );
+            y += rowH + gap;
 
-        this.drawSegmentedRow(
-            ctx,
-            'turn-mode',
-            padX,
-            y,
-            rowW,
-            rowH,
-            ru ? 'Поворот' : 'Turn Mode',
-            ru ? 'Плавный' : 'Smooth',
-            ru ? 'Шаг' : 'Snap',
-            s.turnMode === 'smooth',
-            s.accent,
-            () => obs.set('xr.turnMode', 'smooth'),
-            () => obs.set('xr.turnMode', 'snap')
-        );
-        y += rowH + gap;
+            this.drawToggleRow(
+                ctx,
+                'vignette',
+                padX,
+                y,
+                rowW,
+                rowH,
+                ru ? 'Затемнение при движении' : 'Motion Vignette',
+                s.comfortVignette,
+                s.accent,
+                ru,
+                () => obs.set('xr.comfortVignette', !s.comfortVignette)
+            );
+            y += rowH + gap;
 
-        this.drawStepperRow(
-            ctx,
-            'move-speed',
-            padX,
-            y,
-            rowW,
-            rowH,
-            ru ? 'Скорость ходьбы' : 'Walk Speed',
-            `${s.moveSpeed.toFixed(1)} m/s`,
-            s.accent,
-            () => obs.set('xr.moveSpeed', Number(clamp(s.moveSpeed - 0.4, 0.6, 5.0).toFixed(1))),
-            () => obs.set('xr.moveSpeed', Number(clamp(s.moveSpeed + 0.4, 0.6, 5.0).toFixed(1)))
-        );
-        y += rowH + gap;
+            this.drawStepperRow(
+                ctx,
+                'vignette-str',
+                padX,
+                y,
+                rowW,
+                rowH,
+                ru ? 'Сила затемнения' : 'Vignette Strength',
+                `${Math.round(s.vignetteStrength * 100)}%`,
+                s.accent,
+                () => obs.set('xr.vignetteStrength', Number(clamp(s.vignetteStrength - 0.15, 0.2, 1.0).toFixed(2))),
+                () => obs.set('xr.vignetteStrength', Number(clamp(s.vignetteStrength + 0.15, 0.2, 1.0).toFixed(2)))
+            );
+            y += rowH + gap;
+
+            this.drawSegmentedRow(
+                ctx,
+                'turn-mode',
+                padX,
+                y,
+                rowW,
+                rowH,
+                ru ? 'Поворот' : 'Turn Mode',
+                ru ? 'Плавный' : 'Smooth',
+                ru ? 'Шаг' : 'Snap',
+                s.turnMode === 'smooth',
+                s.accent,
+                () => obs.set('xr.turnMode', 'smooth'),
+                () => obs.set('xr.turnMode', 'snap')
+            );
+            y += rowH + gap;
+
+            this.drawStepperRow(
+                ctx,
+                'move-speed',
+                padX,
+                y,
+                rowW,
+                rowH,
+                ru ? 'Скорость ходьбы' : 'Walk Speed',
+                `${s.moveSpeed.toFixed(1)} m/s`,
+                s.accent,
+                () => obs.set('xr.moveSpeed', Number(clamp(s.moveSpeed - 0.4, 0.6, 5.0).toFixed(1))),
+                () => obs.set('xr.moveSpeed', Number(clamp(s.moveSpeed + 0.4, 0.6, 5.0).toFixed(1)))
+            );
+            y += rowH + gap;
+        }
 
         this.drawSegmentedRow(
             ctx,
@@ -823,7 +928,7 @@ export class XrWristMenu {
             () => obs.set('camera.tilePriority', 'default'),
             () => obs.set('camera.tilePriority', 'walk')
         );
-        y += rowH + 14;
+        y += rowH + 12;
 
         // Section 2: Scene & Lighting (curated from Left Panel).
         y = this.drawSectionHeader(ctx, padX, y, rowW, ru ? 'СЦЕНА И СВЕТ' : 'SCENE & LIGHTING');
@@ -879,6 +984,33 @@ export class XrWristMenu {
             y += rowH + gap;
         }
 
+        if (!s.hasGsplat && s.skyboxOptions.length > 0) {
+            const idx = Math.max(0, s.skyboxOptions.findIndex(o => o.v === s.skyboxValue));
+            const currentSky = s.skyboxOptions[idx] ?? s.skyboxOptions[0];
+            const selectSky = (nextIdx: number) => {
+                const chosen = s.skyboxOptions[(nextIdx + s.skyboxOptions.length) % s.skyboxOptions.length];
+                obs.set('skybox.value', chosen.v);
+                if (s.mode === 'vr') {
+                    obs.set('skybox.background', chosen.v === 'None' ? 'Solid Color' : 'Infinite Sphere');
+                    this.opts.onSkyBackgroundChanged();
+                }
+            };
+            this.drawCycleRow(
+                ctx,
+                'sky-hdri',
+                padX,
+                y,
+                rowW,
+                rowH,
+                ru ? 'Небо (HDRI)' : 'Sky (HDRI)',
+                currentSky.t,
+                s.accent,
+                () => selectSky(idx - 1),
+                () => selectSky(idx + 1)
+            );
+            y += rowH + gap;
+        }
+
         if (s.skyboxAvailable && !s.hasGsplat) {
             this.drawStepperRow(
                 ctx,
@@ -894,32 +1026,6 @@ export class XrWristMenu {
                 () => obs.set('skybox.exposure', Number(clamp(s.skyboxExposure + 0.5, -4, 4).toFixed(1)))
             );
             y += rowH + gap;
-
-            if (s.mode === 'vr') {
-                const isSolid = s.skyboxBackground === 'Solid Color';
-                this.drawSegmentedRow(
-                    ctx,
-                    'sky-bg',
-                    padX,
-                    y,
-                    rowW,
-                    rowH,
-                    ru ? 'Фон неба' : 'Sky Background',
-                    ru ? 'Цвет' : 'Solid',
-                    ru ? 'Небо' : 'Sky',
-                    isSolid,
-                    s.accent,
-                    () => {
-                        obs.set('skybox.background', 'Solid Color');
-                        this.opts.onSkyBackgroundChanged();
-                    },
-                    () => {
-                        obs.set('skybox.background', 'Infinite Sphere');
-                        this.opts.onSkyBackgroundChanged();
-                    }
-                );
-                y += rowH + gap;
-            }
         }
 
         // Section 3: Dynamic Model Content (Representations / Variants / POI).
