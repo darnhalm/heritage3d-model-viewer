@@ -539,9 +539,12 @@ export class XrWristMenu {
     }
 
     private updateWristPose(leftSource: XrInputSource, rigScale: number): boolean {
-        // In bare hand-tracking mode, attach the menu to the BACK of the left wrist
-        // (wristwatch pose: WebXR wrist +Y normal) so it NEVER conflicts with Meta Quest's
-        // reserved left-palm-to-face system menu gesture, and avoid null grip poses.
+        // In bare hand-tracking mode, align the 2D slate with the exact wristwatch dial
+        // on the back of the left wrist so it never conflicts with Meta's left-palm gesture:
+        // In WebXR left-wrist joint space:
+        //   -Z = toward fingers (right side of watch dial, 3 o'clock)
+        //   -X = toward thumb   (top of watch dial, 12 o'clock)
+        //   +Y = out of back of wrist (watch face normal toward eyes)
         if (leftSource.hand) {
             if (!leftSource.hand.tracking) return false;
             const wrist = leftSource.hand.getJointById('wrist');
@@ -553,13 +556,19 @@ export class XrWristMenu {
             tmpMenuPos.copy(wPos);
             tmpWristRot.copy(wRot);
 
-            // Hover slightly above the back of the wrist (+Y in WebXR hand joint space).
-            tmpWristOffset.set(0, 0.11 * rigScale, 0.02 * rigScale);
+            // Sit right above the wristwatch strap area on the back of the left wrist.
+            tmpWristOffset.set(-0.03 * rigScale, 0.055 * rigScale, 0.025 * rigScale);
             tmpWristRot.transformVector(tmpWristOffset, tmpWristOffset);
             tmpMenuPos.add(tmpWristOffset);
 
-            // Rotate menu +Z front normal onto wrist +Y (dorsal / wristwatch side).
-            tmpTiltQuat.setFromEulerAngles(-90, 0, 0);
+            // Orthonormal basis mapping menu (+X, +Y, +Z) -> wrist (-Z, -X, +Y), det = +1.
+            tmpMat.set([
+                0, 0, -1, 0,
+                -1, 0, 0, 0,
+                0, 1, 0, 0,
+                0, 0, 0, 1
+            ]);
+            tmpTiltQuat.setFromMat4(tmpMat);
             tmpWristRot.mul(tmpTiltQuat);
 
             this.rootEntity.setPosition(tmpMenuPos);
