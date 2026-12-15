@@ -51,6 +51,15 @@ const WALK_STEP_HEIGHT_METERS = 0.45;
 const WALK_RADIUS_METERS = 0.3;
 const MIN_WALKABLE_NORMAL_Y = 0.35;
 const MAX_WALL_NORMAL_Y = 0.55;
+const XR_HEADSET_UA_RE = /\b(?:OculusBrowser|Quest|Pico|Vive|Wolvic|OpenXR|SteamVR|HoloLens|Magic Leap|VisionOS|Apple Vision|Mobile VR|VR)\b/i;
+const MOBILE_UA_RE = /\b(?:Android|iPhone|iPad|iPod|Mobile|Tablet)\b/i;
+
+const isNonHeadsetMobile = (): boolean => {
+    if (typeof navigator === 'undefined') return false;
+    const ua = navigator.userAgent || '';
+    if (XR_HEADSET_UA_RE.test(ua)) return false;
+    return MOBILE_UA_RE.test(ua);
+};
 
 const tmpForward = new Vec3();
 const tmpRight = new Vec3();
@@ -321,9 +330,10 @@ export class XrSessionController {
 
     private syncSupportObserver() {
         const isWebGPU = this.opts.app.graphicsDevice.isWebGPU;
-        const vrSupported = this.nativeVrAvailable || this.webglVrAvailable;
-        const arSupported = this.nativeArAvailable || this.webglArAvailable;
-        const needsReload = isWebGPU && ((!this.nativeVrAvailable && this.webglVrAvailable) || (!this.nativeArAvailable && this.webglArAvailable));
+        const blockOnPhone = isNonHeadsetMobile();
+        const vrSupported = !blockOnPhone && (this.nativeVrAvailable || this.webglVrAvailable);
+        const arSupported = !blockOnPhone && (this.nativeArAvailable || this.webglArAvailable);
+        const needsReload = !blockOnPhone && isWebGPU && ((!this.nativeVrAvailable && this.webglVrAvailable) || (!this.nativeArAvailable && this.webglArAvailable));
 
         let status: 'ready' | 'needs-webgl' | 'no-webxr' | 'iframe-blocked' | 'unsupported' = 'unsupported';
         if (typeof navigator === 'undefined' || !('xr' in navigator) || !navigator.xr) {
