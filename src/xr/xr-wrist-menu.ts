@@ -79,6 +79,7 @@ type MenuStateSnapshot = {
     skyboxAvailable: boolean;
     skyboxExposure: number;
     skyboxBackground: string;
+    skyboxBlur: number;
     representations: Array<{ id: string; label: string }>;
     selectedRepId: string;
     variants: string[];
@@ -98,7 +99,7 @@ const PCUI_TEXT_SECONDARY = '#aaaaaa';
 const PCUI_DEFAULT_ACCENT = '#ff3300';
 
 const CANVAS_W = 720;
-const CANVAS_H = 980;
+const CANVAS_H = 1040;
 const WRIST_WIDTH_M = 0.34;
 const PINNED_WIDTH_M = 0.58;
 const ASPECT = CANVAS_H / CANVAS_W;
@@ -734,6 +735,7 @@ export class XrWristMenu {
             skyboxAvailable: skyVal !== 'None' && skyVal !== '',
             skyboxExposure: Number(obs.get('skybox.exposure') ?? 0),
             skyboxBackground: String(obs.get('skybox.background') ?? 'Solid Color'),
+            skyboxBlur: Math.round(Number(obs.get('skybox.blur') ?? 1)),
             representations,
             selectedRepId: String(obs.get('representations.selected') ?? ''),
             variants,
@@ -1018,14 +1020,44 @@ export class XrWristMenu {
             y += rowH + gap;
         }
 
+        if (!s.hasGsplat && s.mode === 'vr') {
+            const isSolid = s.skyboxBackground === 'Solid Color' || !s.skyboxAvailable;
+            this.drawSegmentedRow(
+                ctx,
+                'sky-bg',
+                padX,
+                y,
+                rowW,
+                rowH,
+                ru ? 'Фон сцены' : 'Background',
+                ru ? 'Цвет' : 'Color',
+                'HDRI',
+                isSolid,
+                s.accent,
+                () => {
+                    obs.set('skybox.background', 'Solid Color');
+                    this.opts.onSkyBackgroundChanged();
+                },
+                () => {
+                    if (!s.skyboxAvailable) {
+                        const firstHdri = s.skyboxOptions.find(o => o.v !== 'None');
+                        if (firstHdri) obs.set('skybox.value', firstHdri.v);
+                    }
+                    obs.set('skybox.background', 'Infinite Sphere');
+                    this.opts.onSkyBackgroundChanged();
+                }
+            );
+            y += rowH + gap;
+        }
+
         if (!s.hasGsplat && s.skyboxOptions.length > 0) {
             const idx = Math.max(0, s.skyboxOptions.findIndex(o => o.v === s.skyboxValue));
             const currentSky = s.skyboxOptions[idx] ?? s.skyboxOptions[0];
             const selectSky = (nextIdx: number) => {
                 const chosen = s.skyboxOptions[(nextIdx + s.skyboxOptions.length) % s.skyboxOptions.length];
                 obs.set('skybox.value', chosen.v);
-                if (s.mode === 'vr') {
-                    obs.set('skybox.background', chosen.v === 'None' ? 'Solid Color' : 'Infinite Sphere');
+                if (s.mode === 'vr' && chosen.v === 'None') {
+                    obs.set('skybox.background', 'Solid Color');
                     this.opts.onSkyBackgroundChanged();
                 }
             };
@@ -1036,7 +1068,7 @@ export class XrWristMenu {
                 y,
                 rowW,
                 rowH,
-                ru ? 'Небо (HDRI)' : 'Sky (HDRI)',
+                ru ? 'Карта HDRI' : 'HDRI Map',
                 currentSky.t,
                 s.accent,
                 () => selectSky(idx - 1),
@@ -1046,6 +1078,23 @@ export class XrWristMenu {
         }
 
         if (s.skyboxAvailable && !s.hasGsplat) {
+            if (s.mode === 'vr' && s.skyboxBackground === 'Infinite Sphere') {
+                this.drawStepperRow(
+                    ctx,
+                    'sky-blur',
+                    padX,
+                    y,
+                    rowW,
+                    rowH,
+                    ru ? 'Размытие неба' : 'Sky Blur',
+                    `${s.skyboxBlur}`,
+                    s.accent,
+                    () => obs.set('skybox.blur', clamp(s.skyboxBlur - 1, 0, 5)),
+                    () => obs.set('skybox.blur', clamp(s.skyboxBlur + 1, 0, 5))
+                );
+                y += rowH + gap;
+            }
+
             this.drawStepperRow(
                 ctx,
                 'env-ev',

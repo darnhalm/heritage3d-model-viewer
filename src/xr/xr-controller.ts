@@ -140,7 +140,7 @@ export class XrSessionController {
 
     constructor(opts: XrControllerOptions) {
         this.opts = opts;
-        this.hands = new XrHandsVisuals(opts.app);
+        this.hands = new XrHandsVisuals(opts.app, opts.camera);
         this.ruler = new XrRulerTool(opts.app, opts.observer, opts.camera);
         this.lookDownMap = new XrLookDownMap(opts.app, opts.observer, opts.camera);
         // Create wrist menu before vignette so the menu layer renders above scene walls

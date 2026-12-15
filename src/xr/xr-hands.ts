@@ -37,6 +37,8 @@ const tmpPointerColor = new Color(0.95, 0.95, 0.95, 0.55);
 export class XrHandsVisuals {
     private readonly app: AppBase;
 
+    private readonly cameraEntity: Entity;
+
     private readonly controllers = new Map<XrInputSource, ControllerVisual>();
 
     private readonly pending = new Set<XrInputSource>();
@@ -51,8 +53,9 @@ export class XrHandsVisuals {
 
     private disposed = false;
 
-    constructor(app: AppBase) {
+    constructor(app: AppBase, cameraEntity: Entity) {
         this.app = app;
+        this.cameraEntity = cameraEntity;
 
         this.fallbackControllerMat = new StandardMaterial();
         this.fallbackControllerMat.name = 'XrFallbackControllerMat';
@@ -128,22 +131,30 @@ export class XrHandsVisuals {
                     }
                 }
             } else {
+                const localPos = source.getLocalPosition();
                 const pos = source.getPosition();
                 const rot = source.getRotation();
-                if (pos && rot) {
+                const camPos = this.cameraEntity.getPosition();
+                const hasValidGrip = !!source.grip && !!localPos && !!pos && !!rot &&
+                    localPos.lengthSq() > 1e-6 &&
+                    pos.distance(camPos) > 0.08 * rigScale;
+
+                if (hasValidGrip) {
                     visual.entity.enabled = true;
                     visual.entity.setPosition(pos);
                     visual.entity.setRotation(rot);
                     visual.entity.setLocalScale(rigScale, rigScale, rigScale);
-                }
 
-                // Draw a short, subtle aiming indicator from the right controller so the user
-                // can always see where they are pointing before pressing the trigger.
-                if (!suppressRightRay && source.handedness === XRHAND_RIGHT) {
-                    const origin = source.getOrigin();
-                    const dir = source.getDirection();
-                    tmpRayEnd.copy(origin).add(dir.clone().mulScalar(0.32 * rigScale));
-                    this.app.drawLine(origin, tmpRayEnd, tmpPointerColor);
+                    // Draw a short, subtle aiming indicator from the right controller so the user
+                    // can always see where they are pointing before pressing the trigger.
+                    if (!suppressRightRay && source.handedness === XRHAND_RIGHT) {
+                        const origin = source.getOrigin();
+                        const dir = source.getDirection();
+                        tmpRayEnd.copy(origin).add(dir.clone().mulScalar(0.32 * rigScale));
+                        this.app.drawLine(origin, tmpRayEnd, tmpPointerColor);
+                    }
+                } else {
+                    visual.entity.enabled = false;
                 }
             }
         }
@@ -184,6 +195,7 @@ export class XrHandsVisuals {
 
         const entity = container.instantiateRenderEntity();
         this.disableShadows(entity);
+        entity.enabled = false;
         this.app.root.addChild(entity);
 
         const jointMap = new Map<XrJoint, Entity>();
@@ -250,6 +262,7 @@ export class XrHandsVisuals {
             root.addChild(cap);
         }
 
+        root.enabled = false;
         this.app.root.addChild(root);
         this.controllers.set(source, {
             entity: root,
