@@ -4,15 +4,20 @@ import {
     BLEND_NORMAL,
     CULLFACE_NONE,
     FILTER_LINEAR,
+    LAYERID_WORLD,
+    PIXELFORMAT_DEPTH,
     PIXELFORMAT_RGBA8,
+    PROJECTION_ORTHOGRAPHIC,
     SORTMODE_NONE,
     Color,
     Entity,
     Layer,
     Mat4,
     Quat,
+    RenderTarget,
     StandardMaterial,
     Texture,
+    Vec2,
     Vec3,
     type AppBase,
     type BoundingBox
@@ -21,13 +26,16 @@ import {
 import type { WalkSurfaceProbeFn } from './xr-teleport';
 
 const MAP_CANVAS_SIZE = 640;
-const MAP_WORLD_WIDTH_M = 0.44;
-// Head pitch thresholds (camera.forward.y): ~-0.76 ≈ looking down 50°+.
+const PHOTO_RES = 512;
+const MAP_WORLD_WIDTH_M = 0.46;
+const MAP_PLOT_INNER = 540;
+const MAP_PLOT_LEFT = (MAP_CANVAS_SIZE - MAP_PLOT_INNER) * 0.5;
+const MAP_PLOT_TOP = 68;
+
+// Head pitch thresholds (camera.forward.y): ~-0.75 ≈ looking down ~50°+.
 const LOOK_DOWN_SHOW_Y = -0.75;
 const LOOK_DOWN_HIDE_Y = -0.58;
-const GRID_RES = 22;
-const RAYS_PER_FRAME = 32;
-const MAX_TRAIL_POINTS = 160;
+const MAX_TRAIL_POINTS = 180;
 
 const PCUI_BG_DARKEST = '#202020';
 const PCUI_BG_DARK = '#282828';
@@ -36,8 +44,6 @@ const PCUI_TEXT_PRIMARY = '#ffffff';
 const PCUI_TEXT_SECONDARY = '#aaaaaa';
 const PCUI_DEFAULT_ACCENT = '#ff3300';
 
-const DOWN = new Vec3(0, -1, 0);
-const tmpProbeOrigin = new Vec3();
 const tmpHeadPos = new Vec3();
 const tmpForward = new Vec3();
 const tmpFlatFwd = new Vec3();
@@ -52,6 +58,27 @@ const parseAccent = (raw: unknown): string => {
     if (typeof raw !== 'string' || !raw.trim()) return PCUI_DEFAULT_ACCENT;
     const t = raw.trim();
     return (/^#[0-9a-f]{3,8}$/i.test(t) || /^rgba?\(/i.test(t)) ? t : PCUI_DEFAULT_ACCENT;
+};
+
+const parsePoiColor = (raw: unknown, fallback: string): string => {
+    if (typeof raw === 'string' && /^#[0-9a-f]{6}$/i.test(raw.trim())) {
+        return raw.trim();
+    }
+    return fallback;
+};
+
+const parseWorldXZ = (raw: unknown): { x: number; z: number } | null => {
+    if (Array.isArray(raw) && raw.length >= 3) {
+        const x = Number(raw[0]);
+        const z = Number(raw[2]);
+        if (Number.isFinite(x) && Number.isFinite(z)) return { x, z };
+    } else if (raw && typeof raw === 'object') {
+        const obj = raw as { x?: unknown; z?: unknown };
+        const x = Number(obj.x);
+        const z = Number(obj.z);
+        if (Number.isFinite(x) && Number.isFinite(z)) return { x, z };
+    }
+    return null;
 };
 
 const drawRoundedRect = (
@@ -73,8 +100,9 @@ const drawRoundedRect = (
 
 /**
  * Indiana Jones-style look-down field map for VR.
- * Automatically appears in front of the user when tilting the head far downward,
- * rendering a real sampled topographic footprint, walked trail, POI markers, and live heading.
+ * Captures a single-frame orthographic top-down photo of the scene (using already-loaded
+ * coarsest 3D Tiles / model meshes) via a dedicated offscreen camera, then overlays a
+ * crisp PCUI HUD with compass, walked trail, Geoscan Cloud POIs, and live player heading.
  */
 export class XrLookDownMap {
     private readonly app: AppBase;
@@ -87,15 +115,27 @@ export class XrLookDownMap {
 
     private readonly rootEntity: Entity;
 
-    private readonly quadEntity: Entity;
+    private readonly photoQuad: Entity;
+
+    private readonly hudQuad: Entity;
+
+    private readonly orthoCamEntity: Entity;
+
+    private readonly photoColorTexture: Texture;
+
+    private readonly photoDepthTexture: Texture;
+
+    private readonly photoRenderTarget: RenderTarget;
+
+    private readonly photoMaterial: StandardMaterial;
 
     private readonly canvas: HTMLCanvasElement;
 
     private readonly ctx: CanvasRenderingContext2D;
 
-    private readonly texture: Texture;
+    private readonly hudTexture: Texture;
 
-    private readonly material: StandardMaterial;
+    private readonly hudMaterial: StandardMaterial;
 
     private enabled = true;
 
@@ -109,15 +149,9 @@ export class XrLookDownMap {
 
     private mapMaxZ = 10;
 
-    private mapMinY = 0;
+    private captureState: 'idle' | 'waiting' | 'capturing' | 'done' = 'idle';
 
-    private mapMaxY = 1;
-
-    private heightSamples: Float32Array = new Float32Array(GRID_RES * GRID_RES);
-
-    private sampleCursor = 0;
-
-    private sampledAny = false;
+    private captureWaitFrames = 0;
 
     private trail: Array<{ x: number; z: number }> = [];
 
@@ -142,6 +176,69 @@ export class XrLookDownMap {
             cam.layers = [...cam.layers, this.layer.id];
         }
 
+        // Dedicated 512x512 offscreen orthographic camera for a 1-frame top-down map snapshot.
+        this.photoColorTexture = new Texture(app.graphicsDevice, {
+            name: 'XrLookDownMapPhotoColor',
+            width: PHOTO_RES,
+            height: PHOTO_RES,
+            format: PIXELFORMAT_RGBA8,
+            mipmaps: false,
+            minFilter: FILTER_LINEAR,
+            magFilter: FILTER_LINEAR,
+            addressU: ADDRESS_CLAMP_TO_EDGE,
+            addressV: ADDRESS_CLAMP_TO_EDGE
+        });
+        this.photoDepthTexture = new Texture(app.graphicsDevice, {
+            name: 'XrLookDownMapPhotoDepth',
+            width: PHOTO_RES,
+            height: PHOTO_RES,
+            format: PIXELFORMAT_DEPTH,
+            mipmaps: false
+        });
+        this.photoRenderTarget = new RenderTarget({
+            name: 'XrLookDownMapPhotoRT',
+            colorBuffer: this.photoColorTexture,
+            depthBuffer: this.photoDepthTexture,
+            flipY: false,
+            samples: 1
+        });
+
+        this.orthoCamEntity = new Entity('XrLookDownMapOrthoCamera');
+        this.orthoCamEntity.addComponent('camera', {
+            projection: PROJECTION_ORTHOGRAPHIC,
+            orthoHeight: 10,
+            nearClip: 0.1,
+            farClip: 2000,
+            clearColor: new Color(0.1, 0.1, 0.11, 1),
+            clearColorBuffer: true,
+            clearDepthBuffer: true,
+            layers: [LAYERID_WORLD],
+            priority: -10,
+            renderTarget: this.photoRenderTarget
+        });
+        this.orthoCamEntity.setEulerAngles(-90, 0, 0);
+        this.orthoCamEntity.enabled = false;
+        this.app.root.addChild(this.orthoCamEntity);
+
+        this.photoMaterial = new StandardMaterial();
+        this.photoMaterial.name = 'XrLookDownMapPhotoMat';
+        this.photoMaterial.useLighting = false;
+        this.photoMaterial.useSkybox = false;
+        this.photoMaterial.useFog = false;
+        this.photoMaterial.useTonemap = false;
+        this.photoMaterial.diffuse = new Color(0, 0, 0);
+        this.photoMaterial.emissive = new Color(1, 1, 1);
+        this.photoMaterial.emissiveMap = this.photoColorTexture;
+        if (!app.graphicsDevice.isWebGPU) {
+            // In WebGL2, RenderTarget v=0 is bottom of frame; flip V so North (-Z) stays at top.
+            this.photoMaterial.emissiveMapTiling = new Vec2(1, -1);
+            this.photoMaterial.emissiveMapOffset = new Vec2(0, 1);
+        }
+        this.photoMaterial.depthTest = false;
+        this.photoMaterial.depthWrite = false;
+        this.photoMaterial.cull = CULLFACE_NONE;
+        this.photoMaterial.update();
+
         this.canvas = document.createElement('canvas');
         this.canvas.width = MAP_CANVAS_SIZE;
         this.canvas.height = MAP_CANVAS_SIZE;
@@ -149,8 +246,8 @@ export class XrLookDownMap {
         if (!ctx) throw new Error('Failed to create 2D context for XR look-down map.');
         this.ctx = ctx;
 
-        this.texture = new Texture(app.graphicsDevice, {
-            name: 'XrLookDownMapTexture',
+        this.hudTexture = new Texture(app.graphicsDevice, {
+            name: 'XrLookDownMapHudTexture',
             width: MAP_CANVAS_SIZE,
             height: MAP_CANVAS_SIZE,
             format: PIXELFORMAT_RGBA8,
@@ -161,41 +258,57 @@ export class XrLookDownMap {
             addressU: ADDRESS_CLAMP_TO_EDGE,
             addressV: ADDRESS_CLAMP_TO_EDGE
         });
-        this.texture.setSource(this.canvas);
+        this.hudTexture.setSource(this.canvas);
 
-        this.material = new StandardMaterial();
-        this.material.name = 'XrLookDownMapMaterial';
-        this.material.useLighting = false;
-        this.material.useSkybox = false;
-        this.material.useFog = false;
-        this.material.useTonemap = false;
-        this.material.diffuse = new Color(0, 0, 0);
-        this.material.emissive = new Color(1, 1, 1);
-        this.material.emissiveMap = this.texture;
-        this.material.opacityMap = this.texture;
-        this.material.opacityMapChannel = 'a';
-        this.material.opacity = 0.96;
-        this.material.blendType = BLEND_NORMAL;
-        this.material.depthTest = false;
-        this.material.depthWrite = false;
-        this.material.cull = CULLFACE_NONE;
-        this.material.update();
+        this.hudMaterial = new StandardMaterial();
+        this.hudMaterial.name = 'XrLookDownMapHudMat';
+        this.hudMaterial.useLighting = false;
+        this.hudMaterial.useSkybox = false;
+        this.hudMaterial.useFog = false;
+        this.hudMaterial.useTonemap = false;
+        this.hudMaterial.diffuse = new Color(0, 0, 0);
+        this.hudMaterial.emissive = new Color(1, 1, 1);
+        this.hudMaterial.emissiveMap = this.hudTexture;
+        this.hudMaterial.opacityMap = this.hudTexture;
+        this.hudMaterial.opacityMapChannel = 'a';
+        this.hudMaterial.opacity = 0.98;
+        this.hudMaterial.blendType = BLEND_NORMAL;
+        this.hudMaterial.depthTest = false;
+        this.hudMaterial.depthWrite = false;
+        this.hudMaterial.cull = CULLFACE_NONE;
+        this.hudMaterial.update();
 
         this.rootEntity = new Entity('XrLookDownMapRoot');
-        this.quadEntity = new Entity('XrLookDownMapQuad');
-        this.quadEntity.addComponent('render', {
+
+        // Bottom quad: real orthographic top-down photo of the scene.
+        this.photoQuad = new Entity('XrLookDownMapPhotoQuad');
+        this.photoQuad.addComponent('render', {
             type: 'plane',
-            material: this.material,
+            material: this.photoMaterial,
             castShadows: false,
             receiveShadows: false,
             layers: [this.layer.id]
         });
-        this.quadEntity.setLocalEulerAngles(90, 0, 0);
-        this.rootEntity.addChild(this.quadEntity);
+        this.photoQuad.setLocalEulerAngles(90, 0, 0);
+        this.photoQuad.enabled = false;
+        this.rootEntity.addChild(this.photoQuad);
+
+        // Top quad: crisp PCUI frame, grid, compass, walked trail, Geoscan POIs, and player heading.
+        this.hudQuad = new Entity('XrLookDownMapHudQuad');
+        this.hudQuad.addComponent('render', {
+            type: 'plane',
+            material: this.hudMaterial,
+            castShadows: false,
+            receiveShadows: false,
+            layers: [this.layer.id]
+        });
+        this.hudQuad.setLocalEulerAngles(90, 0, 0);
+        this.rootEntity.addChild(this.hudQuad);
+
         this.rootEntity.enabled = false;
         this.app.root.addChild(this.rootEntity);
 
-        for (const mi of this.quadEntity.render?.meshInstances ?? []) {
+        for (const mi of [...(this.photoQuad.render?.meshInstances ?? []), ...(this.hudQuad.render?.meshInstances ?? [])]) {
             mi.cull = false;
         }
     }
@@ -213,7 +326,7 @@ export class XrLookDownMap {
     }
 
     /**
-     * Initialize map bounds and reset breadcrumb trail & relief sampling on XR start.
+     * Configure orthographic map bounds and schedule a single-frame top-down snapshot on XR start.
      *
      * @param bounds - Current scene bounding box.
      */
@@ -222,6 +335,7 @@ export class XrLookDownMap {
         const max = bounds.getMax();
         const spanX = Math.max(1, max.x - min.x);
         const spanZ = Math.max(1, max.z - min.z);
+        const spanY = Math.max(1, max.y - min.y);
         const halfSpan = Math.max(spanX, spanZ) * 0.56;
         const cx = (min.x + max.x) * 0.5;
         const cz = (min.z + max.z) * 0.5;
@@ -230,12 +344,22 @@ export class XrLookDownMap {
         this.mapMaxX = cx + halfSpan;
         this.mapMinZ = cz - halfSpan;
         this.mapMaxZ = cz + halfSpan;
-        this.mapMinY = min.y;
-        this.mapMaxY = Math.max(min.y + 0.1, max.y);
 
-        this.heightSamples.fill(Number.NaN);
-        this.sampleCursor = 0;
-        this.sampledAny = false;
+        const topMargin = Math.max(5, spanY * 0.5);
+        const camY = max.y + topMargin;
+        this.orthoCamEntity.setPosition(cx, camY, cz);
+        this.orthoCamEntity.setEulerAngles(-90, 0, 0);
+        const camComp = this.orthoCamEntity.camera;
+        if (camComp) {
+            camComp.orthoHeight = halfSpan;
+            camComp.nearClip = 0.1;
+            camComp.farClip = spanY + topMargin * 2 + 50;
+        }
+        this.orthoCamEntity.enabled = false;
+        this.photoQuad.enabled = false;
+        this.captureState = 'waiting';
+        this.captureWaitFrames = 6;
+
         this.trail = [];
         this.shown = false;
         this.rootEntity.enabled = false;
@@ -244,43 +368,41 @@ export class XrLookDownMap {
     reset() {
         this.shown = false;
         this.rootEntity.enabled = false;
+        this.orthoCamEntity.enabled = false;
+        this.photoQuad.enabled = false;
+        this.captureState = 'idle';
         this.trail = [];
     }
 
     /**
-     * Incrementally sample terrain footprint, record walked trail, and display map when looking down.
+     * Trigger the 1-frame orthographic capture, record walked trail, and display map on look-down.
      *
      * @param allowDisplay - True in VR mode when menu is not blocking the view.
      * @param metersPerSceneUnit - Scene unit scale (`measure.unitScale`).
      * @param rigScale - Active XR rig scale (scene units per physical meter).
-     * @param probeSurface - Surface raycast function for topographic relief sampling.
+     * @param _probeSurface - Unused (kept for controller interface compatibility).
      */
     update(
         allowDisplay: boolean,
         metersPerSceneUnit: number,
         rigScale: number,
-        probeSurface: WalkSurfaceProbeFn
+        _probeSurface?: WalkSurfaceProbeFn
     ) {
         if (this.disposed) return;
 
-        // Incremental topographic relief sampling (~32 rays/frame for ~15 frames).
-        if (this.sampleCursor < GRID_RES * GRID_RES) {
-            const topY = this.mapMaxY + Math.max(2, (this.mapMaxY - this.mapMinY) * 0.25);
-            const maxDrop = (topY - this.mapMinY) + 10;
-            const end = Math.min(GRID_RES * GRID_RES, this.sampleCursor + RAYS_PER_FRAME);
-            for (let idx = this.sampleCursor; idx < end; idx++) {
-                const gx = idx % GRID_RES;
-                const gz = Math.floor(idx / GRID_RES);
-                const wx = this.mapMinX + ((gx + 0.5) / GRID_RES) * (this.mapMaxX - this.mapMinX);
-                const wz = this.mapMinZ + ((gz + 0.5) / GRID_RES) * (this.mapMaxZ - this.mapMinZ);
-                tmpProbeOrigin.set(wx, topY, wz);
-                const hit = probeSurface(tmpProbeOrigin, DOWN, maxDrop);
-                if (hit) {
-                    this.heightSamples[idx] = hit.point.y;
-                    this.sampledAny = true;
-                }
+        // 1-frame offscreen orthographic snapshot of the scene (coarsest loaded LOD).
+        if (this.captureState === 'waiting') {
+            if (this.captureWaitFrames > 0) {
+                this.captureWaitFrames--;
+            } else {
+                this.orthoCamEntity.enabled = true;
+                this.captureState = 'capturing';
             }
-            this.sampleCursor = end;
+        } else if (this.captureState === 'capturing') {
+            // The previous frame rendered into photoRenderTarget; disable camera immediately.
+            this.orthoCamEntity.enabled = false;
+            this.photoQuad.enabled = true;
+            this.captureState = 'done';
         }
 
         // Record player breadcrumb trail every ~0.6 m walked.
@@ -340,31 +462,41 @@ export class XrLookDownMap {
 
         this.rootEntity.setPosition(tmpMapPos);
         this.rootEntity.setRotation(tmpRot);
-        const w = MAP_WORLD_WIDTH_M * rigScale;
-        this.quadEntity.setLocalScale(w, 1, w);
 
-        // Redraw map at ~15 Hz while visible to keep Quest 3 GPU overhead negligible.
+        const w = MAP_WORLD_WIDTH_M * rigScale;
+        this.hudQuad.setLocalPosition(0, 0, 0.001 * rigScale);
+        this.hudQuad.setLocalScale(w, 1, w);
+
+        // Align the photo quad precisely with the inner map plot rect of the HUD canvas.
+        const plotSize = (MAP_PLOT_INNER / MAP_CANVAS_SIZE) * w;
+        const plotCenterCanvasY = MAP_PLOT_TOP + MAP_PLOT_INNER * 0.5;
+        const plotOffsetY = (0.5 - plotCenterCanvasY / MAP_CANVAS_SIZE) * w;
+        this.photoQuad.setLocalPosition(0, plotOffsetY, 0);
+        this.photoQuad.setLocalScale(plotSize, 1, plotSize);
+
+        // Redraw HUD overlay at ~15 Hz while visible to keep Quest 3 GPU overhead negligible.
         const now = performance.now();
         if (now - this.lastDrawTime >= 66) {
             this.lastDrawTime = now;
-            this.renderMap(tmpHeadPos, tmpFlatFwd, metersPerSceneUnit);
-            this.texture.upload();
+            this.renderHud(tmpHeadPos, tmpFlatFwd, metersPerSceneUnit);
+            this.hudTexture.upload();
         }
     }
 
-    private worldToMap(wx: number, wz: number, pad: number, inner: number): { x: number; y: number } {
+    private worldToMap(wx: number, wz: number): { x: number; y: number } {
         const u = (wx - this.mapMinX) / Math.max(1e-5, this.mapMaxX - this.mapMinX);
         const v = (wz - this.mapMinZ) / Math.max(1e-5, this.mapMaxZ - this.mapMinZ);
         return {
-            x: pad + Math.max(0, Math.min(1, u)) * inner,
-            y: pad + Math.max(0, Math.min(1, v)) * inner
+            x: MAP_PLOT_LEFT + Math.max(0, Math.min(1, u)) * MAP_PLOT_INNER,
+            y: MAP_PLOT_TOP + Math.max(0, Math.min(1, v)) * MAP_PLOT_INNER
         };
     }
 
-    private renderMap(headPos: Vec3, flatFwd: Vec3, metersPerSceneUnit: number) {
+    private renderHud(headPos: Vec3, flatFwd: Vec3, metersPerSceneUnit: number) {
         const ctx = this.ctx;
         const ru = this.observer.get('ui.language') !== 'en';
         const accent = parseAccent(this.observer.get('theme.primaryColor'));
+        const hasPhoto = this.captureState === 'done';
 
         ctx.clearRect(0, 0, MAP_CANVAS_SIZE, MAP_CANVAS_SIZE);
 
@@ -378,9 +510,9 @@ export class XrLookDownMap {
 
         // Top header bar.
         ctx.fillStyle = PCUI_BG_DARK;
-        ctx.fillRect(10, 10, MAP_CANVAS_SIZE - 20, 46);
+        ctx.fillRect(10, 10, MAP_CANVAS_SIZE - 20, 48);
         ctx.fillStyle = accent;
-        ctx.fillRect(22, 22, 6, 22);
+        ctx.fillRect(22, 22, 6, 24);
 
         ctx.font = '700 20px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
         ctx.fillStyle = PCUI_TEXT_PRIMARY;
@@ -394,103 +526,115 @@ export class XrLookDownMap {
         ctx.textAlign = 'right';
         ctx.fillText(`${spanMeters.toFixed(0)} ${ru ? 'м' : 'm'}`, MAP_CANVAS_SIZE - 24, 34);
 
-        // Map viewport area.
-        const pad = 28;
-        const topOffset = 66;
-        const inner = MAP_CANVAS_SIZE - pad * 2 - 44;
-        const mapLeft = (MAP_CANVAS_SIZE - inner) * 0.5;
-        const mapTop = topOffset;
-
-        ctx.fillStyle = '#181818';
-        ctx.fillRect(mapLeft, mapTop, inner, inner);
-
-        // Draw sampled topographic relief footprint.
-        if (this.sampledAny) {
-            const cell = inner / GRID_RES;
-            const yRange = Math.max(0.1, this.mapMaxY - this.mapMinY);
-            for (let gz = 0; gz < GRID_RES; gz++) {
-                for (let gx = 0; gx < GRID_RES; gx++) {
-                    const h = this.heightSamples[gz * GRID_RES + gx];
-                    if (!Number.isFinite(h)) continue;
-                    const t = Math.max(0, Math.min(1, (h - this.mapMinY) / yRange));
-                    const shade = Math.round(48 + t * 72);
-                    ctx.fillStyle = `rgb(${shade}, ${shade + 4}, ${shade + 8})`;
-                    ctx.fillRect(mapLeft + gx * cell, mapTop + gz * cell, cell + 0.8, cell + 0.8);
-                }
-            }
+        // Cut out a transparent window over the real orthographic top-down photo quad!
+        if (hasPhoto) {
+            ctx.clearRect(MAP_PLOT_LEFT, MAP_PLOT_TOP, MAP_PLOT_INNER, MAP_PLOT_INNER);
+            // Subtle dark scrim so compass, trail, and Geoscan POIs stay crisp over bright models.
+            ctx.fillStyle = 'rgba(16, 16, 18, 0.18)';
+            ctx.fillRect(MAP_PLOT_LEFT, MAP_PLOT_TOP, MAP_PLOT_INNER, MAP_PLOT_INNER);
+        } else {
+            ctx.fillStyle = '#181818';
+            ctx.fillRect(MAP_PLOT_LEFT, MAP_PLOT_TOP, MAP_PLOT_INNER, MAP_PLOT_INNER);
         }
 
         // Subtle tactical grid lines.
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
         ctx.lineWidth = 1;
         for (let i = 1; i < 6; i++) {
-            const p = (i / 6) * inner;
+            const p = (i / 6) * MAP_PLOT_INNER;
             ctx.beginPath();
-            ctx.moveTo(mapLeft + p, mapTop);
-            ctx.lineTo(mapLeft + p, mapTop + inner);
-            ctx.moveTo(mapLeft, mapTop + p);
-            ctx.lineTo(mapLeft + inner, mapTop + p);
+            ctx.moveTo(MAP_PLOT_LEFT + p, MAP_PLOT_TOP);
+            ctx.lineTo(MAP_PLOT_LEFT + p, MAP_PLOT_TOP + MAP_PLOT_INNER);
+            ctx.moveTo(MAP_PLOT_LEFT, MAP_PLOT_TOP + p);
+            ctx.lineTo(MAP_PLOT_LEFT + MAP_PLOT_INNER, MAP_PLOT_TOP + p);
             ctx.stroke();
         }
 
         // Border around map plot.
         ctx.strokeStyle = PCUI_BORDER;
         ctx.lineWidth = 2;
-        ctx.strokeRect(mapLeft, mapTop, inner, inner);
+        ctx.strokeRect(MAP_PLOT_LEFT, MAP_PLOT_TOP, MAP_PLOT_INNER, MAP_PLOT_INNER);
 
-        // Compass labels (N / S / E / W).
+        // Compass labels (N / S / E / W) with dark halo for readability over photo.
         ctx.font = '700 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-        ctx.fillStyle = PCUI_TEXT_SECONDARY;
         ctx.textAlign = 'center';
-        ctx.fillText('N', mapLeft + inner * 0.5, mapTop + 16);
-        ctx.fillText('S', mapLeft + inner * 0.5, mapTop + inner - 14);
-        ctx.fillText('W', mapLeft + 16, mapTop + inner * 0.5);
-        ctx.fillText('E', mapLeft + inner - 16, mapTop + inner * 0.5);
+        ctx.textBaseline = 'middle';
+        const compassPoints: Array<[string, number, number]> = [
+            ['N', MAP_PLOT_LEFT + MAP_PLOT_INNER * 0.5, MAP_PLOT_TOP + 16],
+            ['S', MAP_PLOT_LEFT + MAP_PLOT_INNER * 0.5, MAP_PLOT_TOP + MAP_PLOT_INNER - 14],
+            ['W', MAP_PLOT_LEFT + 16, MAP_PLOT_TOP + MAP_PLOT_INNER * 0.5],
+            ['E', MAP_PLOT_LEFT + MAP_PLOT_INNER - 16, MAP_PLOT_TOP + MAP_PLOT_INNER * 0.5]
+        ];
+        for (const [label, cx, cy] of compassPoints) {
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.65)';
+            ctx.beginPath();
+            ctx.arc(cx, cy, 12, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = label === 'N' ? accent : '#ffffff';
+            ctx.fillText(label, cx, cy + 1);
+        }
 
         // Walked breadcrumb trail.
         if (this.trail.length > 1) {
             ctx.beginPath();
             for (let i = 0; i < this.trail.length; i++) {
-                const pt = this.worldToMap(this.trail[i].x, this.trail[i].z, 0, inner);
-                const px = mapLeft + pt.x;
-                const py = mapTop + pt.y;
-                if (i === 0) ctx.moveTo(px, py);
-                else ctx.lineTo(px, py);
+                const pt = this.worldToMap(this.trail[i].x, this.trail[i].z);
+                if (i === 0) ctx.moveTo(pt.x, pt.y);
+                else ctx.lineTo(pt.x, pt.y);
             }
-            ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
             ctx.lineWidth = 3;
             ctx.stroke();
         }
 
-        // Numbered POI pins if present.
+        // Numbered POI pins (including Geoscan Cloud tour POIs in their native colors).
         try {
             const raw = this.observer.get('poi.list');
             const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
             if (Array.isArray(parsed)) {
-                for (let i = 0; i < parsed.length; i++) {
-                    const item = parsed[i] as { position?: unknown; number?: unknown };
-                    const p = Array.isArray(item?.position) ? item.position : null;
-                    if (!p || p.length < 3) continue;
-                    const wx = Number(p[0]);
-                    const wz = Number(p[2]);
-                    if (!Number.isFinite(wx) || !Number.isFinite(wz)) continue;
-                    const mp = this.worldToMap(wx, wz, 0, inner);
-                    const px = mapLeft + mp.x;
-                    const py = mapTop + mp.y;
+                const visiblePois = parsed.filter((item: Record<string, unknown>) => item && item.visible !== false);
+                const showTitles = visiblePois.length <= 10;
+                for (let i = 0; i < visiblePois.length; i++) {
+                    const item = visiblePois[i] as {
+                        position?: unknown;
+                        number?: unknown;
+                        color?: unknown;
+                        title?: unknown;
+                    };
+                    const xz = parseWorldXZ(item.position);
+                    if (!xz) continue;
+                    const pt = this.worldToMap(xz.x, xz.z);
+                    const pinColor = parsePoiColor(item.color, accent);
+                    const numText = String(Number(item.number) || i + 1);
 
                     ctx.beginPath();
-                    ctx.arc(px, py, 10, 0, Math.PI * 2);
-                    ctx.fillStyle = PCUI_BG_DARK;
+                    ctx.arc(pt.x, pt.y, 12, 0, Math.PI * 2);
+                    ctx.fillStyle = pinColor;
                     ctx.fill();
                     ctx.lineWidth = 2.5;
                     ctx.strokeStyle = '#ffffff';
                     ctx.stroke();
 
-                    ctx.font = '700 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+                    ctx.font = '700 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
                     ctx.fillStyle = '#ffffff';
                     ctx.textAlign = 'center';
                     ctx.textBaseline = 'middle';
-                    ctx.fillText(String(Number(item.number) || i + 1), px, py + 1);
+                    ctx.fillText(numText, pt.x, pt.y + 1);
+
+                    if (showTitles && typeof item.title === 'string' && item.title.trim()) {
+                        const rawTitle = item.title.trim();
+                        const shortTitle = rawTitle.length > 16 ? `${rawTitle.slice(0, 15)}…` : rawTitle;
+                        ctx.font = '600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+                        const tw = ctx.measureText(shortTitle).width + 10;
+                        const tx = Math.min(MAP_PLOT_LEFT + MAP_PLOT_INNER - tw - 4, pt.x + 15);
+                        const ty = pt.y - 10;
+                        drawRoundedRect(ctx, tx, ty, tw, 20, 5);
+                        ctx.fillStyle = 'rgba(24, 24, 26, 0.84)';
+                        ctx.fill();
+                        ctx.fillStyle = '#ffffff';
+                        ctx.textAlign = 'left';
+                        ctx.fillText(shortTitle, tx + 5, pt.y + 1);
+                    }
                 }
             }
         } catch {
@@ -498,24 +642,22 @@ export class XrLookDownMap {
         }
 
         // Live player marker + directional FOV cone.
-        const player = this.worldToMap(headPos.x, headPos.z, 0, inner);
-        const px = mapLeft + player.x;
-        const py = mapTop + player.y;
+        const player = this.worldToMap(headPos.x, headPos.z);
         const angle = Math.atan2(flatFwd.z, flatFwd.x);
 
         ctx.save();
-        ctx.translate(px, py);
+        ctx.translate(player.x, player.y);
         ctx.rotate(angle);
         ctx.beginPath();
         ctx.moveTo(0, 0);
-        ctx.arc(0, 0, 42, -0.45, 0.45);
+        ctx.arc(0, 0, 44, -0.45, 0.45);
         ctx.closePath();
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
         ctx.fill();
         ctx.restore();
 
         ctx.beginPath();
-        ctx.arc(px, py, 9, 0, Math.PI * 2);
+        ctx.arc(player.x, player.y, 9, 0, Math.PI * 2);
         ctx.fillStyle = accent;
         ctx.fill();
         ctx.lineWidth = 3;
@@ -526,9 +668,14 @@ export class XrLookDownMap {
     destroy() {
         if (this.disposed) return;
         this.disposed = true;
+        this.orthoCamEntity.destroy();
         this.rootEntity.destroy();
-        this.material.destroy();
-        this.texture.destroy();
+        this.photoMaterial.destroy();
+        this.hudMaterial.destroy();
+        this.photoRenderTarget.destroy();
+        this.photoColorTexture.destroy();
+        this.photoDepthTexture.destroy();
+        this.hudTexture.destroy();
         const cam = this.cameraEntity.camera;
         if (cam) {
             cam.layers = cam.layers.filter(id => id !== this.layer.id);
