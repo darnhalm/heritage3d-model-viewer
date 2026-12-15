@@ -77,12 +77,13 @@ export class XrComfortVignette {
         this.material.emissive = new Color(0, 0, 0);
         this.material.opacityMap = this.texture;
         this.material.opacityMapChannel = 'a';
-        this.material.opacity = 0;
+        this.material.opacity = 1;
         this.material.blendType = BLEND_NORMAL;
         this.material.depthTest = false;
         this.material.depthWrite = false;
         this.material.cull = CULLFACE_NONE;
         this.material.update();
+        this.material.setParameter('material_opacity', 0);
 
         this.quadEntity = new Entity('XrComfortVignetteQuad');
         this.quadEntity.addComponent('render', {
@@ -150,8 +151,7 @@ export class XrComfortVignette {
         this.currentOpacity = 0;
         this.pulseOpacity = 0;
         if (!this.disposed) {
-            this.material.opacity = 0;
-            this.material.update();
+            this.material.setParameter('material_opacity', 0);
             this.quadEntity.enabled = false;
         }
     }
@@ -203,8 +203,7 @@ export class XrComfortVignette {
             mi.cull = false;
         }
 
-        this.material.opacity = this.currentOpacity;
-        this.material.update();
+        this.material.setParameter('material_opacity', this.currentOpacity);
         this.quadEntity.enabled = true;
     }
 

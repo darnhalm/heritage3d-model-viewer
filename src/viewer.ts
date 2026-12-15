@@ -11502,6 +11502,15 @@ class Viewer {
             this.perfLastFrameStartMs = perfStart;
         }
 
+        if (this.xrController?.active) {
+            this.multiframe.enabled = false;
+            this.destroyRenderTargets();
+            if (this.perfEnabled) {
+                this.perfOnFrameRenderTotalMs += performance.now() - perfStart;
+            }
+            return;
+        }
+
         if (this.canvasResize) {
             // Бэкбуфер держим в нативном разрешении экрана. `camera.pixelScale` уменьшает
             // не его, а цель, в которую рисуется сцена: тогда растяжку до экрана делает наш
@@ -11533,14 +11542,6 @@ class Viewer {
             camera.gammaCorrection = GAMMA_NONE;
             camera.toneMapping = TONEMAP_NONE;
             this.multiframe.enabled = false;
-        }
-        if (this.xrController?.active) {
-            this.multiframe.enabled = false;
-            this.destroyRenderTargets();
-            if (this.perfEnabled) {
-                this.perfOnFrameRenderTotalMs += performance.now() - perfStart;
-            }
-            return;
         }
         // rebuild render targets
         this.rebuildRenderTargets();

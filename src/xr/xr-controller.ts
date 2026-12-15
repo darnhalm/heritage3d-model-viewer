@@ -155,7 +155,7 @@ export class XrSessionController {
             this.vignette.reset();
 
             this.applyModeVisuals(mode);
-            this.placeRigAtStart(mode);
+            this.placeRigAtStart();
 
             this.opts.observer.set('runtime.xrActive', true);
             this.opts.observer.set('runtime.xrMode', mode);
@@ -298,7 +298,17 @@ export class XrSessionController {
             if (skyboxLayer) skyboxLayer.enabled = false;
             if (cam) cam.clearColor = new Color(0, 0, 0, 0);
             if (wrapper) wrapper.style.backgroundColor = 'transparent';
+        } else if (cam && (!skyboxLayer || !skyboxLayer.enabled)) {
+            // In desktop Solid Color mode, cam.clearColor is (0,0,0,0) over CSS background.
+            // In VR there is no CSS backdrop, so fill the clearColor instead of rendering pitch black.
+            const bg = this.opts.observer.get('skybox.backgroundColor') as { r?: number; g?: number; b?: number } | undefined;
+            const r = Number.isFinite(bg?.r) ? Number(bg!.r) : 0.5;
+            const g = Number.isFinite(bg?.g) ? Number(bg!.g) : 0.5;
+            const b = Number.isFinite(bg?.b) ? Number(bg!.b) : 0.5;
+            cam.clearColor = new Color(r, g, b, 1);
         }
+
+        this.syncXrClipPlanes();
     }
 
     private restoreVisuals() {
@@ -321,18 +331,29 @@ export class XrSessionController {
         this.opts.vrOrigin.setLocalEulerAngles(0, 0, 0);
     }
 
-    private placeRigAtStart(mode: XrSessionMode) {
+    private syncXrClipPlanes() {
+        const xr = this.opts.app.xr as unknown as { _setClipPlanes?: (near: number, far: number) => void } | null;
+        if (!xr || typeof xr._setClipPlanes !== 'function') return;
+        const units = 1 / Math.max(1e-6, this.opts.getMetersPerSceneUnit());
+        const bounds = this.opts.getSceneBounds();
+        const near = Math.max(0.02, Math.min(0.25, 0.05 * units));
+        const far = Math.max(1000 * units, bounds.halfExtents.length() * 6, 2000);
+        xr._setClipPlanes(near, far);
+    }
+
+    private placeRigAtStart() {
         const camWorldPos = this.opts.camera.getPosition().clone();
         const camForward = this.opts.camera.forward.clone();
         const yaw = Math.atan2(-camForward.x, -camForward.z) * (180 / Math.PI);
         const eyeHeight = this.opts.getEyeHeight();
         const bounds = this.opts.getSceneBounds();
-        const farClip = Math.max(100, this.opts.camera.camera?.farClip ?? 1000);
+        const units = 1 / Math.max(1e-6, this.opts.getMetersPerSceneUnit());
+        const farClip = Math.max(1000 * units, bounds.halfExtents.length() * 6, this.opts.camera.camera?.farClip ?? 1000);
 
         let floorPoint: Vec3 | null = null;
 
         if (this.opts.isWalkMode()) {
-            const down = this.opts.probeWalkSurface(camWorldPos, DOWN, eyeHeight * 2.5);
+            const down = this.opts.probeWalkSurface(camWorldPos, DOWN, eyeHeight * 3);
             floorPoint = down ? down.point : new Vec3(camWorldPos.x, camWorldPos.y - eyeHeight, camWorldPos.z);
         } else {
             const down = this.opts.probeWalkSurface(camWorldPos, DOWN, farClip);
@@ -342,20 +363,32 @@ export class XrSessionController {
                 const forwardHit = this.opts.probeWalkSurface(camWorldPos, camForward, farClip);
                 if (forwardHit && Math.abs(forwardHit.normal.y) >= MIN_WALKABLE_NORMAL_Y) {
                     floorPoint = forwardHit.point;
+                } else if (forwardHit) {
+                    // If gaze hit a vertical surface (wall/column), probe downward from above it.
+                    const topY = Math.max(bounds.getMax().y, forwardHit.point.y) + 2 * units;
+                    const dropHit = this.opts.probeWalkSurface(
+                        new Vec3(forwardHit.point.x, topY, forwardHit.point.z),
+                        DOWN,
+                        bounds.halfExtents.y * 2.5 + 10 * units
+                    );
+                    if (dropHit && Math.abs(dropHit.normal.y) >= MIN_WALKABLE_NORMAL_Y) {
+                        floorPoint = dropHit.point;
+                    }
                 }
             }
         }
 
         if (!floorPoint) {
-            const units = 1 / Math.max(1e-6, this.opts.getMetersPerSceneUnit());
+            // Probe downward from the top of scene bounds at center so uneven terrain never spawns underground.
             const center = bounds.center;
-            const extents = bounds.halfExtents;
-            if (mode === 'mr') {
-                // Stand ~1.5 m in front of the model at floor level for room-scale MR inspection.
+            const topProbe = new Vec3(center.x, bounds.getMax().y + 2 * units, center.z);
+            const centerFloor = this.opts.probeWalkSurface(topProbe, DOWN, bounds.halfExtents.y * 2.5 + 10 * units);
+            if (centerFloor && Math.abs(centerFloor.normal.y) >= MIN_WALKABLE_NORMAL_Y) {
+                floorPoint = centerFloor.point;
+            } else {
+                const extents = bounds.halfExtents;
                 const offset = Math.max(1.5 * units, Math.min(3 * units, extents.length() * 1.4));
                 floorPoint = new Vec3(center.x, bounds.getMin().y, center.z + offset);
-            } else {
-                floorPoint = new Vec3(center.x, bounds.getMin().y, center.z);
             }
         }
 
