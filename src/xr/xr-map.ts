@@ -111,6 +111,8 @@ export class XrLookDownMap {
 
     private readonly cameraEntity: Entity;
 
+    private readonly photoLayer: Layer;
+
     private readonly layer: Layer;
 
     private readonly rootEntity: Entity;
@@ -164,6 +166,13 @@ export class XrLookDownMap {
         this.observer = observer;
         this.cameraEntity = cameraEntity;
 
+        this.photoLayer = new Layer({
+            name: 'XrLookDownMapPhoto',
+            opaqueSortMode: SORTMODE_NONE,
+            transparentSortMode: SORTMODE_NONE
+        });
+        this.app.scene.layers.pushTransparent(this.photoLayer);
+
         this.layer = new Layer({
             name: 'XrLookDownMap',
             opaqueSortMode: SORTMODE_NONE,
@@ -172,8 +181,11 @@ export class XrLookDownMap {
         this.app.scene.layers.pushTransparent(this.layer);
 
         const cam = this.cameraEntity.camera;
-        if (cam && !cam.layers.includes(this.layer.id)) {
-            cam.layers = [...cam.layers, this.layer.id];
+        if (cam) {
+            const nextLayers = [...cam.layers];
+            if (!nextLayers.includes(this.photoLayer.id)) nextLayers.push(this.photoLayer.id);
+            if (!nextLayers.includes(this.layer.id)) nextLayers.push(this.layer.id);
+            cam.layers = nextLayers;
         }
 
         // Dedicated 512x512 offscreen orthographic camera for a 1-frame top-down map snapshot.
@@ -229,6 +241,8 @@ export class XrLookDownMap {
         this.photoMaterial.diffuse = new Color(0, 0, 0);
         this.photoMaterial.emissive = new Color(1, 1, 1);
         this.photoMaterial.emissiveMap = this.photoColorTexture;
+        this.photoMaterial.opacity = 1;
+        this.photoMaterial.blendType = BLEND_NORMAL;
         if (!app.graphicsDevice.isWebGPU) {
             // In WebGL2, RenderTarget v=0 is bottom of frame; flip V so North (-Z) stays at top.
             this.photoMaterial.emissiveMapTiling = new Vec2(1, -1);
@@ -287,7 +301,7 @@ export class XrLookDownMap {
             material: this.photoMaterial,
             castShadows: false,
             receiveShadows: false,
-            layers: [this.layer.id]
+            layers: [this.photoLayer.id]
         });
         this.photoQuad.setLocalEulerAngles(90, 0, 0);
         this.photoQuad.enabled = false;
@@ -358,7 +372,7 @@ export class XrLookDownMap {
         this.orthoCamEntity.enabled = false;
         this.photoQuad.enabled = false;
         this.captureState = 'waiting';
-        this.captureWaitFrames = 6;
+        this.captureWaitFrames = 15;
 
         this.trail = [];
         this.shown = false;
@@ -678,8 +692,9 @@ export class XrLookDownMap {
         this.hudTexture.destroy();
         const cam = this.cameraEntity.camera;
         if (cam) {
-            cam.layers = cam.layers.filter(id => id !== this.layer.id);
+            cam.layers = cam.layers.filter(id => id !== this.layer.id && id !== this.photoLayer.id);
         }
+        this.app.scene.layers.remove(this.photoLayer);
         this.app.scene.layers.remove(this.layer);
     }
 }
