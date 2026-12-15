@@ -113,14 +113,41 @@ export class XrHandsVisuals {
     update(suppressRightRay: boolean, rigScale: number) {
         if (this.disposed || !this.app.xr?.active) return;
 
+        const camPos = this.cameraEntity.getPosition();
+        const minEyeDist = 0.16 * rigScale;
+
+        // Track which handedness currently has an actively tracked bare hand, so stale
+        // controller sources for the same hand are immediately hidden during hand-tracking switch.
+        const activeBareHands = new Set<string>();
+        for (const source of this.controllers.keys()) {
+            if (source.hand?.tracking && source.handedness) {
+                activeBareHands.add(source.handedness);
+            }
+        }
+
         for (const [source, visual] of this.controllers) {
             if (source.hand) {
-                const tracking = source.hand.tracking;
-                visual.entity.enabled = tracking;
-                if (tracking) {
+                const wrist = source.hand.getJointById('wrist');
+                const tip = source.hand.getJointById('index-finger-tip');
+                const wristPos = wrist?.getPosition();
+                const tipPos = tip?.getPosition();
+
+                // Verify the hand skeleton is genuinely tracked (not collapsed at origin or stuck at eye level).
+                const validHand = !!source.hand.tracking &&
+                    !!wristPos &&
+                    wristPos.lengthSq() > 1e-4 &&
+                    wristPos.distance(camPos) > minEyeDist &&
+                    (!tipPos || tipPos.distance(wristPos) > 0.02 * rigScale);
+
+                visual.entity.enabled = validHand;
+                if (validHand) {
                     for (const [joint, jointEntity] of visual.jointMap) {
-                        jointEntity.setPosition(joint.getPosition());
-                        jointEntity.setRotation(joint.getRotation());
+                        const jPos = joint.getPosition();
+                        const jRot = joint.getRotation();
+                        if (jPos && jRot) {
+                            jointEntity.setPosition(jPos);
+                            jointEntity.setRotation(jRot);
+                        }
                         if (visual.isFallback) {
                             const r = Math.max(0.006, Math.min(0.016, joint.radius || 0.009)) * 2 * rigScale;
                             jointEntity.setLocalScale(r, r, r);
@@ -134,10 +161,14 @@ export class XrHandsVisuals {
                 const localPos = source.getLocalPosition();
                 const pos = source.getPosition();
                 const rot = source.getRotation();
-                const camPos = this.cameraEntity.getPosition();
-                const hasValidGrip = !!source.grip && !!localPos && !!pos && !!rot &&
-                    localPos.lengthSq() > 1e-6 &&
-                    pos.distance(camPos) > 0.08 * rigScale;
+                const overriddenByHand = !!source.handedness && activeBareHands.has(source.handedness);
+                const hasValidGrip = !overriddenByHand &&
+                    !!source.grip &&
+                    !!localPos &&
+                    !!pos &&
+                    !!rot &&
+                    localPos.lengthSq() > 1e-4 &&
+                    pos.distance(camPos) > minEyeDist;
 
                 if (hasValidGrip) {
                     visual.entity.enabled = true;
