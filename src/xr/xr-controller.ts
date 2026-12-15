@@ -608,10 +608,13 @@ export class XrSessionController {
             }
 
             // 2. Walking (Left thumbstick X/Y) constrained to walkable tiles/meshes.
-            const moveSpeed = Math.max(0.4, Math.min(6, Number(this.opts.observer.get('xr.moveSpeed')) || 1.8));
+            // Pressing (clicking) the left thumbstick (buttons[3]) sprints like Shift on keyboard.
+            const baseSpeed = Math.max(0.4, Math.min(6, Number(this.opts.observer.get('xr.moveSpeed')) || 1.8));
+            const sprinting = isButtonPressed(leftSource, 3);
+            const moveSpeed = sprinting ? baseSpeed * 2.2 : baseSpeed;
             const stickMag = Math.hypot(leftStick.x, leftStick.y);
             if (stickMag > 0) {
-                walkAmount = Math.min(1, stickMag);
+                walkAmount = Math.min(1, stickMag * (sprinting ? 1.15 : 1));
                 this.applyWalkStep(leftStick.x, leftStick.y, moveSpeed * units * stepDt, units);
             }
         }

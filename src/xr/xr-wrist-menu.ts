@@ -100,16 +100,22 @@ const PCUI_DEFAULT_ACCENT = '#ff3300';
 
 const CANVAS_W = 720;
 const CANVAS_H = 1040;
-const WRIST_WIDTH_M = 0.34;
-const PINNED_WIDTH_M = 0.58;
+const WRIST_WIDTH_M = 0.205;
+const PINNED_WIDTH_M = 0.52;
 const ASPECT = CANVAS_H / CANVAS_W;
 
 const WRIST_SHOW_DOT = 0.48;
 const WRIST_HIDE_DOT = 0.32;
+// Direct finger-poke thresholds (meters along menu local +Z normal).
+const POKE_HOVER_MAX_Z = 0.085;
+const POKE_PRESS_Z = 0.014;
+const POKE_RELEASE_Z = 0.032;
+const POKE_MIN_Z = -0.045;
 
 const tmpInvMat = new Mat4();
 const tmpRayOriginLocal = new Vec3();
 const tmpRayDirLocal = new Vec3();
+const tmpTipLocal = new Vec3();
 const tmpHitWorld = new Vec3();
 const tmpMenuPos = new Vec3();
 const tmpHeadPos = new Vec3();
@@ -255,6 +261,8 @@ export class XrWristMenu {
 
     private wasTriggerHeld = false;
 
+    private wasFingerPoking = false;
+
     private lastRigScale = 1;
 
     private disposed = false;
@@ -351,6 +359,7 @@ export class XrWristMenu {
         this.lastRenderKey = '';
         this.wasToggleButtonHeld = false;
         this.wasTriggerHeld = false;
+        this.wasFingerPoking = false;
         this.rootEntity.enabled = false;
     }
 
@@ -430,18 +439,40 @@ export class XrWristMenu {
             this.cursorX = -1;
             this.cursorY = -1;
             this.wasTriggerHeld = false;
+            this.wasFingerPoking = false;
             return false;
         }
 
         this.quadEntity.setLocalScale(widthUnits, 1, heightUnits);
 
-        // Ray-plane intersection with right controller.
+        // 1. Direct finger poke (bare hand-tracking: right index fingertip touching buttons).
         let pointingAtMenu = false;
+        let pokedNow = false;
         this.hoveredId = null;
         this.cursorX = -1;
         this.cursorY = -1;
 
-        if (rightSource) {
+        const poke = this.checkFingerPoke(rightSource, widthUnits, heightUnits, rigScale);
+        if (poke) {
+            pointingAtMenu = true;
+            this.cursorX = poke.canvasX;
+            this.cursorY = poke.canvasY;
+            this.hoveredId = this.findHitboxAt(poke.canvasX, poke.canvasY);
+
+            if (poke.pressed && !this.wasFingerPoking && this.hoveredId) {
+                pokedNow = true;
+                this.wasFingerPoking = true;
+                const target = this.hitboxes.find(b => b.id === this.hoveredId);
+                if (target) target.onClick();
+            } else if (poke.released) {
+                this.wasFingerPoking = false;
+            }
+        } else {
+            this.wasFingerPoking = false;
+        }
+
+        // 2. Ray-plane intersection with right controller / far hand ray (when not poking directly).
+        if (!poke && rightSource) {
             const rayOrigin = rightSource.getOrigin();
             const rayDir = rightSource.getDirection();
             const hit = this.intersectMenuPlane(rayOrigin, rayDir, widthUnits, heightUnits);
@@ -449,18 +480,7 @@ export class XrWristMenu {
                 pointingAtMenu = true;
                 this.cursorX = hit.canvasX;
                 this.cursorY = hit.canvasY;
-                for (let i = this.hitboxes.length - 1; i >= 0; i--) {
-                    const box = this.hitboxes[i];
-                    if (
-                        hit.canvasX >= box.x &&
-                        hit.canvasX <= box.x + box.w &&
-                        hit.canvasY >= box.y &&
-                        hit.canvasY <= box.y + box.h
-                    ) {
-                        this.hoveredId = box.id;
-                        break;
-                    }
-                }
+                this.hoveredId = this.findHitboxAt(hit.canvasX, hit.canvasY);
 
                 // Draw pointer ray to the 2D menu window.
                 const accent = parseAccentColor(this.opts.observer.get('theme.primaryColor'));
@@ -472,7 +492,7 @@ export class XrWristMenu {
         // Right Trigger (controller) or right-hand pinch (`selecting`) clicks the hovered menu item.
         const triggerBtn = rightSource?.gamepad?.buttons?.[0];
         const triggerHeld = !!rightSource?.selecting || (!!triggerBtn && (triggerBtn.pressed || triggerBtn.value > 0.5));
-        if (pointingAtMenu && triggerHeld && !this.wasTriggerHeld && this.hoveredId) {
+        if (!pokedNow && !poke && pointingAtMenu && triggerHeld && !this.wasTriggerHeld && this.hoveredId) {
             const target = this.hitboxes.find(b => b.id === this.hoveredId);
             if (target) {
                 target.onClick();
@@ -615,6 +635,57 @@ export class XrWristMenu {
         this.rootEntity.getRotation().transformVector(Vec3.BACK, tmpMenuNormal);
         tmpMenuNormal.normalize();
         return tmpMenuNormal.dot(tmpToHead);
+    }
+
+    private findHitboxAt(canvasX: number, canvasY: number): string | null {
+        for (let i = this.hitboxes.length - 1; i >= 0; i--) {
+            const box = this.hitboxes[i];
+            if (
+                canvasX >= box.x &&
+                canvasX <= box.x + box.w &&
+                canvasY >= box.y &&
+                canvasY <= box.y + box.h
+            ) {
+                return box.id;
+            }
+        }
+        return null;
+    }
+
+    private checkFingerPoke(
+        rightSource: XrInputSource | null,
+        widthUnits: number,
+        heightUnits: number,
+        rigScale: number
+    ): { canvasX: number; canvasY: number; pressed: boolean; released: boolean } | null {
+        if (!rightSource?.hand || !rightSource.hand.tracking) return null;
+        const tip = rightSource.hand.getJointById('index-finger-tip');
+        if (!tip) return null;
+        const tipPos = tip.getPosition();
+        if (!tipPos) return null;
+
+        tmpInvMat.copy(this.rootEntity.getWorldTransform()).invert();
+        tmpInvMat.transformPoint(tipPos, tmpTipLocal);
+
+        const halfW = widthUnits * 0.5;
+        const halfH = heightUnits * 0.5;
+        if (Math.abs(tmpTipLocal.x) > halfW || Math.abs(tmpTipLocal.y) > halfH) {
+            return null;
+        }
+
+        const zMeters = tmpTipLocal.z / Math.max(1e-4, rigScale);
+        if (zMeters > POKE_HOVER_MAX_Z || zMeters < POKE_MIN_Z) {
+            return null;
+        }
+
+        const u = (tmpTipLocal.x / widthUnits) + 0.5;
+        const v = 0.5 - (tmpTipLocal.y / heightUnits);
+        return {
+            canvasX: u * CANVAS_W,
+            canvasY: v * CANVAS_H,
+            pressed: zMeters <= POKE_PRESS_Z,
+            released: zMeters >= POKE_RELEASE_Z
+        };
     }
 
     private intersectMenuPlane(
