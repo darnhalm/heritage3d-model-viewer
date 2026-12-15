@@ -2375,6 +2375,9 @@ class Viewer {
                 return Number.isFinite(unitScale) && unitScale > 0 ? unitScale : 1;
             },
             isWalkMode: () => this.cameraControls.mode === 'walk',
+            switchRepresentation: (id: string) => {
+                this.switchRepresentation(id).catch(() => {});
+            },
             onSessionStart: () => {
                 this.savedCameraControlsEnabledBeforeXr = this.cameraControls.enabled;
                 this.savedCameraPoseBeforeXr = {

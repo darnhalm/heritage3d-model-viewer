@@ -20,6 +20,7 @@ import {
 
 import { XrTeleportHelper, type WalkSurfaceProbeFn } from './xr-teleport';
 import { XrComfortVignette } from './xr-vignette';
+import { XrWristMenu, type XrPoiTarget } from './xr-wrist-menu';
 
 export type XrSessionMode = 'vr' | 'mr';
 
@@ -33,6 +34,7 @@ type XrControllerOptions = {
     getEyeHeight: () => number;
     getMetersPerSceneUnit: () => number;
     isWalkMode: () => boolean;
+    switchRepresentation?: (id: string) => void;
     onSessionStart: (mode: XrSessionMode) => void;
     onSessionEnd: () => void;
     onError: (message: string) => void;
@@ -87,6 +89,8 @@ const isButtonPressed = (source: XrInputSource | null, index: number): boolean =
 export class XrSessionController {
     private readonly opts: XrControllerOptions;
 
+    private readonly wristMenu: XrWristMenu;
+
     private readonly vignette: XrComfortVignette;
 
     private readonly teleport: XrTeleportHelper;
@@ -121,6 +125,21 @@ export class XrSessionController {
 
     constructor(opts: XrControllerOptions) {
         this.opts = opts;
+        // Create wrist menu before vignette so the menu layer renders above scene walls
+        // while the comfort vignette still overlays everything during turns.
+        this.wristMenu = new XrWristMenu({
+            app: opts.app,
+            observer: opts.observer,
+            camera: opts.camera,
+            onResetPosition: () => {
+                this.placeRigAtStart();
+                this.vignette.pulse(0.5);
+            },
+            onExitXr: () => this.end(),
+            onJumpToPoi: poi => this.jumpToPoi(poi),
+            onSwitchRepresentation: opts.switchRepresentation,
+            onSkyBackgroundChanged: () => this.syncVrSkyClearColor()
+        });
         this.vignette = new XrComfortVignette(opts.app, opts.camera);
         this.teleport = new XrTeleportHelper(opts.app);
 
@@ -152,6 +171,7 @@ export class XrSessionController {
             this.wasTriggerHeld = false;
             this.wasExitButtonHeld = false;
             this.teleportCandidate = null;
+            this.wristMenu.reset();
             this.vignette.reset();
 
             this.applyModeVisuals(mode);
@@ -167,6 +187,7 @@ export class XrSessionController {
             this.activeMode = null;
             this.pendingMode = null;
             this.teleport.clear();
+            this.wristMenu.reset();
             this.vignette.reset();
             this.restoreVisuals();
             this.resetRigTransform();
@@ -299,16 +320,24 @@ export class XrSessionController {
             if (cam) cam.clearColor = new Color(0, 0, 0, 0);
             if (wrapper) wrapper.style.backgroundColor = 'transparent';
         } else if (cam && (!skyboxLayer || !skyboxLayer.enabled)) {
-            // In desktop Solid Color mode, cam.clearColor is (0,0,0,0) over CSS background.
-            // In VR there is no CSS backdrop, so fill the clearColor instead of rendering pitch black.
-            const bg = this.opts.observer.get('skybox.backgroundColor') as { r?: number; g?: number; b?: number } | undefined;
-            const r = Number.isFinite(bg?.r) ? Number(bg!.r) : 0.5;
-            const g = Number.isFinite(bg?.g) ? Number(bg!.g) : 0.5;
-            const b = Number.isFinite(bg?.b) ? Number(bg!.b) : 0.5;
-            cam.clearColor = new Color(r, g, b, 1);
+            this.syncVrSkyClearColor();
         }
 
         this.syncXrClipPlanes();
+    }
+
+    private syncVrSkyClearColor() {
+        if (this.activeMode !== 'vr') return;
+        const cam = this.opts.camera.camera;
+        const skyboxLayer = this.opts.app.scene.layers.getLayerById(LAYERID_SKYBOX);
+        if (!cam || (skyboxLayer && skyboxLayer.enabled)) return;
+        // In desktop Solid Color mode, cam.clearColor is (0,0,0,0) over CSS background.
+        // In VR there is no CSS backdrop, so fill the clearColor instead of rendering pitch black.
+        const bg = this.opts.observer.get('skybox.backgroundColor') as { r?: number; g?: number; b?: number } | undefined;
+        const r = Number.isFinite(bg?.r) ? Number(bg!.r) : 0.5;
+        const g = Number.isFinite(bg?.g) ? Number(bg!.g) : 0.5;
+        const b = Number.isFinite(bg?.b) ? Number(bg!.b) : 0.5;
+        cam.clearColor = new Color(r, g, b, 1);
     }
 
     private restoreVisuals() {
@@ -463,26 +492,36 @@ export class XrSessionController {
             this.applyWalkStep(leftStick.x, leftStick.y, moveSpeed * units * stepDt, units);
         }
 
+        // 2b. PCUI 2D wrist / floating menu (left wrist or pinned in space; toggled by left X).
+        const pointingAtMenu = this.wristMenu.update(this.activeMode!, leftSource, rightSource, units);
+
         // 3. Teleport (hold Right Trigger to aim, release on valid floor to jump).
-        const triggerHeld = isButtonPressed(rightSource, 0);
-        if (triggerHeld && rightSource) {
-            tmpRayOrigin.copy(rightSource.getOrigin());
-            tmpRayDir.copy(rightSource.getDirection()).normalize();
-            this.teleportCandidate = this.teleport.aim(
-                tmpRayOrigin,
-                tmpRayDir,
-                this.opts.getMetersPerSceneUnit(),
-                this.opts.probeWalkSurface
-            );
-        } else {
-            if (this.wasTriggerHeld && this.teleportCandidate) {
-                this.teleportHeadToFloor(this.teleportCandidate);
-                this.vignette.pulse(0.55);
-            }
+        // Suppressed while aiming at the 2D VR menu so trigger clicks buttons instead.
+        if (pointingAtMenu) {
             this.teleport.clear();
             this.teleportCandidate = null;
+            this.wasTriggerHeld = false;
+        } else {
+            const triggerHeld = isButtonPressed(rightSource, 0);
+            if (triggerHeld && rightSource) {
+                tmpRayOrigin.copy(rightSource.getOrigin());
+                tmpRayDir.copy(rightSource.getDirection()).normalize();
+                this.teleportCandidate = this.teleport.aim(
+                    tmpRayOrigin,
+                    tmpRayDir,
+                    this.opts.getMetersPerSceneUnit(),
+                    this.opts.probeWalkSurface
+                );
+            } else {
+                if (this.wasTriggerHeld && this.teleportCandidate) {
+                    this.teleportHeadToFloor(this.teleportCandidate);
+                    this.vignette.pulse(0.55);
+                }
+                this.teleport.clear();
+                this.teleportCandidate = null;
+            }
+            this.wasTriggerHeld = triggerHeld;
         }
-        this.wasTriggerHeld = triggerHeld;
 
         // 4. Comfort vignette driven by turn angular speed (and snap/teleport pulses).
         const vignetteEnabled = this.opts.observer.get('xr.comfortVignette') !== false;
@@ -575,6 +614,29 @@ export class XrSessionController {
         );
     }
 
+    private jumpToPoi(poi: XrPoiTarget) {
+        const units = 1 / Math.max(1e-6, this.opts.getMetersPerSceneUnit());
+        const eyeHeight = this.opts.getEyeHeight();
+        const probeOrigin = new Vec3(poi.position.x, poi.position.y + 1.5 * units, poi.position.z);
+        const down = this.opts.probeWalkSurface(probeOrigin, DOWN, Math.max(eyeHeight * 4, 8 * units));
+        const floorPoint = (down && Math.abs(down.normal.y) >= MIN_WALKABLE_NORMAL_Y) ?
+            down.point :
+            new Vec3(poi.position.x, poi.position.y - eyeHeight, poi.position.z);
+
+        this.teleportHeadToFloor(floorPoint);
+        if (poi.lookAt) {
+            const dx = poi.lookAt.x - floorPoint.x;
+            const dz = poi.lookAt.z - floorPoint.z;
+            if (Math.hypot(dx, dz) > 1e-4) {
+                const targetYaw = Math.atan2(-dx, -dz) * (180 / Math.PI);
+                const headForward = this.opts.camera.forward;
+                const currentYaw = Math.atan2(-headForward.x, -headForward.z) * (180 / Math.PI);
+                this.rotateRigAroundHead(targetYaw - currentYaw);
+            }
+        }
+        this.vignette.pulse(0.55);
+    }
+
     destroy() {
         if (this.disposed) return;
         if (this.active) {
@@ -582,6 +644,7 @@ export class XrSessionController {
         }
         this.disposed = true;
         this.teleport.destroy();
+        this.wristMenu.destroy();
         this.vignette.destroy();
     }
 }

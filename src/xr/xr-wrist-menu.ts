@@ -1,0 +1,1271 @@
+import type { Observer } from '@playcanvas/observer';
+import {
+    ADDRESS_CLAMP_TO_EDGE,
+    BLEND_NORMAL,
+    CULLFACE_NONE,
+    FILTER_LINEAR,
+    PIXELFORMAT_RGBA8,
+    SORTMODE_NONE,
+    Color,
+    Entity,
+    Layer,
+    Mat4,
+    Quat,
+    StandardMaterial,
+    Texture,
+    Vec3,
+    type AppBase,
+    type XrInputSource
+} from 'playcanvas';
+
+import type { XrSessionMode } from './xr-controller';
+
+export type XrPoiTarget = {
+    id: string;
+    label: string;
+    position: Vec3;
+    lookAt: Vec3 | null;
+};
+
+type XrWristMenuOptions = {
+    app: AppBase;
+    observer: Observer;
+    camera: Entity;
+    onResetPosition: () => void;
+    onExitXr: () => void;
+    onJumpToPoi: (poi: XrPoiTarget) => void;
+    onSwitchRepresentation?: (id: string) => void;
+    onSkyBackgroundChanged: () => void;
+};
+
+type MenuHitbox = {
+    id: string;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    onClick: () => void;
+};
+
+type MenuStateSnapshot = {
+    lang: 'ru' | 'en';
+    accent: string;
+    mode: XrSessionMode;
+    pinned: boolean;
+    comfortVignette: boolean;
+    vignetteStrength: number;
+    turnMode: 'smooth' | 'snap';
+    moveSpeed: number;
+    tilePriority: 'default' | 'walk';
+    renderMode: string;
+    unlitScene: boolean;
+    hasGsplat: boolean;
+    lightEnabled: boolean;
+    lightIntensity: number;
+    skyboxAvailable: boolean;
+    skyboxExposure: number;
+    skyboxBackground: string;
+    representations: Array<{ id: string; label: string }>;
+    selectedRepId: string;
+    variants: string[];
+    selectedVariant: string;
+    pois: XrPoiTarget[];
+    activePoiId: string;
+};
+
+// Exact PCUI grey theme palette (`@playcanvas/pcui/dist/pcui-theme-grey.scss`).
+const PCUI_BG_DARKEST = '#202020';
+const PCUI_BG_DARK = '#282828';
+const PCUI_BG_PRIMARY = '#333333';
+const PCUI_BG_HOVER = '#424242';
+const PCUI_BORDER = '#3c3c3c';
+const PCUI_TEXT_PRIMARY = '#ffffff';
+const PCUI_TEXT_SECONDARY = '#aaaaaa';
+const PCUI_DEFAULT_ACCENT = '#ff3300';
+
+const CANVAS_W = 720;
+const CANVAS_H = 880;
+const WRIST_WIDTH_M = 0.34;
+const PINNED_WIDTH_M = 0.58;
+const ASPECT = CANVAS_H / CANVAS_W;
+
+const WRIST_SHOW_DOT = 0.48;
+const WRIST_HIDE_DOT = 0.32;
+
+const tmpInvMat = new Mat4();
+const tmpRayOriginLocal = new Vec3();
+const tmpRayDirLocal = new Vec3();
+const tmpHitWorld = new Vec3();
+const tmpMenuPos = new Vec3();
+const tmpHeadPos = new Vec3();
+const tmpToHead = new Vec3();
+const tmpMenuNormal = new Vec3();
+const tmpLaserColor = new Color(1, 0.35, 0.15, 1);
+const tmpRight = new Vec3();
+const tmpUp = new Vec3();
+const tmpForward = new Vec3();
+const tmpWristOffset = new Vec3();
+const tmpWristRot = new Quat();
+const tmpTiltQuat = new Quat();
+const tmpMat = new Mat4();
+
+const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
+
+const parseVec3Like = (raw: unknown): Vec3 | null => {
+    if (Array.isArray(raw) && raw.length >= 3) {
+        const x = Number(raw[0]);
+        const y = Number(raw[1]);
+        const z = Number(raw[2]);
+        if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
+            return new Vec3(x, y, z);
+        }
+    } else if (raw && typeof raw === 'object') {
+        const obj = raw as { x?: unknown; y?: unknown; z?: unknown };
+        const x = Number(obj.x);
+        const y = Number(obj.y);
+        const z = Number(obj.z);
+        if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
+            return new Vec3(x, y, z);
+        }
+    }
+    return null;
+};
+
+const parseAccentColor = (raw: unknown): string => {
+    if (typeof raw !== 'string' || !raw.trim()) return PCUI_DEFAULT_ACCENT;
+    const trimmed = raw.trim();
+    if (/^#[0-9a-f]{3,8}$/i.test(trimmed) || /^rgba?\(/i.test(trimmed)) {
+        return trimmed;
+    }
+    return PCUI_DEFAULT_ACCENT;
+};
+
+const parseAccentToColor = (css: string, out: Color) => {
+    const rgbMatch = css.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+    if (rgbMatch) {
+        out.set(Number(rgbMatch[1]) / 255, Number(rgbMatch[2]) / 255, Number(rgbMatch[3]) / 255, 1);
+        return;
+    }
+    const hex = css.replace('#', '');
+    if (hex.length === 6) {
+        const n = parseInt(hex, 16);
+        if (Number.isFinite(n)) {
+            out.set(((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255, 1);
+            return;
+        }
+    }
+    out.set(1, 0.2, 0, 1);
+};
+
+const drawRoundedRect = (
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    r: number
+) => {
+    const radius = Math.min(r, w * 0.5, h * 0.5);
+    ctx.beginPath();
+    ctx.moveTo(x + radius, y);
+    ctx.arcTo(x + w, y, x + w, y + h, radius);
+    ctx.arcTo(x + w, y + h, x, y + h, radius);
+    ctx.arcTo(x, y + h, x, y, radius);
+    ctx.arcTo(x, y, x + w, y, radius);
+    ctx.closePath();
+};
+
+const truncateText = (ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string => {
+    if (ctx.measureText(text).width <= maxWidth) return text;
+    let lo = 0;
+    let hi = text.length;
+    while (lo < hi) {
+        const mid = Math.ceil((lo + hi) * 0.5);
+        if (ctx.measureText(`${text.slice(0, mid)}…`).width <= maxWidth) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return `${text.slice(0, Math.max(0, lo))}…`;
+};
+
+/**
+ * Flat 2D PCUI-styled VR/MR menu rendered onto a HiDPI canvas quad.
+ * Attaches to the left controller wrist (auto-showing when tilted toward the face)
+ * and can be pinned as a floating 2D window in 3D space or toggled with the left X button.
+ */
+export class XrWristMenu {
+    private readonly opts: XrWristMenuOptions;
+
+    private readonly layer: Layer;
+
+    private readonly rootEntity: Entity;
+
+    private readonly quadEntity: Entity;
+
+    private readonly canvas: HTMLCanvasElement;
+
+    private readonly ctx: CanvasRenderingContext2D;
+
+    private readonly texture: Texture;
+
+    private readonly material: StandardMaterial;
+
+    private hitboxes: MenuHitbox[] = [];
+
+    private visible = false;
+
+    private manuallyClosed = false;
+
+    private manuallyOpened = false;
+
+    private pinned = false;
+
+    private pinnedPos = new Vec3();
+
+    private pinnedRot = new Quat();
+
+    private wristGazeOpen = false;
+
+    private hoveredId: string | null = null;
+
+    private cursorX = -1;
+
+    private cursorY = -1;
+
+    private lastRenderKey = '';
+
+    private wasToggleButtonHeld = false;
+
+    private wasTriggerHeld = false;
+
+    private disposed = false;
+
+    constructor(opts: XrWristMenuOptions) {
+        this.opts = opts;
+
+        this.layer = new Layer({
+            name: 'XrWristMenu',
+            opaqueSortMode: SORTMODE_NONE,
+            transparentSortMode: SORTMODE_NONE
+        });
+        opts.app.scene.layers.pushTransparent(this.layer);
+
+        const cam = opts.camera.camera;
+        if (cam && !cam.layers.includes(this.layer.id)) {
+            cam.layers = [...cam.layers, this.layer.id];
+        }
+
+        this.canvas = document.createElement('canvas');
+        this.canvas.width = CANVAS_W;
+        this.canvas.height = CANVAS_H;
+        const ctx = this.canvas.getContext('2d');
+        if (!ctx) {
+            throw new Error('Failed to create 2D context for XR wrist menu.');
+        }
+        this.ctx = ctx;
+
+        this.texture = new Texture(opts.app.graphicsDevice, {
+            name: 'XrWristMenuTexture',
+            width: CANVAS_W,
+            height: CANVAS_H,
+            format: PIXELFORMAT_RGBA8,
+            mipmaps: false,
+            flipY: false,
+            minFilter: FILTER_LINEAR,
+            magFilter: FILTER_LINEAR,
+            addressU: ADDRESS_CLAMP_TO_EDGE,
+            addressV: ADDRESS_CLAMP_TO_EDGE
+        });
+        this.texture.setSource(this.canvas);
+
+        this.material = new StandardMaterial();
+        this.material.name = 'XrWristMenuMaterial';
+        this.material.useLighting = false;
+        this.material.useSkybox = false;
+        this.material.useFog = false;
+        this.material.useTonemap = false;
+        this.material.diffuse = new Color(0, 0, 0);
+        this.material.emissive = new Color(1, 1, 1);
+        this.material.emissiveMap = this.texture;
+        this.material.opacityMap = this.texture;
+        this.material.opacityMapChannel = 'a';
+        this.material.opacity = 0.98;
+        this.material.blendType = BLEND_NORMAL;
+        this.material.depthTest = false;
+        this.material.depthWrite = false;
+        this.material.cull = CULLFACE_NONE;
+        this.material.update();
+
+        this.rootEntity = new Entity('XrWristMenuRoot');
+        this.quadEntity = new Entity('XrWristMenuQuad');
+        this.quadEntity.addComponent('render', {
+            type: 'plane',
+            material: this.material,
+            castShadows: false,
+            receiveShadows: false,
+            layers: [this.layer.id]
+        });
+        // Rotate PlaneGeometry (+Y normal, z=-0.5 -> uv.y=0) by +90° around X so
+        // local +Z faces the viewer and local +Y is canvas top (y = 0).
+        this.quadEntity.setLocalEulerAngles(90, 0, 0);
+        this.quadEntity.setLocalScale(WRIST_WIDTH_M, 1, WRIST_WIDTH_M * ASPECT);
+        this.rootEntity.addChild(this.quadEntity);
+        this.rootEntity.enabled = false;
+        opts.app.root.addChild(this.rootEntity);
+
+        const instances = this.quadEntity.render?.meshInstances ?? [];
+        for (const mi of instances) {
+            mi.cull = false;
+        }
+    }
+
+    /** Reset visibility and interaction state when starting or ending an XR session. */
+    reset() {
+        this.visible = false;
+        this.manuallyClosed = false;
+        this.manuallyOpened = false;
+        this.pinned = false;
+        this.wristGazeOpen = false;
+        this.hoveredId = null;
+        this.cursorX = -1;
+        this.cursorY = -1;
+        this.lastRenderKey = '';
+        this.wasToggleButtonHeld = false;
+        this.wasTriggerHeld = false;
+        this.rootEntity.enabled = false;
+    }
+
+    /**
+     * Update menu pose, wrist auto-show / X-button toggle, raycast hover, and trigger clicks.
+     *
+     * @param mode - Active XR mode (`vr` or `mr`).
+     * @param leftSource - Left Touch Plus controller if tracked.
+     * @param rightSource - Right Touch Plus controller if tracked.
+     * @param units - Scene units per meter (`1 / metersPerSceneUnit`).
+     * @returns True when the right controller ray is currently interacting with the menu (suppresses teleport).
+     */
+    update(
+        mode: XrSessionMode,
+        leftSource: XrInputSource | null,
+        rightSource: XrInputSource | null,
+        units: number
+    ): boolean {
+        if (this.disposed) return false;
+
+        // Left X button (buttons[4] on Quest Touch Plus) toggles the 2D menu explicitly.
+        const toggleBtn = leftSource?.gamepad?.buttons?.[4];
+        const toggleHeld = !!toggleBtn && (toggleBtn.pressed || toggleBtn.value > 0.5);
+        if (toggleHeld && !this.wasToggleButtonHeld) {
+            if (this.visible) {
+                this.closeMenu();
+            } else {
+                this.manuallyClosed = false;
+                this.manuallyOpened = true;
+                if (!leftSource || !leftSource.grip) {
+                    this.pinInFrontOfHead(units);
+                }
+                this.visible = true;
+            }
+        }
+        this.wasToggleButtonHeld = toggleHeld;
+
+        // Update world pose: either pinned floating 2D window or attached to left wrist.
+        const widthUnits = (this.pinned ? PINNED_WIDTH_M : WRIST_WIDTH_M) * units;
+        const heightUnits = widthUnits * ASPECT;
+
+        if (this.pinned) {
+            this.rootEntity.setPosition(this.pinnedPos);
+            this.rootEntity.setRotation(this.pinnedRot);
+            this.visible = !this.manuallyClosed;
+        } else if (leftSource) {
+            this.updateWristPose(leftSource, units);
+            const facingHead = this.computeHeadFacingDot();
+            if (this.manuallyOpened) {
+                this.visible = true;
+            } else if (!this.manuallyClosed) {
+                if (!this.wristGazeOpen && facingHead >= WRIST_SHOW_DOT) {
+                    this.wristGazeOpen = true;
+                } else if (this.wristGazeOpen && facingHead <= WRIST_HIDE_DOT) {
+                    this.wristGazeOpen = false;
+                }
+                this.visible = this.wristGazeOpen;
+            } else {
+                // Turning the wrist away resets manual close so looking at the wrist later works again.
+                if (facingHead < WRIST_HIDE_DOT * 0.5) {
+                    this.manuallyClosed = false;
+                }
+                this.visible = false;
+            }
+        } else if (!this.manuallyOpened) {
+            this.visible = false;
+        }
+
+        this.rootEntity.enabled = this.visible;
+        if (!this.visible) {
+            this.hoveredId = null;
+            this.cursorX = -1;
+            this.cursorY = -1;
+            this.wasTriggerHeld = false;
+            return false;
+        }
+
+        this.quadEntity.setLocalScale(widthUnits, 1, heightUnits);
+
+        // Ray-plane intersection with right controller.
+        let pointingAtMenu = false;
+        this.hoveredId = null;
+        this.cursorX = -1;
+        this.cursorY = -1;
+
+        if (rightSource) {
+            const rayOrigin = rightSource.getOrigin();
+            const rayDir = rightSource.getDirection();
+            const hit = this.intersectMenuPlane(rayOrigin, rayDir, widthUnits, heightUnits);
+            if (hit) {
+                pointingAtMenu = true;
+                this.cursorX = hit.canvasX;
+                this.cursorY = hit.canvasY;
+                for (let i = this.hitboxes.length - 1; i >= 0; i--) {
+                    const box = this.hitboxes[i];
+                    if (
+                        hit.canvasX >= box.x &&
+                        hit.canvasX <= box.x + box.w &&
+                        hit.canvasY >= box.y &&
+                        hit.canvasY <= box.y + box.h
+                    ) {
+                        this.hoveredId = box.id;
+                        break;
+                    }
+                }
+
+                // Draw pointer ray to the 2D menu window.
+                const accent = parseAccentColor(this.opts.observer.get('theme.primaryColor'));
+                parseAccentToColor(accent, tmpLaserColor);
+                this.opts.app.drawLine(rayOrigin, hit.worldPoint, tmpLaserColor);
+            }
+        }
+
+        // Right Trigger clicks the hovered menu item.
+        const triggerBtn = rightSource?.gamepad?.buttons?.[0];
+        const triggerHeld = !!triggerBtn && (triggerBtn.pressed || triggerBtn.value > 0.5);
+        if (pointingAtMenu && triggerHeld && !this.wasTriggerHeld && this.hoveredId) {
+            const target = this.hitboxes.find(b => b.id === this.hoveredId);
+            if (target) {
+                target.onClick();
+            }
+        }
+        this.wasTriggerHeld = triggerHeld;
+
+        // Redraw 2D canvas only when observed state, hover, or cursor changed.
+        const snapshot = this.readSnapshot(mode);
+        const cursorKey = pointingAtMenu ? `${Math.round(this.cursorX / 2)},${Math.round(this.cursorY / 2)}` : '';
+        const renderKey = JSON.stringify([snapshot, this.hoveredId, cursorKey]);
+        if (renderKey !== this.lastRenderKey) {
+            this.lastRenderKey = renderKey;
+            this.renderMenu(snapshot);
+            this.texture.upload();
+        }
+
+        return pointingAtMenu;
+    }
+
+    private closeMenu() {
+        this.visible = false;
+        this.pinned = false;
+        this.manuallyOpened = false;
+        this.manuallyClosed = true;
+        this.wristGazeOpen = false;
+        this.rootEntity.enabled = false;
+    }
+
+    private pinInFrontOfHead(units: number) {
+        tmpHeadPos.copy(this.opts.camera.getPosition());
+        tmpForward.copy(this.opts.camera.forward);
+        tmpForward.y = 0;
+        if (tmpForward.lengthSq() < 1e-6) {
+            tmpForward.set(0, 0, -1);
+        } else {
+            tmpForward.normalize();
+        }
+
+        const distance = 0.92 * units;
+        this.pinnedPos.copy(tmpHeadPos).add(tmpForward.clone().mulScalar(distance));
+        this.pinnedPos.y = tmpHeadPos.y - 0.08 * units;
+
+        // Build orthonormal basis where +Z points from menu toward the viewer.
+        tmpToHead.copy(tmpHeadPos).sub(this.pinnedPos).normalize();
+        tmpRight.cross(Vec3.UP, tmpToHead);
+        if (tmpRight.lengthSq() < 1e-6) {
+            tmpRight.set(1, 0, 0);
+        } else {
+            tmpRight.normalize();
+        }
+        tmpUp.cross(tmpToHead, tmpRight).normalize();
+
+        tmpMat.set([
+            tmpRight.x, tmpRight.y, tmpRight.z, 0,
+            tmpUp.x, tmpUp.y, tmpUp.z, 0,
+            tmpToHead.x, tmpToHead.y, tmpToHead.z, 0,
+            0, 0, 0, 1
+        ]);
+        this.pinnedRot.setFromMat4(tmpMat);
+        this.pinned = true;
+        this.manuallyClosed = false;
+        this.manuallyOpened = true;
+    }
+
+    private updateWristPose(leftSource: XrInputSource, units: number) {
+        const pos = leftSource.getLocalPosition();
+        const rot = leftSource.getLocalRotation();
+        const parent = this.opts.camera.parent;
+
+        // Transform controller pose from XR rig space into world space.
+        if (parent) {
+            parent.getWorldTransform().transformPoint(pos, tmpMenuPos);
+            tmpWristRot.copy(parent.getRotation()).mul(rot);
+        } else {
+            tmpMenuPos.copy(pos);
+            tmpWristRot.copy(rot);
+        }
+
+        // Offset slightly above and inward from the left controller so it sits like a wrist slate.
+        tmpWristOffset.set(0.11 * units, 0.08 * units, -0.02 * units);
+        tmpWristRot.transformVector(tmpWristOffset, tmpWristOffset);
+        tmpMenuPos.add(tmpWristOffset);
+
+        // Tilt the slate comfortably toward the viewer's eyes when holding the left hand up.
+        tmpTiltQuat.setFromEulerAngles(-52, 18, 0);
+        tmpWristRot.mul(tmpTiltQuat);
+
+        this.rootEntity.setPosition(tmpMenuPos);
+        this.rootEntity.setRotation(tmpWristRot);
+    }
+
+    private computeHeadFacingDot(): number {
+        tmpHeadPos.copy(this.opts.camera.getPosition());
+        tmpMenuPos.copy(this.rootEntity.getPosition());
+        tmpToHead.copy(tmpHeadPos).sub(tmpMenuPos);
+        if (tmpToHead.lengthSq() < 1e-6) return 0;
+        tmpToHead.normalize();
+
+        // Local +Z is the front normal of the menu quad.
+        this.rootEntity.getRotation().transformVector(Vec3.BACK, tmpMenuNormal);
+        tmpMenuNormal.normalize();
+        return tmpMenuNormal.dot(tmpToHead);
+    }
+
+    private intersectMenuPlane(
+        rayOrigin: Vec3,
+        rayDir: Vec3,
+        widthUnits: number,
+        heightUnits: number
+    ): { canvasX: number; canvasY: number; worldPoint: Vec3 } | null {
+        tmpInvMat.copy(this.rootEntity.getWorldTransform()).invert();
+        tmpInvMat.transformPoint(rayOrigin, tmpRayOriginLocal);
+        tmpInvMat.transformVector(rayDir, tmpRayDirLocal);
+
+        if (Math.abs(tmpRayDirLocal.z) < 1e-5) return null;
+        const t = -tmpRayOriginLocal.z / tmpRayDirLocal.z;
+        if (t <= 0 || t > 12) return null;
+
+        const localX = tmpRayOriginLocal.x + tmpRayDirLocal.x * t;
+        const localY = tmpRayOriginLocal.y + tmpRayDirLocal.y * t;
+
+        const halfW = widthUnits * 0.5;
+        const halfH = heightUnits * 0.5;
+        if (Math.abs(localX) > halfW || Math.abs(localY) > halfH) return null;
+
+        const u = (localX / widthUnits) + 0.5;
+        const v = 0.5 - (localY / heightUnits);
+
+        tmpHitWorld.copy(rayOrigin).add(rayDir.clone().mulScalar(t));
+        return {
+            canvasX: u * CANVAS_W,
+            canvasY: v * CANVAS_H,
+            worldPoint: tmpHitWorld
+        };
+    }
+
+    private readSnapshot(mode: XrSessionMode): MenuStateSnapshot {
+        const obs = this.opts.observer;
+        const lang = obs.get('ui.language') === 'en' ? 'en' : 'ru';
+        const accent = parseAccentColor(obs.get('theme.primaryColor'));
+
+        let representations: Array<{ id: string; label: string }> = [];
+        try {
+            const raw = obs.get('representations.items');
+            const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            if (Array.isArray(parsed)) {
+                representations = parsed
+                .filter((item): item is { id: string; label?: string } => !!item && typeof item.id === 'string')
+                .map(item => ({ id: item.id, label: String(item.label || item.id) }));
+            }
+        } catch {
+            representations = [];
+        }
+
+        let variants: string[] = [];
+        try {
+            const raw = obs.get('scene.variant.list');
+            const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            if (Array.isArray(parsed)) {
+                variants = parsed.map(v => String(v)).filter(Boolean);
+            }
+        } catch {
+            variants = [];
+        }
+
+        let pois: XrPoiTarget[] = [];
+        try {
+            const raw = obs.get('poi.list');
+            const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            if (Array.isArray(parsed)) {
+                pois = parsed
+                .map((item: Record<string, unknown>, idx: number): XrPoiTarget | null => {
+                    const camObj = item.camera as { position?: unknown; focus?: unknown } | undefined;
+                    const camPos = parseVec3Like(camObj?.position);
+                    const poiPos = parseVec3Like(item.position);
+                    const targetPos = camPos ?? poiPos;
+                    if (!targetPos) return null;
+                    const lookAt = parseVec3Like(camObj?.focus) ?? (camPos ? poiPos : null);
+                    const num = Number(item.number) || idx + 1;
+                    const title = typeof item.title === 'string' && item.title.trim() ? item.title.trim() : `POI ${num}`;
+                    return {
+                        id: String(item.id ?? idx),
+                        label: `${num}. ${title}`,
+                        position: targetPos,
+                        lookAt
+                    };
+                })
+                .filter((p): p is XrPoiTarget => p !== null);
+            }
+        } catch {
+            pois = [];
+        }
+
+        const skyVal = String(obs.get('skybox.value') ?? 'None');
+
+        return {
+            lang,
+            accent,
+            mode,
+            pinned: this.pinned,
+            comfortVignette: obs.get('xr.comfortVignette') !== false,
+            vignetteStrength: Number(obs.get('xr.vignetteStrength') ?? 0.75),
+            turnMode: obs.get('xr.turnMode') === 'snap' ? 'snap' : 'smooth',
+            moveSpeed: Number(obs.get('xr.moveSpeed') ?? 1.8),
+            tilePriority: obs.get('camera.tilePriority') === 'walk' ? 'walk' : 'default',
+            renderMode: String(obs.get('debug.renderMode') ?? 'default'),
+            unlitScene: Boolean(obs.get('scene.unlit')),
+            hasGsplat: Boolean(obs.get('scene.hasGsplat')),
+            lightEnabled: obs.get('light.enabled') !== false,
+            lightIntensity: Number(obs.get('light.intensity') ?? 1),
+            skyboxAvailable: skyVal !== 'None' && skyVal !== '',
+            skyboxExposure: Number(obs.get('skybox.exposure') ?? 0),
+            skyboxBackground: String(obs.get('skybox.background') ?? 'Solid Color'),
+            representations,
+            selectedRepId: String(obs.get('representations.selected') ?? ''),
+            variants,
+            selectedVariant: String(obs.get('scene.variant.selected') ?? ''),
+            pois,
+            activePoiId: String(obs.get('poi.activeId') ?? '')
+        };
+    }
+
+    private renderMenu(s: MenuStateSnapshot) {
+        const ctx = this.ctx;
+        const ru = s.lang === 'ru';
+        const obs = this.opts.observer;
+        const units = 1 / Math.max(1e-6, Number(obs.get('measure.unitScale')) || 1);
+
+        this.hitboxes = [];
+        ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
+
+        // Outer PCUI window shell.
+        drawRoundedRect(ctx, 4, 4, CANVAS_W - 8, CANVAS_H - 8, 16);
+        ctx.fillStyle = PCUI_BG_DARKEST;
+        ctx.fill();
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = PCUI_BORDER;
+        ctx.stroke();
+
+        // Top header bar.
+        ctx.save();
+        drawRoundedRect(ctx, 4, 4, CANVAS_W - 8, 66, 16);
+        ctx.clip();
+        ctx.fillStyle = PCUI_BG_DARK;
+        ctx.fillRect(4, 4, CANVAS_W - 8, 66);
+        ctx.restore();
+
+        // Subtle accent bar at the very top left.
+        ctx.fillStyle = s.accent;
+        ctx.fillRect(20, 22, 6, 30);
+
+        ctx.font = '700 24px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = PCUI_TEXT_PRIMARY;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`HERITAGE3D · ${s.mode === 'mr' ? 'MR' : 'VR'}`, 38, 38);
+
+        // Pin / Wrist toggle button + Close button in header.
+        const pinLabel = s.pinned ? (ru ? 'На руку' : 'Wrist') : (ru ? 'Закрепить' : 'Pin 2D');
+        this.drawButton(ctx, 'pin', CANVAS_W - 228, 16, 148, 42, pinLabel, s.pinned, s.accent);
+        this.drawButton(ctx, 'close', CANVAS_W - 68, 16, 48, 42, '×', false, s.accent);
+
+        this.hitboxes.push({
+            id: 'pin',
+            x: CANVAS_W - 228,
+            y: 16,
+            w: 148,
+            h: 42,
+            onClick: () => {
+                if (this.pinned) {
+                    this.pinned = false;
+                } else {
+                    this.pinInFrontOfHead(units);
+                }
+            }
+        });
+        this.hitboxes.push({
+            id: 'close',
+            x: CANVAS_W - 68,
+            y: 16,
+            w: 48,
+            h: 42,
+            onClick: () => this.closeMenu()
+        });
+
+        let y = 84;
+        const padX = 22;
+        const rowW = CANVAS_W - padX * 2;
+        const rowH = 48;
+        const gap = 8;
+
+        // Section 1: VR & Locomotion.
+        y = this.drawSectionHeader(ctx, padX, y, rowW, ru ? 'VR И ПЕРЕДВИЖЕНИЕ' : 'VR & LOCOMOTION');
+
+        this.drawToggleRow(
+            ctx,
+            'vignette',
+            padX,
+            y,
+            rowW,
+            rowH,
+            ru ? 'Затемнение при повороте' : 'Turn Vignette',
+            s.comfortVignette,
+            s.accent,
+            ru,
+            () => obs.set('xr.comfortVignette', !s.comfortVignette)
+        );
+        y += rowH + gap;
+
+        this.drawStepperRow(
+            ctx,
+            'vignette-str',
+            padX,
+            y,
+            rowW,
+            rowH,
+            ru ? 'Сила затемнения' : 'Vignette Strength',
+            `${Math.round(s.vignetteStrength * 100)}%`,
+            s.accent,
+            () => obs.set('xr.vignetteStrength', Number(clamp(s.vignetteStrength - 0.15, 0.2, 1.0).toFixed(2))),
+            () => obs.set('xr.vignetteStrength', Number(clamp(s.vignetteStrength + 0.15, 0.2, 1.0).toFixed(2)))
+        );
+        y += rowH + gap;
+
+        this.drawSegmentedRow(
+            ctx,
+            'turn-mode',
+            padX,
+            y,
+            rowW,
+            rowH,
+            ru ? 'Поворот' : 'Turn Mode',
+            ru ? 'Плавный' : 'Smooth',
+            ru ? 'Шаг' : 'Snap',
+            s.turnMode === 'smooth',
+            s.accent,
+            () => obs.set('xr.turnMode', 'smooth'),
+            () => obs.set('xr.turnMode', 'snap')
+        );
+        y += rowH + gap;
+
+        this.drawStepperRow(
+            ctx,
+            'move-speed',
+            padX,
+            y,
+            rowW,
+            rowH,
+            ru ? 'Скорость ходьбы' : 'Walk Speed',
+            `${s.moveSpeed.toFixed(1)} m/s`,
+            s.accent,
+            () => obs.set('xr.moveSpeed', Number(clamp(s.moveSpeed - 0.4, 0.6, 5.0).toFixed(1))),
+            () => obs.set('xr.moveSpeed', Number(clamp(s.moveSpeed + 0.4, 0.6, 5.0).toFixed(1)))
+        );
+        y += rowH + gap;
+
+        this.drawSegmentedRow(
+            ctx,
+            'tile-priority',
+            padX,
+            y,
+            rowW,
+            rowH,
+            ru ? 'Тайлизация' : 'Tile Streaming',
+            ru ? 'Грубые' : 'Coarsest',
+            ru ? 'Интерьер' : 'Interior',
+            s.tilePriority === 'default',
+            s.accent,
+            () => obs.set('camera.tilePriority', 'default'),
+            () => obs.set('camera.tilePriority', 'walk')
+        );
+        y += rowH + 14;
+
+        // Section 2: Scene & Lighting (curated from Left Panel).
+        y = this.drawSectionHeader(ctx, padX, y, rowW, ru ? 'СЦЕНА И СВЕТ' : 'SCENE & LIGHTING');
+
+        if (!s.hasGsplat) {
+            this.drawSegmentedRow(
+                ctx,
+                'render-mode',
+                padX,
+                y,
+                rowW,
+                rowH,
+                ru ? 'Рендер' : 'Shading',
+                ru ? 'Финал' : 'Final',
+                ru ? 'Глина' : 'Clay',
+                s.renderMode !== 'clay',
+                s.accent,
+                () => obs.set('debug.renderMode', 'default'),
+                () => obs.set('debug.renderMode', 'clay')
+            );
+            y += rowH + gap;
+        }
+
+        if (!s.unlitScene && !s.hasGsplat) {
+            this.drawToggleRow(
+                ctx,
+                'light-enabled',
+                padX,
+                y,
+                rowW,
+                rowH,
+                ru ? 'Направленный свет' : 'Scene Light',
+                s.lightEnabled,
+                s.accent,
+                ru,
+                () => obs.set('light.enabled', !s.lightEnabled)
+            );
+            y += rowH + gap;
+
+            this.drawStepperRow(
+                ctx,
+                'light-intensity',
+                padX,
+                y,
+                rowW,
+                rowH,
+                ru ? 'Яркость света' : 'Light Intensity',
+                s.lightIntensity.toFixed(2),
+                s.accent,
+                () => obs.set('light.intensity', Number(clamp(s.lightIntensity - 0.25, 0, 5).toFixed(2))),
+                () => obs.set('light.intensity', Number(clamp(s.lightIntensity + 0.25, 0, 5).toFixed(2)))
+            );
+            y += rowH + gap;
+        }
+
+        if (s.skyboxAvailable && !s.hasGsplat) {
+            this.drawStepperRow(
+                ctx,
+                'env-ev',
+                padX,
+                y,
+                rowW,
+                rowH,
+                ru ? 'Окружение (EV)' : 'Environment (EV)',
+                `${s.skyboxExposure >= 0 ? '+' : ''}${s.skyboxExposure.toFixed(1)}`,
+                s.accent,
+                () => obs.set('skybox.exposure', Number(clamp(s.skyboxExposure - 0.5, -4, 4).toFixed(1))),
+                () => obs.set('skybox.exposure', Number(clamp(s.skyboxExposure + 0.5, -4, 4).toFixed(1)))
+            );
+            y += rowH + gap;
+
+            if (s.mode === 'vr') {
+                const isSolid = s.skyboxBackground === 'Solid Color';
+                this.drawSegmentedRow(
+                    ctx,
+                    'sky-bg',
+                    padX,
+                    y,
+                    rowW,
+                    rowH,
+                    ru ? 'Фон неба' : 'Sky Background',
+                    ru ? 'Цвет' : 'Solid',
+                    ru ? 'Небо' : 'Sky',
+                    isSolid,
+                    s.accent,
+                    () => {
+                        obs.set('skybox.background', 'Solid Color');
+                        this.opts.onSkyBackgroundChanged();
+                    },
+                    () => {
+                        obs.set('skybox.background', 'Infinite Sphere');
+                        this.opts.onSkyBackgroundChanged();
+                    }
+                );
+                y += rowH + gap;
+            }
+        }
+
+        // Section 3: Dynamic Model Content (Representations / Variants / POI).
+        const hasReps = s.representations.length > 1 && !!this.opts.onSwitchRepresentation;
+        const hasVariants = s.variants.length > 0;
+        const hasPois = s.pois.length > 0;
+
+        if ((hasReps || hasVariants || hasPois) && y < CANVAS_H - 170) {
+            y += 6;
+            y = this.drawSectionHeader(ctx, padX, y, rowW, ru ? 'МОДЕЛЬ И ТОЧКИ' : 'MODEL & POI');
+
+            if (hasReps && y < CANVAS_H - 132) {
+                const idx = Math.max(0, s.representations.findIndex(r => r.id === s.selectedRepId));
+                const current = s.representations[idx] ?? s.representations[0];
+                this.drawCycleRow(
+                    ctx,
+                    'rep',
+                    padX,
+                    y,
+                    rowW,
+                    rowH,
+                    ru ? 'Модель' : 'Model',
+                    current.label,
+                    s.accent,
+                    () => {
+                        const prev = s.representations[(idx - 1 + s.representations.length) % s.representations.length];
+                        this.opts.onSwitchRepresentation?.(prev.id);
+                    },
+                    () => {
+                        const next = s.representations[(idx + 1) % s.representations.length];
+                        this.opts.onSwitchRepresentation?.(next.id);
+                    }
+                );
+                y += rowH + gap;
+            }
+
+            if (hasVariants && y < CANVAS_H - 132) {
+                const allVariants = ['', ...s.variants];
+                const idx = Math.max(0, allVariants.indexOf(s.selectedVariant));
+                const label = allVariants[idx] || (ru ? 'Оригинал' : 'Original');
+                this.drawCycleRow(
+                    ctx,
+                    'variant',
+                    padX,
+                    y,
+                    rowW,
+                    rowH,
+                    ru ? 'Слой' : 'Layer',
+                    label,
+                    s.accent,
+                    () => obs.set('scene.variant.selected', allVariants[(idx - 1 + allVariants.length) % allVariants.length]),
+                    () => obs.set('scene.variant.selected', allVariants[(idx + 1) % allVariants.length])
+                );
+                y += rowH + gap;
+            }
+
+            if (hasPois && y < CANVAS_H - 132) {
+                const idx = Math.max(0, s.pois.findIndex(p => p.id === s.activePoiId));
+                const current = s.pois[idx] ?? s.pois[0];
+                this.drawCycleRow(
+                    ctx,
+                    'poi',
+                    padX,
+                    y,
+                    rowW,
+                    rowH,
+                    'POI',
+                    current.label,
+                    s.accent,
+                    () => {
+                        const prev = s.pois[(idx - 1 + s.pois.length) % s.pois.length];
+                        obs.set('poi.activeId', prev.id);
+                        this.opts.onJumpToPoi(prev);
+                    },
+                    () => {
+                        const next = s.pois[(idx + 1) % s.pois.length];
+                        obs.set('poi.activeId', next.id);
+                        this.opts.onJumpToPoi(next);
+                    }
+                );
+            }
+        }
+
+        // Footer bar: Reset position + Exit XR + subtle X-button hint.
+        const footerY = CANVAS_H - 88;
+        const halfBtnW = (rowW - 14) * 0.5;
+        this.drawButton(ctx, 'reset', padX, footerY, halfBtnW, 48, ru ? 'В начало' : 'Reset Pose', false, s.accent);
+        this.drawButton(ctx, 'exit', padX + halfBtnW + 14, footerY, halfBtnW, 48, ru ? 'Выйти из VR' : 'Exit VR', true, s.accent);
+
+        this.hitboxes.push({
+            id: 'reset',
+            x: padX,
+            y: footerY,
+            w: halfBtnW,
+            h: 48,
+            onClick: () => this.opts.onResetPosition()
+        });
+        this.hitboxes.push({
+            id: 'exit',
+            x: padX + halfBtnW + 14,
+            y: footerY,
+            w: halfBtnW,
+            h: 48,
+            onClick: () => this.opts.onExitXr()
+        });
+
+        ctx.font = '500 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = PCUI_TEXT_SECONDARY;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(
+            ru ? 'Левый X — открыть/скрыть меню · Правый триггер — выбор / телепорт' : 'Left X — toggle menu · Right trigger — click / teleport',
+            CANVAS_W * 0.5,
+            CANVAS_H - 22
+        );
+
+        // Draw crisp laser cursor dot on the 2D canvas when aimed at the menu.
+        if (this.cursorX >= 0 && this.cursorY >= 0) {
+            ctx.beginPath();
+            ctx.arc(this.cursorX, this.cursorY, 10, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+            ctx.fill();
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = s.accent;
+            ctx.stroke();
+        }
+    }
+
+    private drawSectionHeader(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, title: string): number {
+        drawRoundedRect(ctx, x, y, w, 30, 6);
+        ctx.fillStyle = PCUI_BG_DARK;
+        ctx.fill();
+
+        ctx.font = '700 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = PCUI_TEXT_SECONDARY;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(title, x + 12, y + 15);
+        return y + 38;
+    }
+
+    private drawButton(
+        ctx: CanvasRenderingContext2D,
+        id: string,
+        x: number,
+        y: number,
+        w: number,
+        h: number,
+        label: string,
+        active: boolean,
+        accent: string
+    ) {
+        const hovered = this.hoveredId === id;
+        drawRoundedRect(ctx, x, y, w, h, 8);
+        ctx.fillStyle = active ? accent : (hovered ? PCUI_BG_HOVER : PCUI_BG_PRIMARY);
+        ctx.fill();
+
+        if (hovered) {
+            ctx.lineWidth = 2.5;
+            ctx.strokeStyle = active ? '#ffffff' : accent;
+            ctx.stroke();
+        }
+
+        ctx.font = '600 19px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = PCUI_TEXT_PRIMARY;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(truncateText(ctx, label, w - 14), x + w * 0.5, y + h * 0.5 + 1);
+    }
+
+    private drawToggleRow(
+        ctx: CanvasRenderingContext2D,
+        id: string,
+        x: number,
+        y: number,
+        w: number,
+        h: number,
+        label: string,
+        value: boolean,
+        accent: string,
+        ru: boolean,
+        onClick: () => void
+    ) {
+        const hovered = this.hoveredId === id;
+        drawRoundedRect(ctx, x, y, w, h, 8);
+        ctx.fillStyle = hovered ? PCUI_BG_HOVER : PCUI_BG_DARK;
+        ctx.fill();
+
+        ctx.font = '500 20px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = PCUI_TEXT_PRIMARY;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, x + 14, y + h * 0.5);
+
+        const pillW = 104;
+        const pillH = 34;
+        const pillX = x + w - pillW - 10;
+        const pillY = y + (h - pillH) * 0.5;
+        drawRoundedRect(ctx, pillX, pillY, pillW, pillH, 17);
+        ctx.fillStyle = value ? accent : PCUI_BG_PRIMARY;
+        ctx.fill();
+
+        ctx.font = '700 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = PCUI_TEXT_PRIMARY;
+        ctx.textAlign = 'center';
+        ctx.fillText(value ? (ru ? 'ВКЛ' : 'ON') : (ru ? 'ВЫКЛ' : 'OFF'), pillX + pillW * 0.5, pillY + pillH * 0.5 + 1);
+
+        this.hitboxes.push({ id, x, y, w, h, onClick });
+    }
+
+    private drawSegmentedRow(
+        ctx: CanvasRenderingContext2D,
+        idPrefix: string,
+        x: number,
+        y: number,
+        w: number,
+        h: number,
+        label: string,
+        leftLabel: string,
+        rightLabel: string,
+        leftActive: boolean,
+        accent: string,
+        onLeft: () => void,
+        onRight: () => void
+    ) {
+        drawRoundedRect(ctx, x, y, w, h, 8);
+        ctx.fillStyle = PCUI_BG_DARK;
+        ctx.fill();
+
+        ctx.font = '500 20px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = PCUI_TEXT_PRIMARY;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, x + 14, y + h * 0.5);
+
+        const btnW = 136;
+        const btnH = 36;
+        const btnY = y + (h - btnH) * 0.5;
+        const rightX = x + w - btnW - 8;
+        const leftX = rightX - btnW - 8;
+
+        this.drawButton(ctx, `${idPrefix}-l`, leftX, btnY, btnW, btnH, leftLabel, leftActive, accent);
+        this.drawButton(ctx, `${idPrefix}-r`, rightX, btnY, btnW, btnH, rightLabel, !leftActive, accent);
+
+        this.hitboxes.push({ id: `${idPrefix}-l`, x: leftX, y: btnY, w: btnW, h: btnH, onClick: onLeft });
+        this.hitboxes.push({ id: `${idPrefix}-r`, x: rightX, y: btnY, w: btnW, h: btnH, onClick: onRight });
+    }
+
+    private drawStepperRow(
+        ctx: CanvasRenderingContext2D,
+        idPrefix: string,
+        x: number,
+        y: number,
+        w: number,
+        h: number,
+        label: string,
+        valueText: string,
+        accent: string,
+        onDec: () => void,
+        onInc: () => void
+    ) {
+        drawRoundedRect(ctx, x, y, w, h, 8);
+        ctx.fillStyle = PCUI_BG_DARK;
+        ctx.fill();
+
+        ctx.font = '500 20px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = PCUI_TEXT_PRIMARY;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, x + 14, y + h * 0.5);
+
+        const btnW = 54;
+        const btnH = 36;
+        const btnY = y + (h - btnH) * 0.5;
+        const valW = 112;
+        const incX = x + w - btnW - 8;
+        const valX = incX - valW - 6;
+        const decX = valX - btnW - 6;
+
+        this.drawButton(ctx, `${idPrefix}-dec`, decX, btnY, btnW, btnH, '−', false, accent);
+        this.drawButton(ctx, `${idPrefix}-inc`, incX, btnY, btnW, btnH, '+', false, accent);
+
+        ctx.font = '600 19px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = PCUI_TEXT_PRIMARY;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(valueText, valX + valW * 0.5, y + h * 0.5 + 1);
+
+        this.hitboxes.push({ id: `${idPrefix}-dec`, x: decX, y: btnY, w: btnW, h: btnH, onClick: onDec });
+        this.hitboxes.push({ id: `${idPrefix}-inc`, x: incX, y: btnY, w: btnW, h: btnH, onClick: onInc });
+    }
+
+    private drawCycleRow(
+        ctx: CanvasRenderingContext2D,
+        idPrefix: string,
+        x: number,
+        y: number,
+        w: number,
+        h: number,
+        label: string,
+        valueText: string,
+        accent: string,
+        onPrev: () => void,
+        onNext: () => void
+    ) {
+        drawRoundedRect(ctx, x, y, w, h, 8);
+        ctx.fillStyle = PCUI_BG_DARK;
+        ctx.fill();
+
+        ctx.font = '500 19px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = PCUI_TEXT_SECONDARY;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, x + 14, y + h * 0.5);
+
+        const btnW = 48;
+        const btnH = 36;
+        const btnY = y + (h - btnH) * 0.5;
+        const valW = 240;
+        const nextX = x + w - btnW - 8;
+        const valX = nextX - valW - 6;
+        const prevX = valX - btnW - 6;
+
+        this.drawButton(ctx, `${idPrefix}-prev`, prevX, btnY, btnW, btnH, '◀', false, accent);
+        this.drawButton(ctx, `${idPrefix}-next`, nextX, btnY, btnW, btnH, '▶', false, accent);
+
+        ctx.font = '600 18px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = PCUI_TEXT_PRIMARY;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(truncateText(ctx, valueText, valW - 8), valX + valW * 0.5, y + h * 0.5 + 1);
+
+        this.hitboxes.push({ id: `${idPrefix}-prev`, x: prevX, y: btnY, w: btnW, h: btnH, onClick: onPrev });
+        this.hitboxes.push({ id: `${idPrefix}-next`, x: nextX, y: btnY, w: btnW, h: btnH, onClick: onNext });
+    }
+
+    destroy() {
+        if (this.disposed) return;
+        this.disposed = true;
+        this.rootEntity.destroy();
+        this.material.destroy();
+        this.texture.destroy();
+        const cam = this.opts.camera.camera;
+        if (cam) {
+            cam.layers = cam.layers.filter(id => id !== this.layer.id);
+        }
+        this.opts.app.scene.layers.remove(this.layer);
+    }
+}
