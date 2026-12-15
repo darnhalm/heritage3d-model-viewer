@@ -100,9 +100,10 @@ const drawRoundedRect = (
 
 /**
  * Indiana Jones-style look-down field map for VR.
- * Captures a single-frame orthographic top-down photo of the scene (using already-loaded
- * coarsest 3D Tiles / model meshes) via a dedicated offscreen camera, then overlays a
- * crisp PCUI HUD with compass, walked trail, Geoscan Cloud POIs, and live player heading.
+ * All GPU resources (512x512 RenderTarget, ortho camera, canvas textures, layers) are allocated
+ * lazily on first VR session start so desktop/mobile users incur zero VRAM or CPU overhead.
+ * During the 1-frame capture, coarsest loaded tiles across the entire scene are temporarily
+ * unculled so the top-down photo has no missing blocks behind the player's back.
  */
 export class XrLookDownMap {
     private readonly app: AppBase;
@@ -111,33 +112,37 @@ export class XrLookDownMap {
 
     private readonly cameraEntity: Entity;
 
-    private readonly photoLayer: Layer;
+    private readonly getCoarsestTileEntities?: () => Entity[];
 
-    private readonly layer: Layer;
+    private initialized = false;
 
-    private readonly rootEntity: Entity;
+    private photoLayer: Layer | null = null;
 
-    private readonly photoQuad: Entity;
+    private layer: Layer | null = null;
 
-    private readonly hudQuad: Entity;
+    private rootEntity: Entity | null = null;
 
-    private readonly orthoCamEntity: Entity;
+    private photoQuad: Entity | null = null;
 
-    private readonly photoColorTexture: Texture;
+    private hudQuad: Entity | null = null;
 
-    private readonly photoDepthTexture: Texture;
+    private orthoCamEntity: Entity | null = null;
 
-    private readonly photoRenderTarget: RenderTarget;
+    private photoColorTexture: Texture | null = null;
 
-    private readonly photoMaterial: StandardMaterial;
+    private photoDepthTexture: Texture | null = null;
 
-    private readonly canvas: HTMLCanvasElement;
+    private photoRenderTarget: RenderTarget | null = null;
 
-    private readonly ctx: CanvasRenderingContext2D;
+    private photoMaterial: StandardMaterial | null = null;
 
-    private readonly hudTexture: Texture;
+    private canvas: HTMLCanvasElement | null = null;
 
-    private readonly hudMaterial: StandardMaterial;
+    private ctx: CanvasRenderingContext2D | null = null;
+
+    private hudTexture: Texture | null = null;
+
+    private hudMaterial: StandardMaterial | null = null;
 
     private enabled = true;
 
@@ -155,16 +160,29 @@ export class XrLookDownMap {
 
     private captureWaitFrames = 0;
 
+    private tempEnabledRestore: Array<{ entity: Entity; wasEnabled: boolean }> = [];
+
     private trail: Array<{ x: number; z: number }> = [];
 
     private lastDrawTime = 0;
 
     private disposed = false;
 
-    constructor(app: AppBase, observer: Observer, cameraEntity: Entity) {
+    constructor(
+        app: AppBase,
+        observer: Observer,
+        cameraEntity: Entity,
+        getCoarsestTileEntities?: () => Entity[]
+    ) {
         this.app = app;
         this.observer = observer;
         this.cameraEntity = cameraEntity;
+        this.getCoarsestTileEntities = getCoarsestTileEntities;
+    }
+
+    private ensureInitialized() {
+        if (this.initialized || this.disposed) return;
+        this.initialized = true;
 
         this.photoLayer = new Layer({
             name: 'XrLookDownMapPhoto',
@@ -188,8 +206,7 @@ export class XrLookDownMap {
             cam.layers = nextLayers;
         }
 
-        // Dedicated 512x512 offscreen orthographic camera for a 1-frame top-down map snapshot.
-        this.photoColorTexture = new Texture(app.graphicsDevice, {
+        this.photoColorTexture = new Texture(this.app.graphicsDevice, {
             name: 'XrLookDownMapPhotoColor',
             width: PHOTO_RES,
             height: PHOTO_RES,
@@ -200,7 +217,7 @@ export class XrLookDownMap {
             addressU: ADDRESS_CLAMP_TO_EDGE,
             addressV: ADDRESS_CLAMP_TO_EDGE
         });
-        this.photoDepthTexture = new Texture(app.graphicsDevice, {
+        this.photoDepthTexture = new Texture(this.app.graphicsDevice, {
             name: 'XrLookDownMapPhotoDepth',
             width: PHOTO_RES,
             height: PHOTO_RES,
@@ -243,8 +260,7 @@ export class XrLookDownMap {
         this.photoMaterial.emissiveMap = this.photoColorTexture;
         this.photoMaterial.opacity = 1;
         this.photoMaterial.blendType = BLEND_NORMAL;
-        if (!app.graphicsDevice.isWebGPU) {
-            // In WebGL2, RenderTarget v=0 is bottom of frame; flip V so North (-Z) stays at top.
+        if (!this.app.graphicsDevice.isWebGPU) {
             this.photoMaterial.emissiveMapTiling = new Vec2(1, -1);
             this.photoMaterial.emissiveMapOffset = new Vec2(0, 1);
         }
@@ -256,11 +272,9 @@ export class XrLookDownMap {
         this.canvas = document.createElement('canvas');
         this.canvas.width = MAP_CANVAS_SIZE;
         this.canvas.height = MAP_CANVAS_SIZE;
-        const ctx = this.canvas.getContext('2d');
-        if (!ctx) throw new Error('Failed to create 2D context for XR look-down map.');
-        this.ctx = ctx;
+        this.ctx = this.canvas.getContext('2d');
 
-        this.hudTexture = new Texture(app.graphicsDevice, {
+        this.hudTexture = new Texture(this.app.graphicsDevice, {
             name: 'XrLookDownMapHudTexture',
             width: MAP_CANVAS_SIZE,
             height: MAP_CANVAS_SIZE,
@@ -294,7 +308,6 @@ export class XrLookDownMap {
 
         this.rootEntity = new Entity('XrLookDownMapRoot');
 
-        // Bottom quad: real orthographic top-down photo of the scene.
         this.photoQuad = new Entity('XrLookDownMapPhotoQuad');
         this.photoQuad.addComponent('render', {
             type: 'plane',
@@ -307,7 +320,6 @@ export class XrLookDownMap {
         this.photoQuad.enabled = false;
         this.rootEntity.addChild(this.photoQuad);
 
-        // Top quad: crisp PCUI frame, grid, compass, walked trail, Geoscan POIs, and player heading.
         this.hudQuad = new Entity('XrLookDownMapHudQuad');
         this.hudQuad.addComponent('render', {
             type: 'plane',
@@ -335,7 +347,7 @@ export class XrLookDownMap {
         this.enabled = value;
         if (!value) {
             this.shown = false;
-            this.rootEntity.enabled = false;
+            if (this.rootEntity) this.rootEntity.enabled = false;
         }
     }
 
@@ -345,6 +357,9 @@ export class XrLookDownMap {
      * @param bounds - Current scene bounding box.
      */
     prepare(bounds: BoundingBox) {
+        this.ensureInitialized();
+        this.restoreTempTileVisibility();
+
         const min = bounds.getMin();
         const max = bounds.getMax();
         const spanX = Math.max(1, max.x - min.x);
@@ -359,37 +374,50 @@ export class XrLookDownMap {
         this.mapMinZ = cz - halfSpan;
         this.mapMaxZ = cz + halfSpan;
 
-        const topMargin = Math.max(5, spanY * 0.5);
-        const camY = max.y + topMargin;
-        this.orthoCamEntity.setPosition(cx, camY, cz);
-        this.orthoCamEntity.setEulerAngles(-90, 0, 0);
-        const camComp = this.orthoCamEntity.camera;
-        if (camComp) {
-            camComp.orthoHeight = halfSpan;
-            camComp.nearClip = 0.1;
-            camComp.farClip = spanY + topMargin * 2 + 50;
+        if (this.orthoCamEntity) {
+            const topMargin = Math.max(5, spanY * 0.5);
+            const camY = max.y + topMargin;
+            this.orthoCamEntity.setPosition(cx, camY, cz);
+            this.orthoCamEntity.setEulerAngles(-90, 0, 0);
+            const camComp = this.orthoCamEntity.camera;
+            if (camComp) {
+                camComp.orthoHeight = halfSpan;
+                camComp.nearClip = 0.1;
+                camComp.farClip = spanY + topMargin * 2 + 50;
+            }
+            this.orthoCamEntity.enabled = false;
         }
-        this.orthoCamEntity.enabled = false;
-        this.photoQuad.enabled = false;
+        if (this.photoQuad) this.photoQuad.enabled = false;
+        if (this.rootEntity) this.rootEntity.enabled = false;
+
         this.captureState = 'waiting';
         this.captureWaitFrames = 15;
-
         this.trail = [];
         this.shown = false;
-        this.rootEntity.enabled = false;
     }
 
     reset() {
+        this.restoreTempTileVisibility();
         this.shown = false;
-        this.rootEntity.enabled = false;
-        this.orthoCamEntity.enabled = false;
-        this.photoQuad.enabled = false;
+        if (this.rootEntity) this.rootEntity.enabled = false;
+        if (this.orthoCamEntity) this.orthoCamEntity.enabled = false;
+        if (this.photoQuad) this.photoQuad.enabled = false;
         this.captureState = 'idle';
         this.trail = [];
     }
 
+    private restoreTempTileVisibility() {
+        for (const item of this.tempEnabledRestore) {
+            if (item.entity.parent) {
+                item.entity.enabled = item.wasEnabled;
+            }
+        }
+        this.tempEnabledRestore = [];
+    }
+
     /**
-     * Trigger the 1-frame orthographic capture, record walked trail, and display map on look-down.
+     * Trigger the 1-frame orthographic capture (with full coarse tileset coverage),
+     * record walked trail, and display map on look-down.
      *
      * @param allowDisplay - True in VR mode when menu is not blocking the view.
      * @param metersPerSceneUnit - Scene unit scale (`measure.unitScale`).
@@ -402,19 +430,28 @@ export class XrLookDownMap {
         rigScale: number,
         _probeSurface?: WalkSurfaceProbeFn
     ) {
-        if (this.disposed) return;
+        if (this.disposed || !this.initialized || !this.rootEntity || !this.photoQuad || !this.hudQuad) return;
 
-        // 1-frame offscreen orthographic snapshot of the scene (coarsest loaded LOD).
+        // 1-frame offscreen orthographic snapshot with all coarsest loaded tiles temporarily visible
+        // so areas behind the player's back never appear as missing holes on the map.
         if (this.captureState === 'waiting') {
             if (this.captureWaitFrames > 0) {
                 this.captureWaitFrames--;
-            } else {
+            } else if (this.orthoCamEntity) {
+                const coarse = this.getCoarsestTileEntities?.() ?? [];
+                this.tempEnabledRestore = coarse.map(entity => ({
+                    entity,
+                    wasEnabled: entity.enabled
+                }));
+                for (const item of this.tempEnabledRestore) {
+                    item.entity.enabled = true;
+                }
                 this.orthoCamEntity.enabled = true;
                 this.captureState = 'capturing';
             }
         } else if (this.captureState === 'capturing') {
-            // The previous frame rendered into photoRenderTarget; disable camera immediately.
-            this.orthoCamEntity.enabled = false;
+            if (this.orthoCamEntity) this.orthoCamEntity.enabled = false;
+            this.restoreTempTileVisibility();
             this.photoQuad.enabled = true;
             this.captureState = 'done';
         }
@@ -481,18 +518,16 @@ export class XrLookDownMap {
         this.hudQuad.setLocalPosition(0, 0, 0.001 * rigScale);
         this.hudQuad.setLocalScale(w, 1, w);
 
-        // Align the photo quad precisely with the inner map plot rect of the HUD canvas.
         const plotSize = (MAP_PLOT_INNER / MAP_CANVAS_SIZE) * w;
         const plotCenterCanvasY = MAP_PLOT_TOP + MAP_PLOT_INNER * 0.5;
         const plotOffsetY = (0.5 - plotCenterCanvasY / MAP_CANVAS_SIZE) * w;
         this.photoQuad.setLocalPosition(0, plotOffsetY, 0);
         this.photoQuad.setLocalScale(plotSize, 1, plotSize);
 
-        // Redraw HUD overlay at ~15 Hz while visible to keep Quest 3 GPU overhead negligible.
         const now = performance.now();
-        if (now - this.lastDrawTime >= 66) {
+        if (now - this.lastDrawTime >= 66 && this.ctx && this.hudTexture) {
             this.lastDrawTime = now;
-            this.renderHud(tmpHeadPos, tmpFlatFwd, metersPerSceneUnit);
+            this.renderHud(this.ctx, tmpHeadPos, tmpFlatFwd, metersPerSceneUnit);
             this.hudTexture.upload();
         }
     }
@@ -506,15 +541,18 @@ export class XrLookDownMap {
         };
     }
 
-    private renderHud(headPos: Vec3, flatFwd: Vec3, metersPerSceneUnit: number) {
-        const ctx = this.ctx;
+    private renderHud(
+        ctx: CanvasRenderingContext2D,
+        headPos: Vec3,
+        flatFwd: Vec3,
+        metersPerSceneUnit: number
+    ) {
         const ru = this.observer.get('ui.language') !== 'en';
         const accent = parseAccent(this.observer.get('theme.primaryColor'));
         const hasPhoto = this.captureState === 'done';
 
         ctx.clearRect(0, 0, MAP_CANVAS_SIZE, MAP_CANVAS_SIZE);
 
-        // Outer PCUI field map shell.
         drawRoundedRect(ctx, 6, 6, MAP_CANVAS_SIZE - 12, MAP_CANVAS_SIZE - 12, 18);
         ctx.fillStyle = PCUI_BG_DARKEST;
         ctx.fill();
@@ -522,7 +560,6 @@ export class XrLookDownMap {
         ctx.strokeStyle = PCUI_BORDER;
         ctx.stroke();
 
-        // Top header bar.
         ctx.fillStyle = PCUI_BG_DARK;
         ctx.fillRect(10, 10, MAP_CANVAS_SIZE - 20, 48);
         ctx.fillStyle = accent;
@@ -540,10 +577,8 @@ export class XrLookDownMap {
         ctx.textAlign = 'right';
         ctx.fillText(`${spanMeters.toFixed(0)} ${ru ? 'м' : 'm'}`, MAP_CANVAS_SIZE - 24, 34);
 
-        // Cut out a transparent window over the real orthographic top-down photo quad!
         if (hasPhoto) {
             ctx.clearRect(MAP_PLOT_LEFT, MAP_PLOT_TOP, MAP_PLOT_INNER, MAP_PLOT_INNER);
-            // Subtle dark scrim so compass, trail, and Geoscan POIs stay crisp over bright models.
             ctx.fillStyle = 'rgba(16, 16, 18, 0.18)';
             ctx.fillRect(MAP_PLOT_LEFT, MAP_PLOT_TOP, MAP_PLOT_INNER, MAP_PLOT_INNER);
         } else {
@@ -551,7 +586,6 @@ export class XrLookDownMap {
             ctx.fillRect(MAP_PLOT_LEFT, MAP_PLOT_TOP, MAP_PLOT_INNER, MAP_PLOT_INNER);
         }
 
-        // Subtle tactical grid lines.
         ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
         ctx.lineWidth = 1;
         for (let i = 1; i < 6; i++) {
@@ -564,12 +598,10 @@ export class XrLookDownMap {
             ctx.stroke();
         }
 
-        // Border around map plot.
         ctx.strokeStyle = PCUI_BORDER;
         ctx.lineWidth = 2;
         ctx.strokeRect(MAP_PLOT_LEFT, MAP_PLOT_TOP, MAP_PLOT_INNER, MAP_PLOT_INNER);
 
-        // Compass labels (N / S / E / W) with dark halo for readability over photo.
         ctx.font = '700 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
@@ -588,7 +620,6 @@ export class XrLookDownMap {
             ctx.fillText(label, cx, cy + 1);
         }
 
-        // Walked breadcrumb trail.
         if (this.trail.length > 1) {
             ctx.beginPath();
             for (let i = 0; i < this.trail.length; i++) {
@@ -601,7 +632,6 @@ export class XrLookDownMap {
             ctx.stroke();
         }
 
-        // Numbered POI pins (including Geoscan Cloud tour POIs in their native colors).
         try {
             const raw = this.observer.get('poi.list');
             const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
@@ -655,7 +685,6 @@ export class XrLookDownMap {
             // Ignore malformed POI list.
         }
 
-        // Live player marker + directional FOV cone.
         const player = this.worldToMap(headPos.x, headPos.z);
         const angle = Math.atan2(flatFwd.z, flatFwd.x);
 
@@ -682,19 +711,22 @@ export class XrLookDownMap {
     destroy() {
         if (this.disposed) return;
         this.disposed = true;
-        this.orthoCamEntity.destroy();
-        this.rootEntity.destroy();
-        this.photoMaterial.destroy();
-        this.hudMaterial.destroy();
-        this.photoRenderTarget.destroy();
-        this.photoColorTexture.destroy();
-        this.photoDepthTexture.destroy();
-        this.hudTexture.destroy();
+        this.restoreTempTileVisibility();
+        if (!this.initialized) return;
+
+        this.orthoCamEntity?.destroy();
+        this.rootEntity?.destroy();
+        this.photoMaterial?.destroy();
+        this.hudMaterial?.destroy();
+        this.photoRenderTarget?.destroy();
+        this.photoColorTexture?.destroy();
+        this.photoDepthTexture?.destroy();
+        this.hudTexture?.destroy();
         const cam = this.cameraEntity.camera;
         if (cam) {
-            cam.layers = cam.layers.filter(id => id !== this.layer.id && id !== this.photoLayer.id);
+            cam.layers = cam.layers.filter(id => id !== this.layer?.id && id !== this.photoLayer?.id);
         }
-        this.app.scene.layers.remove(this.photoLayer);
-        this.app.scene.layers.remove(this.layer);
+        if (this.photoLayer) this.app.scene.layers.remove(this.photoLayer);
+        if (this.layer) this.app.scene.layers.remove(this.layer);
     }
 }

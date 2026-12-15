@@ -2493,6 +2493,28 @@ export class TileManager {
     }
 
     /**
+     * Collect the shallowest (coarsest) loaded tile entities covering the whole tileset,
+     * independent of camera frustum culling. Used for 1-frame VR top-down map capture.
+     *
+     * @returns Loaded coarse tile entities.
+     */
+    getCoarsestLoadedEntities(): Entity[] {
+        const result: Entity[] = [];
+        if (!this.rootTile || this.disposed) return result;
+        const walk = (tile: Tile) => {
+            if (tile.state === TILE_READY && tile.entity) {
+                result.push(tile.entity);
+                if (tile.refine !== 'ADD') return;
+            }
+            for (const child of tile.children) {
+                walk(child);
+            }
+        };
+        walk(this.rootTile);
+        return result;
+    }
+
+    /**
      * Пройти по видимым сейчас тайлам вместе с их глубиной в дереве.
      *
      * Нужно раскраске блоков по LOD: цвет выбирается по глубине, а меши приходится брать

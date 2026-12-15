@@ -2375,6 +2375,7 @@ class Viewer {
                 return Number.isFinite(unitScale) && unitScale > 0 ? unitScale : 1;
             },
             isWalkMode: () => this.cameraControls.mode === 'walk',
+            getCoarsestTileEntities: () => this.tileManager?.getCoarsestLoadedEntities() ?? [],
             switchRepresentation: (id: string) => {
                 this.switchRepresentation(id).catch(() => {});
             },

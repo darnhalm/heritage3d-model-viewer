@@ -37,6 +37,7 @@ type XrControllerOptions = {
     getEyeHeight: () => number;
     getMetersPerSceneUnit: () => number;
     isWalkMode: () => boolean;
+    getCoarsestTileEntities?: () => Entity[];
     switchRepresentation?: (id: string) => void;
     onSessionStart: (mode: XrSessionMode) => void;
     onSessionEnd: () => void;
@@ -142,7 +143,7 @@ export class XrSessionController {
         this.opts = opts;
         this.hands = new XrHandsVisuals(opts.app, opts.camera);
         this.ruler = new XrRulerTool(opts.app, opts.observer, opts.camera);
-        this.lookDownMap = new XrLookDownMap(opts.app, opts.observer, opts.camera);
+        this.lookDownMap = new XrLookDownMap(opts.app, opts.observer, opts.camera, opts.getCoarsestTileEntities);
         // Create wrist menu before vignette so the menu layer renders above scene walls
         // while the comfort vignette still overlays everything during turns.
         this.wristMenu = new XrWristMenu({
