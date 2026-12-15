@@ -285,7 +285,7 @@ export class XrRulerTool {
             }
 
             const btn = rightSource.gamepad?.buttons?.[0];
-            const triggerHeld = !!btn && (btn.pressed || btn.value > 0.5);
+            const triggerHeld = !!rightSource.selecting || (!!btn && (btn.pressed || btn.value > 0.5));
             if (triggerHeld && !this.wasTriggerHeld && liveHit) {
                 if (!this.pointA || this.pointB) {
                     this.pointA = liveHit.clone();

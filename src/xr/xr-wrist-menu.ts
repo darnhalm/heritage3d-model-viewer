@@ -397,23 +397,27 @@ export class XrWristMenu {
             this.rootEntity.setRotation(this.pinnedRot);
             this.visible = !this.manuallyClosed;
         } else if (leftSource) {
-            this.updateWristPose(leftSource, rigScale);
-            const facingHead = this.computeHeadFacingDot();
-            if (this.manuallyOpened) {
-                this.visible = true;
-            } else if (!this.manuallyClosed) {
-                if (!this.wristGazeOpen && facingHead >= WRIST_SHOW_DOT) {
-                    this.wristGazeOpen = true;
-                } else if (this.wristGazeOpen && facingHead <= WRIST_HIDE_DOT) {
-                    this.wristGazeOpen = false;
-                }
-                this.visible = this.wristGazeOpen;
-            } else {
-                // Turning the wrist away resets manual close so looking at the wrist later works again.
-                if (facingHead < WRIST_HIDE_DOT * 0.5) {
-                    this.manuallyClosed = false;
-                }
+            const hasPose = this.updateWristPose(leftSource, rigScale);
+            if (!hasPose) {
                 this.visible = false;
+            } else {
+                const facingHead = this.computeHeadFacingDot();
+                if (this.manuallyOpened) {
+                    this.visible = true;
+                } else if (!this.manuallyClosed) {
+                    if (!this.wristGazeOpen && facingHead >= WRIST_SHOW_DOT) {
+                        this.wristGazeOpen = true;
+                    } else if (this.wristGazeOpen && facingHead <= WRIST_HIDE_DOT) {
+                        this.wristGazeOpen = false;
+                    }
+                    this.visible = this.wristGazeOpen;
+                } else {
+                    // Turning the wrist away resets manual close so looking at the wrist later works again.
+                    if (facingHead < WRIST_HIDE_DOT * 0.5) {
+                        this.manuallyClosed = false;
+                    }
+                    this.visible = false;
+                }
             }
         } else if (!this.manuallyOpened) {
             this.visible = false;
@@ -464,9 +468,9 @@ export class XrWristMenu {
             }
         }
 
-        // Right Trigger clicks the hovered menu item.
+        // Right Trigger (controller) or right-hand pinch (`selecting`) clicks the hovered menu item.
         const triggerBtn = rightSource?.gamepad?.buttons?.[0];
-        const triggerHeld = !!triggerBtn && (triggerBtn.pressed || triggerBtn.value > 0.5);
+        const triggerHeld = !!rightSource?.selecting || (!!triggerBtn && (triggerBtn.pressed || triggerBtn.value > 0.5));
         if (pointingAtMenu && triggerHeld && !this.wasTriggerHeld && this.hoveredId) {
             const target = this.hitboxes.find(b => b.id === this.hoveredId);
             if (target) {
@@ -533,9 +537,38 @@ export class XrWristMenu {
         this.manuallyOpened = true;
     }
 
-    private updateWristPose(leftSource: XrInputSource, units: number) {
+    private updateWristPose(leftSource: XrInputSource, rigScale: number): boolean {
+        // In bare hand-tracking mode, attach the menu to the BACK of the left wrist
+        // (wristwatch pose: WebXR wrist +Y normal) so it NEVER conflicts with Meta Quest's
+        // reserved left-palm-to-face system menu gesture, and avoid null grip poses.
+        if (leftSource.hand) {
+            if (!leftSource.hand.tracking) return false;
+            const wrist = leftSource.hand.getJointById('wrist');
+            if (!wrist) return false;
+            const wPos = wrist.getPosition();
+            const wRot = wrist.getRotation();
+            if (!wPos || !wRot) return false;
+
+            tmpMenuPos.copy(wPos);
+            tmpWristRot.copy(wRot);
+
+            // Hover slightly above the back of the wrist (+Y in WebXR hand joint space).
+            tmpWristOffset.set(0, 0.11 * rigScale, 0.02 * rigScale);
+            tmpWristRot.transformVector(tmpWristOffset, tmpWristOffset);
+            tmpMenuPos.add(tmpWristOffset);
+
+            // Rotate menu +Z front normal onto wrist +Y (dorsal / wristwatch side).
+            tmpTiltQuat.setFromEulerAngles(-90, 0, 0);
+            tmpWristRot.mul(tmpTiltQuat);
+
+            this.rootEntity.setPosition(tmpMenuPos);
+            this.rootEntity.setRotation(tmpWristRot);
+            return true;
+        }
+
         const pos = leftSource.getLocalPosition();
         const rot = leftSource.getLocalRotation();
+        if (!pos || !rot) return false;
         const parent = this.opts.camera.parent;
 
         // Transform controller pose from XR rig space into world space.
@@ -548,7 +581,7 @@ export class XrWristMenu {
         }
 
         // Offset slightly above and inward from the left controller so it sits like a wrist slate.
-        tmpWristOffset.set(0.11 * units, 0.08 * units, -0.02 * units);
+        tmpWristOffset.set(0.11 * rigScale, 0.08 * rigScale, -0.02 * rigScale);
         tmpWristRot.transformVector(tmpWristOffset, tmpWristOffset);
         tmpMenuPos.add(tmpWristOffset);
 
@@ -558,6 +591,7 @@ export class XrWristMenu {
 
         this.rootEntity.setPosition(tmpMenuPos);
         this.rootEntity.setRotation(tmpWristRot);
+        return true;
     }
 
     private computeHeadFacingDot(): number {
