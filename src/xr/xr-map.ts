@@ -98,6 +98,23 @@ const parseAccent = (raw: unknown): string => {
     return (/^#[0-9a-f]{3,8}$/i.test(t) || /^rgba?\(/i.test(t)) ? t : PCUI_DEFAULT_ACCENT;
 };
 
+const parseCssToColor = (css: string, out: Color) => {
+    const rgbMatch = css.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+    if (rgbMatch) {
+        out.set(Number(rgbMatch[1]) / 255, Number(rgbMatch[2]) / 255, Number(rgbMatch[3]) / 255, 1);
+        return;
+    }
+    const hex = css.replace('#', '');
+    if (hex.length === 6) {
+        const n = parseInt(hex, 16);
+        if (Number.isFinite(n)) {
+            out.set(((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255, 1);
+            return;
+        }
+    }
+    out.set(1, 0.2, 0, 1);
+};
+
 const parsePoiColor = (raw: unknown, fallback: string): string => {
     if (typeof raw === 'string' && /^#[0-9a-f]{6}$/i.test(raw.trim())) {
         return raw.trim();
@@ -634,6 +651,7 @@ export class XrLookDownMap {
                 this.cursorY = hit.canvasY;
                 const hitPoi = this.findPoiAt(hit.canvasX, hit.canvasY);
                 this.hoveredPoiId = hitPoi?.poi.id ?? null;
+                parseCssToColor(parseAccent(this.observer.get('theme.primaryColor')), tmpLaserColor);
                 this.app.drawLine(rightSource.getOrigin(), hit.worldPoint, tmpLaserColor);
             }
         }

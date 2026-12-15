@@ -42,6 +42,23 @@ const parseAccent = (raw: unknown): string => {
     return (/^#[0-9a-f]{3,8}$/i.test(t) || /^rgba?\(/i.test(t)) ? t : PCUI_DEFAULT_ACCENT;
 };
 
+const parseCssToColor = (css: string, out: Color) => {
+    const rgbMatch = css.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+    if (rgbMatch) {
+        out.set(Number(rgbMatch[1]) / 255, Number(rgbMatch[2]) / 255, Number(rgbMatch[3]) / 255, 1);
+        return;
+    }
+    const hex = css.replace('#', '');
+    if (hex.length === 6) {
+        const n = parseInt(hex, 16);
+        if (Number.isFinite(n)) {
+            out.set(((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255, 1);
+            return;
+        }
+    }
+    out.set(1, 0.2, 0, 1);
+};
+
 const formatDistance = (meters: number, ru: boolean): string => {
     if (meters < 1) {
         return `${(meters * 100).toFixed(1)} ${ru ? 'см' : 'cm'}`;
@@ -320,6 +337,9 @@ export class XrRulerTool {
         }
 
         if (this.pointA && endPoint) {
+            const accent = parseAccent(this.observer.get('theme.primaryColor'));
+            parseCssToColor(accent, tmpLineColor);
+            this.markerMat.setParameter('material_emissive', [tmpLineColor.r, tmpLineColor.g, tmpLineColor.b]);
             this.app.drawLine(this.pointA, endPoint, tmpLineColor);
             const distMeters = this.pointA.distance(endPoint) * metersPerSceneUnit;
             this.updateLabel(this.pointA, endPoint, distMeters, rigScale);

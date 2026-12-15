@@ -61,7 +61,28 @@ const tmpOriginPos = new Vec3();
 const tmpRotQuat = new Quat();
 const tmpRayOrigin = new Vec3();
 const tmpRayDir = new Vec3();
+const tmpAccentColor = new Color(1, 0.2, 0, 1);
 const DOWN = new Vec3(0, -1, 0);
+
+const readThemeAccentColor = (raw: unknown, out: Color): Color => {
+    if (typeof raw === 'string') {
+        const rgbMatch = raw.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+        if (rgbMatch) {
+            out.set(Number(rgbMatch[1]) / 255, Number(rgbMatch[2]) / 255, Number(rgbMatch[3]) / 255, 1);
+            return out;
+        }
+        const hex = raw.trim().replace('#', '');
+        if (hex.length === 6) {
+            const n = parseInt(hex, 16);
+            if (Number.isFinite(n)) {
+                out.set(((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255, 1);
+                return out;
+            }
+        }
+    }
+    out.set(1, 0.2, 0, 1);
+    return out;
+};
 
 const applyStickDeadzone = (value: number) => {
     const abs = Math.abs(value);
@@ -661,11 +682,13 @@ export class XrSessionController {
             if (triggerHeld && rightSource) {
                 tmpRayOrigin.copy(rightSource.getOrigin());
                 tmpRayDir.copy(rightSource.getDirection()).normalize();
+                readThemeAccentColor(this.opts.observer.get('theme.primaryColor'), tmpAccentColor);
                 this.teleportCandidate = this.teleport.aim(
                     tmpRayOrigin,
                     tmpRayDir,
                     metersPerSceneUnit,
-                    this.opts.probeWalkSurface
+                    this.opts.probeWalkSurface,
+                    tmpAccentColor
                 );
             } else {
                 if (this.wasTriggerHeld && this.teleportCandidate) {

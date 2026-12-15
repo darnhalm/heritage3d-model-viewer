@@ -7,8 +7,8 @@ const TELEPORT_GRAVITY = 9.81;
 const TELEPORT_SPEED_METERS = 9.5;
 const MIN_WALKABLE_NORMAL_Y = 0.35;
 
-const VALID_COLOR = new Color(0.2, 0.95, 0.78, 1);
-const INVALID_COLOR = new Color(0.9, 0.35, 0.3, 1);
+const DEFAULT_VALID_COLOR = new Color(1, 0.2, 0, 1);
+const INVALID_COLOR = new Color(0.58, 0.58, 0.62, 1);
 
 const segStart = new Vec3();
 const segEnd = new Vec3();
@@ -33,6 +33,8 @@ export class XrTeleportHelper {
 
     private readonly lineColors: Color[] = [];
 
+    private readonly validColor = DEFAULT_VALID_COLOR.clone();
+
     private lastValidPoint: Vec3 | null = null;
 
     constructor(app: AppBase) {
@@ -44,7 +46,7 @@ export class XrTeleportHelper {
         this.ringMaterial.useSkybox = false;
         this.ringMaterial.useFog = false;
         this.ringMaterial.diffuse = new Color(0, 0, 0);
-        this.ringMaterial.emissive = VALID_COLOR.clone();
+        this.ringMaterial.emissive = this.validColor.clone();
         this.ringMaterial.update();
 
         this.ringEntity = new Entity('XrTeleportRing');
@@ -65,9 +67,26 @@ export class XrTeleportHelper {
      * @param direction - Normalized world-space controller ray direction.
      * @param metersPerSceneUnit - Scene calibration scale (`measure.unitScale`).
      * @param probeWalkSurface - Surface raycast probe from Viewer.
+     * @param accentColor - Optional live theme accent color for valid arc and landing ring.
      * @returns Cloned landing point if walkable, otherwise `null`.
      */
-    aim(origin: Vec3, direction: Vec3, metersPerSceneUnit: number, probeWalkSurface: WalkSurfaceProbeFn): Vec3 | null {
+    aim(
+        origin: Vec3,
+        direction: Vec3,
+        metersPerSceneUnit: number,
+        probeWalkSurface: WalkSurfaceProbeFn,
+        accentColor?: Color
+    ): Vec3 | null {
+        if (accentColor) {
+            const changed = Math.abs(this.validColor.r - accentColor.r) > 1e-3 ||
+                Math.abs(this.validColor.g - accentColor.g) > 1e-3 ||
+                Math.abs(this.validColor.b - accentColor.b) > 1e-3;
+            if (changed) {
+                this.validColor.copy(accentColor);
+                this.ringMaterial.emissive.copy(accentColor);
+                this.ringMaterial.setParameter('material_emissive', [accentColor.r, accentColor.g, accentColor.b]);
+            }
+        }
         const units = 1 / Math.max(1e-6, metersPerSceneUnit);
         const speed = TELEPORT_SPEED_METERS * units;
         const gravity = TELEPORT_GRAVITY * units;
@@ -99,7 +118,7 @@ export class XrTeleportHelper {
                 if (hit) {
                     const walkable = Math.abs(hit.normal.y) >= MIN_WALKABLE_NORMAL_Y;
                     this.linePoints.push(segStart.clone(), hit.point.clone());
-                    const col = walkable ? VALID_COLOR : INVALID_COLOR;
+                    const col = walkable ? this.validColor : INVALID_COLOR;
                     this.lineColors.push(col, col);
                     if (walkable) {
                         hitPoint = hit.point.clone();
@@ -115,7 +134,7 @@ export class XrTeleportHelper {
 
         if (hitPoint) {
             for (let i = 0; i < this.lineColors.length; i++) {
-                this.lineColors[i] = VALID_COLOR;
+                this.lineColors[i] = this.validColor;
             }
             const radius = 0.28 * units;
             this.ringEntity.setLocalPosition(hitPoint.x, hitPoint.y + 0.015 * units, hitPoint.z);
