@@ -18,6 +18,7 @@ import {
     type XrInputSource
 } from 'playcanvas';
 
+import { XrHandsVisuals } from './xr-hands';
 import { XrTeleportHelper, type WalkSurfaceProbeFn } from './xr-teleport';
 import { XrComfortVignette } from './xr-vignette';
 import { XrWristMenu, type XrPoiTarget } from './xr-wrist-menu';
@@ -89,6 +90,8 @@ const isButtonPressed = (source: XrInputSource | null, index: number): boolean =
 export class XrSessionController {
     private readonly opts: XrControllerOptions;
 
+    private readonly hands: XrHandsVisuals;
+
     private readonly wristMenu: XrWristMenu;
 
     private readonly vignette: XrComfortVignette;
@@ -125,6 +128,7 @@ export class XrSessionController {
 
     constructor(opts: XrControllerOptions) {
         this.opts = opts;
+        this.hands = new XrHandsVisuals(opts.app);
         // Create wrist menu before vignette so the menu layer renders above scene walls
         // while the comfort vignette still overlays everything during turns.
         this.wristMenu = new XrWristMenu({
@@ -171,6 +175,7 @@ export class XrSessionController {
             this.wasTriggerHeld = false;
             this.wasExitButtonHeld = false;
             this.teleportCandidate = null;
+            this.hands.syncExisting();
             this.wristMenu.reset();
             this.vignette.reset();
 
@@ -187,6 +192,7 @@ export class XrSessionController {
             this.activeMode = null;
             this.pendingMode = null;
             this.teleport.clear();
+            this.hands.clear();
             this.wristMenu.reset();
             this.vignette.reset();
             this.restoreVisuals();
@@ -523,7 +529,10 @@ export class XrSessionController {
             this.wasTriggerHeld = triggerHeld;
         }
 
-        // 4. Comfort vignette driven by turn angular speed (and snap/teleport pulses).
+        // 4. Controller & hand-tracking visuals (official WebXR Input Profiles + fallback).
+        this.hands.update(pointingAtMenu || this.wasTriggerHeld);
+
+        // 5. Comfort vignette driven by turn angular speed (and snap/teleport pulses).
         const vignetteEnabled = this.opts.observer.get('xr.comfortVignette') !== false;
         const vignetteStrength = Number(this.opts.observer.get('xr.vignetteStrength') ?? 0.75);
         this.vignette.update(angularRateDegPerSec, stepDt, vignetteEnabled, vignetteStrength);
@@ -643,6 +652,7 @@ export class XrSessionController {
             this.end();
         }
         this.disposed = true;
+        this.hands.destroy();
         this.teleport.destroy();
         this.wristMenu.destroy();
         this.vignette.destroy();
