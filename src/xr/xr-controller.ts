@@ -143,7 +143,13 @@ export class XrSessionController {
         this.opts = opts;
         this.hands = new XrHandsVisuals(opts.app, opts.camera);
         this.ruler = new XrRulerTool(opts.app, opts.observer, opts.camera);
-        this.lookDownMap = new XrLookDownMap(opts.app, opts.observer, opts.camera, opts.getCoarsestTileEntities);
+        this.lookDownMap = new XrLookDownMap(
+            opts.app,
+            opts.observer,
+            opts.camera,
+            opts.getCoarsestTileEntities,
+            poi => this.jumpToPoi(poi)
+        );
         // Create wrist menu before vignette so the menu layer renders above scene walls
         // while the comfort vignette still overlays everything during turns.
         this.wristMenu = new XrWristMenu({
@@ -635,17 +641,18 @@ export class XrSessionController {
             this.opts.probeWalkSurface
         );
 
-        // 2d. Indiana Jones-style look-down field map in VR.
-        this.lookDownMap.update(
+        // 2d. Indiana Jones-style look-down field map in VR (interactive POI teleport).
+        const pointingAtMap = this.lookDownMap.update(
             this.activeMode === 'vr' && !pointingAtMenu,
+            rightSource,
             metersPerSceneUnit,
             rigScale,
             this.opts.probeWalkSurface
         );
 
         // 3. Teleport (hold Right Trigger to aim, release on valid floor to jump).
-        // Suppressed while aiming at the 2D menu, using the 3D ruler, or in MR tabletop mode.
-        if (pointingAtMenu || rulerActive || isMrTabletop) {
+        // Suppressed while aiming at the 2D menu, look-down map, using the 3D ruler, or in MR tabletop mode.
+        if (pointingAtMenu || pointingAtMap || rulerActive || isMrTabletop) {
             this.teleport.clear();
             this.teleportCandidate = null;
             this.wasTriggerHeld = false;
@@ -672,7 +679,7 @@ export class XrSessionController {
         }
 
         // 4. Controller & hand-tracking visuals (official WebXR Input Profiles + fallback).
-        this.hands.update(pointingAtMenu || rulerActive || this.wasTriggerHeld, rigScale);
+        this.hands.update(pointingAtMenu || pointingAtMap || rulerActive || this.wasTriggerHeld, rigScale);
 
         // 5. Comfort vignette driven by both turning and walking (disabled in MR tabletop passthrough).
         const vignetteEnabled = !isMrTabletop && this.opts.observer.get('xr.comfortVignette') !== false;
