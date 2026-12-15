@@ -388,7 +388,8 @@ const observerData: ObserverData = {
         xrArSupported: false,
         xrActive: false,
         xrMode: null,
-        xrNeedsWebGLReload: false
+        xrNeedsWebGLReload: false,
+        xrStatus: 'unsupported'
     },
     xr: {
         comfortVignette: true,
@@ -535,7 +536,8 @@ const saveOptions = (observer: Observer, name: string) => {
     const options = observer.json() as Partial<ObserverData>;
     const debug = options.debug ? {
         ...options.debug,
-        alignmentMode: false
+        alignmentMode: false,
+        withTextureOnly: false
     } : options.debug;
     // Отладка тайлов целиком не переживает сеанс. Она сеансовый инструмент разработчика: её
     // включают посмотреть и забывают, а сохранённое значение потом перебивает умолчание — и
@@ -602,7 +604,7 @@ const saveOptions = (observer: Observer, name: string) => {
 const loadOptions = (observer: Observer, name: string, skyboxUrls: Map<string, string>) => {
     // The backend is a runtime capability, not a scene/user preference. Ignore both the old and
     // current persisted keys so stale storage can never override automatic device selection.
-    const filter = ['skybox.options', 'debug.renderMode', 'debug.alignmentMode', 'enableWebGPU', 'graphicsBackend',
+    const filter = ['skybox.options', 'debug.renderMode', 'debug.alignmentMode', 'debug.withTextureOnly', 'enableWebGPU', 'graphicsBackend',
         // Ignore legacy model-local navigation values; the versioned cookie below is authoritative.
         'camera.surfacePivot', 'camera.mouseButtonsInverted',
         // Ignore legacy poses saved by another model on the same viewer origin.

@@ -66,7 +66,7 @@ class WalkPlacementController {
             y: event.clientY,
             pointerId: event.pointerId,
             dragged: false,
-            threshold: event.pointerType === 'mouse' ? 5 : 8
+            threshold: event.pointerType === 'mouse' ? 10 : 14
         };
         this.onMove(event);
     };

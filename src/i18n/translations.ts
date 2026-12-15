@@ -602,7 +602,9 @@ export const translations: Record<Lang, Record<string, string>> = {
         'Snap turn': 'Snap',
         'Snap angle': 'Snap angle',
         'VR turn speed': 'Turn speed (°/s)',
-        'VR walk speed': 'VR walk speed (m/s)'
+        'VR walk speed': 'VR walk speed (m/s)',
+        'WebXR is unavailable in this browser. Open in Meta Quest Browser.': 'WebXR is unavailable in this browser. Open in Meta Quest Browser.',
+        'WebXR is blocked by iframe permissions (allow="xr-spatial-tracking").': 'WebXR is blocked by iframe permissions (allow="xr-spatial-tracking").'
     },
     ru: {
         'Load HDR surface': 'Загрузить HDR-поверхность',
@@ -1205,7 +1207,9 @@ export const translations: Record<Lang, Record<string, string>> = {
         'Snap turn': 'Дискретный',
         'Snap angle': 'Шаг поворота',
         'VR turn speed': 'Скорость поворота (°/с)',
-        'VR walk speed': 'Скорость ходьбы VR (м/с)'
+        'VR walk speed': 'Скорость ходьбы VR (м/с)',
+        'WebXR is unavailable in this browser. Open in Meta Quest Browser.': 'WebXR недоступен в этом браузере (WebView). Откройте ссылку в Meta Quest Browser.',
+        'WebXR is blocked by iframe permissions (allow="xr-spatial-tracking").': 'WebXR заблокирован настройками iframe (нужен allow="xr-spatial-tracking").'
     },
     zh: {
         'Load HDR surface': '加载 HDR 表面',
@@ -1801,7 +1805,9 @@ export const translations: Record<Lang, Record<string, string>> = {
         'Snap turn': '分段转向',
         'Snap angle': '分段角度',
         'VR turn speed': '转向速度 (°/s)',
-        'VR walk speed': 'VR 行走速度 (m/s)'
+        'VR walk speed': 'VR 行走速度 (m/s)',
+        'WebXR is unavailable in this browser. Open in Meta Quest Browser.': '当前浏览器不支持 WebXR，请在 Meta Quest Browser 中打开。',
+        'WebXR is blocked by iframe permissions (allow="xr-spatial-tracking").': 'WebXR 被 iframe 权限阻止（需要 allow="xr-spatial-tracking"）。'
     }
 };
 

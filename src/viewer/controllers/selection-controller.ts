@@ -75,6 +75,8 @@ class SelectionController {
             if (!this.observer.get('debug.withTextureOnly')) return;
             if (this.observer.get('measure.enabled')) return;
             if (this.observer.get('poi.enabled')) return;
+            if (this.observer.get('ui.walkPlacement')) return;
+            if (this.observer.get('debug.tilePick') || this.observer.get('fragment.selecting')) return;
             const rect = this.canvas.getBoundingClientRect();
             this.selectClickDown = {
                 clientX: event.clientX,
@@ -94,7 +96,13 @@ class SelectionController {
         };
         this.onSelectMouseup = (event: MouseEvent) => {
             if (event.button !== 0) return;
-            if (this.selectIsPotentialClick && this.selectClickDown && this.observer.get('debug.withTextureOnly') && !this.observer.get('measure.enabled') && !this.observer.get('poi.enabled')) {
+            if (this.selectIsPotentialClick && this.selectClickDown &&
+                this.observer.get('debug.withTextureOnly') &&
+                !this.observer.get('measure.enabled') &&
+                !this.observer.get('poi.enabled') &&
+                !this.observer.get('ui.walkPlacement') &&
+                !this.observer.get('debug.tilePick') &&
+                !this.observer.get('fragment.selecting')) {
                 this.pickAndSelectAt(this.selectClickDown.canvasX, this.selectClickDown.canvasY);
             }
             this.selectIsPotentialClick = false;

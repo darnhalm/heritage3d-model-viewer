@@ -204,12 +204,28 @@ export class XrSessionController {
 
     private syncSupportObserver() {
         const isWebGPU = this.opts.app.graphicsDevice.isWebGPU;
-        const vrSupported = this.nativeVrAvailable || (isWebGPU && this.webglVrAvailable);
-        const arSupported = this.nativeArAvailable || (isWebGPU && this.webglArAvailable);
+        const vrSupported = this.nativeVrAvailable || this.webglVrAvailable;
+        const arSupported = this.nativeArAvailable || this.webglArAvailable;
+        const needsReload = isWebGPU && ((!this.nativeVrAvailable && this.webglVrAvailable) || (!this.nativeArAvailable && this.webglArAvailable));
+
+        let status: 'ready' | 'needs-webgl' | 'no-webxr' | 'iframe-blocked' | 'unsupported' = 'unsupported';
+        if (typeof navigator === 'undefined' || !('xr' in navigator) || !navigator.xr) {
+            status = 'no-webxr';
+        } else {
+            const featurePolicy = (document as Document & { featurePolicy?: { allowsFeature?: (name: string) => boolean } }).featurePolicy;
+            if (featurePolicy?.allowsFeature && !featurePolicy.allowsFeature('xr-spatial-tracking')) {
+                status = 'iframe-blocked';
+            } else if (needsReload) {
+                status = 'needs-webgl';
+            } else if (vrSupported || arSupported) {
+                status = 'ready';
+            }
+        }
+
         this.opts.observer.set('runtime.xrVrSupported', vrSupported);
         this.opts.observer.set('runtime.xrArSupported', arSupported);
-        this.opts.observer.set('runtime.xrNeedsWebGLReload',
-            isWebGPU && ((!this.nativeVrAvailable && this.webglVrAvailable) || (!this.nativeArAvailable && this.webglArAvailable)));
+        this.opts.observer.set('runtime.xrNeedsWebGLReload', needsReload);
+        this.opts.observer.set('runtime.xrStatus', status);
     }
 
     /**
@@ -235,8 +251,10 @@ export class XrSessionController {
                 window.location.assign(nextUrl.toString());
                 return;
             }
-            this.opts.onError('WebXR is not supported on this device.');
-            return;
+            if (!webglAvailable) {
+                this.opts.onError('WebXR is not supported on this device.');
+                return;
+            }
         }
 
         const cam = this.opts.camera.camera;

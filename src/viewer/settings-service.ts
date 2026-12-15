@@ -53,6 +53,7 @@ class SettingsService {
     private static readonly SETTINGS_FILTER_PATHS = [
         'skybox.options',
         'debug.renderMode',
+        'debug.withTextureOnly',
         // Per-user navigation preferences come from the compact cookie and must not change when
         // a model-specific settings sidecar is applied.
         'camera.surfacePivot',

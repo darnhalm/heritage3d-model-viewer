@@ -1118,6 +1118,7 @@ class SettingsPanel extends React.Component <{ observerData: ObserverData, setPr
                JSON.stringify(nextProps.observerData.xr) !== JSON.stringify(this.props.observerData.xr) ||
                nextProps.observerData.runtime?.xrVrSupported !== this.props.observerData.runtime?.xrVrSupported ||
                nextProps.observerData.runtime?.xrArSupported !== this.props.observerData.runtime?.xrArSupported ||
+               nextProps.observerData.runtime?.xrStatus !== this.props.observerData.runtime?.xrStatus ||
                nextProps.observerData.runtime?.activeDeviceType !== this.props.observerData.runtime?.activeDeviceType ||
                nextProps.observerData.runtime?.requestedBackend !== this.props.observerData.runtime?.requestedBackend ||
                nextProps.observerData?.ui?.language !== this.props.observerData?.ui?.language;
@@ -1159,6 +1160,8 @@ class SettingsPanel extends React.Component <{ observerData: ObserverData, setPr
         };
 
         const xrSupported = !!(props.observerData.runtime?.xrVrSupported || props.observerData.runtime?.xrArSupported);
+        const xrStatus = props.observerData.runtime?.xrStatus ?? 'unsupported';
+        const showXrDiagnostics = xrSupported || (typeof navigator !== 'undefined' && /Quest|Oculus|Android/i.test(navigator.userAgent));
         const xrData = props.observerData.xr;
 
         return (
@@ -1174,6 +1177,15 @@ class SettingsPanel extends React.Component <{ observerData: ObserverData, setPr
                     label='WebGPU / WebGL 2'
                     value={active === 'webgl'}
                     setProperty={(value: boolean) => switchTo(value ? 'webgl' : 'webgpu')} />
+                {showXrDiagnostics && !xrSupported && (
+                    <div className='materials-layer-inline-hint'>
+                        {t(
+                            xrStatus === 'iframe-blocked' ? 'WebXR is blocked by iframe permissions (allow="xr-spatial-tracking").' :
+                                'WebXR is unavailable in this browser. Open in Meta Quest Browser.',
+                            lang
+                        )}
+                    </div>
+                )}
                 {xrSupported && xrData && <>
                     <Toggle
                         label={t('Turn vignette (VR)', lang)}

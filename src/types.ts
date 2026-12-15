@@ -380,7 +380,8 @@ export interface ObserverData {
         xrArSupported?: boolean,
         xrActive?: boolean,
         xrMode?: 'vr' | 'mr' | null,
-        xrNeedsWebGLReload?: boolean
+        xrNeedsWebGLReload?: boolean,
+        xrStatus?: 'ready' | 'needs-webgl' | 'no-webxr' | 'iframe-blocked' | 'unsupported'
     },
     xr: {
         comfortVignette: boolean,
