@@ -10881,7 +10881,7 @@ class Viewer {
         // Обход дерева тайлов идёт каждый кадр, даже когда рендера не будет: он дешёвый, а
         // решение «нужен ли кадр» принимает сам менеджер — по изменению набора видимых
         // тайлов (у приложения `autoRender === false`).
-        const interior = xrActive || this.observer.get('camera.tilePriority') === 'walk';
+        const interior = this.observer.get('camera.tilePriority') === 'walk';
         this.tileManager?.update(interior ? {
             metersPerSceneUnit: Number(this.observer.get('measure.unitScale')) || 1,
             eyeHeight: this.cameraControls.walkEyeHeight,
