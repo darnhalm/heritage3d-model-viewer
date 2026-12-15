@@ -106,10 +106,13 @@ const PCUI_TEXT_SECONDARY = '#aaaaaa';
 const PCUI_DEFAULT_ACCENT = '#ff3300';
 
 const CANVAS_W = 720;
-const CANVAS_H = 1120;
+const CANVAS_H = 1040;
+const LOD_DOCK_W = 720;
+const LOD_DOCK_H = 92;
 const WRIST_WIDTH_M = 0.205;
 const PINNED_WIDTH_M = 0.52;
 const ASPECT = CANVAS_H / CANVAS_W;
+const LOD_DOCK_ASPECT = LOD_DOCK_H / LOD_DOCK_W;
 
 const WRIST_SHOW_DOT = 0.48;
 const WRIST_HIDE_DOT = 0.32;
@@ -232,6 +235,8 @@ export class XrWristMenu {
 
     private readonly quadEntity: Entity;
 
+    private readonly lodDockQuad: Entity;
+
     private readonly canvas: HTMLCanvasElement;
 
     private readonly ctx: CanvasRenderingContext2D;
@@ -239,6 +244,14 @@ export class XrWristMenu {
     private readonly texture: Texture;
 
     private readonly material: StandardMaterial;
+
+    private readonly lodCanvas: HTMLCanvasElement;
+
+    private readonly lodCtx: CanvasRenderingContext2D;
+
+    private readonly lodTexture: Texture;
+
+    private readonly lodMaterial: StandardMaterial;
 
     private hitboxes: MenuHitbox[] = [];
 
@@ -270,7 +283,9 @@ export class XrWristMenu {
 
     private wasFingerPoking = false;
 
-    private showLodStrip = true;
+    private showLodStrip = false;
+
+    private lastLodRenderKey = '';
 
     private lastRigScale = 1;
 
@@ -332,6 +347,48 @@ export class XrWristMenu {
         this.material.cull = CULLFACE_NONE;
         this.material.update();
 
+        // Separate docked Tile LOD strip below the main menu (only shown when toggled ON).
+        this.lodCanvas = document.createElement('canvas');
+        this.lodCanvas.width = LOD_DOCK_W;
+        this.lodCanvas.height = LOD_DOCK_H;
+        const lodCtx = this.lodCanvas.getContext('2d');
+        if (!lodCtx) {
+            throw new Error('Failed to create 2D context for XR LOD dock.');
+        }
+        this.lodCtx = lodCtx;
+
+        this.lodTexture = new Texture(opts.app.graphicsDevice, {
+            name: 'XrWristLodDockTexture',
+            width: LOD_DOCK_W,
+            height: LOD_DOCK_H,
+            format: PIXELFORMAT_RGBA8,
+            mipmaps: false,
+            flipY: false,
+            minFilter: FILTER_LINEAR,
+            magFilter: FILTER_LINEAR,
+            addressU: ADDRESS_CLAMP_TO_EDGE,
+            addressV: ADDRESS_CLAMP_TO_EDGE
+        });
+        this.lodTexture.setSource(this.lodCanvas);
+
+        this.lodMaterial = new StandardMaterial();
+        this.lodMaterial.name = 'XrWristLodDockMaterial';
+        this.lodMaterial.useLighting = false;
+        this.lodMaterial.useSkybox = false;
+        this.lodMaterial.useFog = false;
+        this.lodMaterial.useTonemap = false;
+        this.lodMaterial.diffuse = new Color(0, 0, 0);
+        this.lodMaterial.emissive = new Color(1, 1, 1);
+        this.lodMaterial.emissiveMap = this.lodTexture;
+        this.lodMaterial.opacityMap = this.lodTexture;
+        this.lodMaterial.opacityMapChannel = 'a';
+        this.lodMaterial.opacity = 0.98;
+        this.lodMaterial.blendType = BLEND_NORMAL;
+        this.lodMaterial.depthTest = false;
+        this.lodMaterial.depthWrite = false;
+        this.lodMaterial.cull = CULLFACE_NONE;
+        this.lodMaterial.update();
+
         this.rootEntity = new Entity('XrWristMenuRoot');
         this.quadEntity = new Entity('XrWristMenuQuad');
         this.quadEntity.addComponent('render', {
@@ -346,10 +403,26 @@ export class XrWristMenu {
         this.quadEntity.setLocalEulerAngles(90, 0, 0);
         this.quadEntity.setLocalScale(WRIST_WIDTH_M, 1, WRIST_WIDTH_M * ASPECT);
         this.rootEntity.addChild(this.quadEntity);
+
+        this.lodDockQuad = new Entity('XrWristLodDockQuad');
+        this.lodDockQuad.addComponent('render', {
+            type: 'plane',
+            material: this.lodMaterial,
+            castShadows: false,
+            receiveShadows: false,
+            layers: [this.layer.id]
+        });
+        this.lodDockQuad.setLocalEulerAngles(90, 0, 0);
+        this.lodDockQuad.enabled = false;
+        this.rootEntity.addChild(this.lodDockQuad);
+
         this.rootEntity.enabled = false;
         opts.app.root.addChild(this.rootEntity);
 
-        const instances = this.quadEntity.render?.meshInstances ?? [];
+        const instances = [
+            ...(this.quadEntity.render?.meshInstances ?? []),
+            ...(this.lodDockQuad.render?.meshInstances ?? [])
+        ];
         for (const mi of instances) {
             mi.cull = false;
         }
@@ -366,9 +439,11 @@ export class XrWristMenu {
         this.cursorX = -1;
         this.cursorY = -1;
         this.lastRenderKey = '';
+        this.lastLodRenderKey = '';
         this.wasToggleButtonHeld = false;
         this.wasTriggerHeld = false;
         this.wasFingerPoking = false;
+        this.lodDockQuad.enabled = false;
         this.rootEntity.enabled = false;
     }
 
@@ -512,11 +587,29 @@ export class XrWristMenu {
         // Redraw 2D canvas only when observed state, hover, or cursor changed.
         const snapshot = this.readSnapshot(mode);
         const cursorKey = pointingAtMenu ? `${Math.round(this.cursorX / 2)},${Math.round(this.cursorY / 2)}` : '';
-        const renderKey = JSON.stringify([snapshot, this.hoveredId, cursorKey]);
+        const { tileStats: _ts, ...mainState } = snapshot;
+        const renderKey = JSON.stringify([mainState, this.hoveredId, cursorKey]);
         if (renderKey !== this.lastRenderKey) {
             this.lastRenderKey = renderKey;
             this.renderMenu(snapshot);
             this.texture.upload();
+        }
+
+        // Update docked Tile LOD status block attached cleanly below the main menu when enabled.
+        const showDock = snapshot.isTileset && snapshot.showLodStrip;
+        this.lodDockQuad.enabled = showDock;
+        if (showDock) {
+            const dockHeight = widthUnits * LOD_DOCK_ASPECT;
+            const gapUnits = 0.012 * rigScale;
+            this.lodDockQuad.setLocalPosition(0, -(heightUnits * 0.5 + gapUnits + dockHeight * 0.5), 0);
+            this.lodDockQuad.setLocalScale(widthUnits, 1, dockHeight);
+
+            const lodKey = JSON.stringify([snapshot.tileStats, snapshot.lang, snapshot.accent]);
+            if (lodKey !== this.lastLodRenderKey) {
+                this.lastLodRenderKey = lodKey;
+                this.renderLodDock(snapshot);
+                this.lodTexture.upload();
+            }
         }
 
         return pointingAtMenu;
@@ -1339,9 +1432,8 @@ export class XrWristMenu {
             }
         }
 
-        // Optional Tile LOD loading strip at the bottom of the VR canvas (matches desktop RepresentationSwitcher).
-        const showStrip = s.isTileset && s.showLodStrip;
-        const footerY = showStrip ? CANVAS_H - 134 : CANVAS_H - 88;
+        // Footer bar: Reset position + Exit XR + subtle X-button hint.
+        const footerY = CANVAS_H - 88;
         const halfBtnW = (rowW - 14) * 0.5;
         this.drawButton(ctx, 'reset', padX, footerY, halfBtnW, 48, ru ? 'В начало' : 'Reset Pose', false, s.accent);
         this.drawButton(ctx, 'exit', padX + halfBtnW + 14, footerY, halfBtnW, 48, ru ? 'Выйти из VR' : 'Exit VR', true, s.accent);
@@ -1363,10 +1455,6 @@ export class XrWristMenu {
             onClick: () => this.opts.onExitXr()
         });
 
-        if (showStrip) {
-            this.drawTileLodStrip(ctx, padX, CANVAS_H - 76, rowW, 34, s.tileStats, ru, s.accent);
-        }
-
         ctx.font = '500 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
         ctx.fillStyle = PCUI_TEXT_SECONDARY;
         ctx.textAlign = 'center';
@@ -1374,7 +1462,7 @@ export class XrWristMenu {
         ctx.fillText(
             ru ? 'Левый X — открыть/скрыть меню · Правый триггер — выбор / телепорт' : 'Left X — toggle menu · Right trigger — click / teleport',
             CANVAS_W * 0.5,
-            CANVAS_H - 20
+            CANVAS_H - 22
         );
 
         // Draw crisp laser cursor dot on the 2D canvas when aimed at the menu.
@@ -1387,6 +1475,21 @@ export class XrWristMenu {
             ctx.strokeStyle = s.accent;
             ctx.stroke();
         }
+    }
+
+    private renderLodDock(s: MenuStateSnapshot) {
+        const ctx = this.lodCtx;
+        const ru = s.lang === 'ru';
+        ctx.clearRect(0, 0, LOD_DOCK_W, LOD_DOCK_H);
+
+        drawRoundedRect(ctx, 4, 4, LOD_DOCK_W - 8, LOD_DOCK_H - 8, 14);
+        ctx.fillStyle = PCUI_BG_DARKEST;
+        ctx.fill();
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = PCUI_BORDER;
+        ctx.stroke();
+
+        this.drawTileLodStrip(ctx, 22, 16, LOD_DOCK_W - 44, LOD_DOCK_H - 32, s.tileStats, ru, s.accent);
     }
 
     private drawTileLodStrip(
@@ -1662,6 +1765,8 @@ export class XrWristMenu {
         this.rootEntity.destroy();
         this.material.destroy();
         this.texture.destroy();
+        this.lodMaterial.destroy();
+        this.lodTexture.destroy();
         const cam = this.opts.camera.camera;
         if (cam) {
             cam.layers = cam.layers.filter(id => id !== this.layer.id);
