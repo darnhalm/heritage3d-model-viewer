@@ -875,9 +875,10 @@ export class XrLookDownMap {
                     const id = String(item.id ?? i);
                     const camPos = parseVec3Like(item.camera?.position);
                     const poiPos = parseVec3Like(item.position);
-                    const targetPos = camPos ?? poiPos;
+                    // Prefer the ground marker position (`item.position`) over the elevated orbital camera.
+                    const targetPos = poiPos ?? camPos;
                     if (targetPos) {
-                        const lookAt = parseVec3Like(item.camera?.focus) ?? (camPos ? poiPos : null);
+                        const lookAt = parseVec3Like(item.camera?.focus);
                         this.poiHitboxes.push({
                             poi: { id, label: `${num}. ${title}`, position: targetPos, lookAt },
                             x: pt.x,

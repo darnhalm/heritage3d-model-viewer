@@ -132,6 +132,8 @@ export class XrSessionController {
 
     private tabletopScale = 1;
 
+    private heightOffsetMeters = 0;
+
     private nativeVrAvailable = false;
 
     private nativeArAvailable = false;
@@ -207,6 +209,17 @@ export class XrSessionController {
                         this.placeRigAtStart();
                     }
                     this.syncXrClipPlanes();
+                }
+            },
+            getHeightOffset: () => this.heightOffsetMeters,
+            onSetHeightOffset: (offsetMeters: number) => {
+                const clamped = Math.max(-0.8, Math.min(2.0, offsetMeters));
+                const delta = clamped - this.heightOffsetMeters;
+                this.heightOffsetMeters = clamped;
+                if (this.active && Math.abs(delta) > 1e-5 && !(this.activeMode === 'mr' && this.mrTabletop)) {
+                    const units = 1 / Math.max(1e-6, this.opts.getMetersPerSceneUnit());
+                    const pos = this.opts.vrOrigin.getPosition();
+                    this.opts.vrOrigin.setPosition(pos.x, pos.y + delta * units, pos.z);
                 }
             }
         });
@@ -538,8 +551,8 @@ export class XrSessionController {
         }
 
         // In XRSPACE_LOCALFLOOR, the headset's local Y equals the user's real height above floor.
-        // Putting vrOrigin.y at the virtual floor aligns physical and virtual floors 1:1.
-        this.opts.vrOrigin.setPosition(floorPoint.x, floorPoint.y, floorPoint.z);
+        // Putting vrOrigin.y at the virtual floor (+ optional user heightOffset) aligns floors 1:1.
+        this.opts.vrOrigin.setPosition(floorPoint.x, floorPoint.y + this.heightOffsetMeters * units, floorPoint.z);
         this.opts.vrOrigin.setEulerAngles(0, yaw, 0);
     }
 
@@ -770,7 +783,7 @@ export class XrSessionController {
 
         const nextHeadX = tmpHeadWorld.x + tmpMove.x;
         const nextHeadZ = tmpHeadWorld.z + tmpMove.z;
-        const currentFloorY = tmpOriginPos.y;
+        const currentFloorY = tmpOriginPos.y - this.heightOffsetMeters * units;
 
         tmpProbeOrigin.set(nextHeadX, currentFloorY + stepHeight + 0.5 * units, nextHeadZ);
         const maxDrop = stepHeight + 0.5 * units + Math.max(eyeHeight, 2 * units);
@@ -787,19 +800,20 @@ export class XrSessionController {
 
         this.opts.vrOrigin.setPosition(
             tmpOriginPos.x + tmpMove.x,
-            floor.point.y,
+            floor.point.y + this.heightOffsetMeters * units,
             tmpOriginPos.z + tmpMove.z
         );
     }
 
     private teleportHeadToFloor(targetPoint: Vec3) {
+        const units = 1 / Math.max(1e-6, this.opts.getMetersPerSceneUnit());
         tmpHeadWorld.copy(this.opts.camera.getPosition());
         tmpOriginPos.copy(this.opts.vrOrigin.getPosition());
         const offsetX = tmpHeadWorld.x - tmpOriginPos.x;
         const offsetZ = tmpHeadWorld.z - tmpOriginPos.z;
         this.opts.vrOrigin.setPosition(
             targetPoint.x - offsetX,
-            targetPoint.y,
+            targetPoint.y + this.heightOffsetMeters * units,
             targetPoint.z - offsetZ
         );
     }
@@ -807,24 +821,26 @@ export class XrSessionController {
     private jumpToPoi(poi: XrPoiTarget) {
         const units = 1 / Math.max(1e-6, this.opts.getMetersPerSceneUnit());
         const eyeHeight = this.opts.getEyeHeight();
-        const probeOrigin = new Vec3(poi.position.x, poi.position.y + 1.5 * units, poi.position.z);
-        const down = this.opts.probeWalkSurface(probeOrigin, DOWN, Math.max(eyeHeight * 4, 8 * units));
+        // Probe down from just above the ground marker; if detailed tiles there haven't streamed
+        // yet, fall back to the marker's own Y directly (it sits on the terrain surface, not at eye height).
+        const probeOrigin = new Vec3(poi.position.x, poi.position.y + 2.0 * units, poi.position.z);
+        const down = this.opts.probeWalkSurface(probeOrigin, DOWN, Math.max(eyeHeight * 6, 30 * units));
         const floorPoint = (down && Math.abs(down.normal.y) >= MIN_WALKABLE_NORMAL_Y) ?
             down.point :
-            new Vec3(poi.position.x, poi.position.y - eyeHeight, poi.position.z);
+            new Vec3(poi.position.x, poi.position.y, poi.position.z);
 
         this.teleportHeadToFloor(floorPoint);
         if (poi.lookAt) {
             const dx = poi.lookAt.x - floorPoint.x;
             const dz = poi.lookAt.z - floorPoint.z;
-            if (Math.hypot(dx, dz) > 1e-4) {
+            if (Math.hypot(dx, dz) > 0.2 * units) {
                 const targetYaw = Math.atan2(-dx, -dz) * (180 / Math.PI);
                 const headForward = this.opts.camera.forward;
                 const currentYaw = Math.atan2(-headForward.x, -headForward.z) * (180 / Math.PI);
                 this.rotateRigAroundHead(targetYaw - currentYaw);
             }
         }
-        this.vignette.pulse(0.55);
+        this.vignette.pulse(0.65);
     }
 
     destroy() {

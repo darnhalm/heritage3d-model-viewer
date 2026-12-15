@@ -18,6 +18,7 @@ import {
     type XrInputSource
 } from 'playcanvas';
 
+import { lodColorCss, lodContrastTextColor } from '../lod-palette';
 import type { XrSessionMode } from './xr-controller';
 
 export type XrPoiTarget = {
@@ -44,6 +45,8 @@ type XrWristMenuOptions = {
     onToggleMap: () => void;
     isMrTabletop: () => boolean;
     onSetMrTabletop: (tabletop: boolean) => void;
+    getHeightOffset: () => number;
+    onSetHeightOffset: (offsetMeters: number) => void;
 };
 
 type MenuHitbox = {
@@ -64,6 +67,10 @@ type MenuStateSnapshot = {
     rulerActive: boolean;
     hasRulerMeasurement: boolean;
     mapEnabled: boolean;
+    isTileset: boolean;
+    showLodStrip: boolean;
+    tileStats: { loading: number; queued: number; failed: number; depthCounts: number[] };
+    heightOffset: number;
     comfortVignette: boolean;
     vignetteStrength: number;
     turnMode: 'smooth' | 'snap';
@@ -99,7 +106,7 @@ const PCUI_TEXT_SECONDARY = '#aaaaaa';
 const PCUI_DEFAULT_ACCENT = '#ff3300';
 
 const CANVAS_W = 720;
-const CANVAS_H = 1040;
+const CANVAS_H = 1120;
 const WRIST_WIDTH_M = 0.205;
 const PINNED_WIDTH_M = 0.52;
 const ASPECT = CANVAS_H / CANVAS_W;
@@ -262,6 +269,8 @@ export class XrWristMenu {
     private wasTriggerHeld = false;
 
     private wasFingerPoking = false;
+
+    private showLodStrip = true;
 
     private lastRigScale = 1;
 
@@ -727,7 +736,7 @@ export class XrWristMenu {
 
         let representations: Array<{ id: string; label: string }> = [];
         try {
-            const raw = obs.get('representations.items');
+            const raw = obs.get('scene.representations.list') ?? obs.get('representations.items');
             const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
             if (Array.isArray(parsed)) {
                 representations = parsed
@@ -759,9 +768,10 @@ export class XrWristMenu {
                     const camObj = item.camera as { position?: unknown; focus?: unknown } | undefined;
                     const camPos = parseVec3Like(camObj?.position);
                     const poiPos = parseVec3Like(item.position);
-                    const targetPos = camPos ?? poiPos;
+                    // Prefer the ground marker position (`item.position`) over the elevated orbital camera.
+                    const targetPos = poiPos ?? camPos;
                     if (!targetPos) return null;
-                    const lookAt = parseVec3Like(camObj?.focus) ?? (camPos ? poiPos : null);
+                    const lookAt = parseVec3Like(camObj?.focus);
                     const num = Number(item.number) || idx + 1;
                     const title = typeof item.title === 'string' && item.title.trim() ? item.title.trim() : `POI ${num}`;
                     return {
@@ -791,6 +801,22 @@ export class XrWristMenu {
             skyboxOptions = [];
         }
 
+        let tileStats = { loading: 0, queued: 0, failed: 0, depthCounts: [] as number[] };
+        try {
+            const rawStats = obs.get('scene.tilesetStats');
+            if (typeof rawStats === 'string' && rawStats) {
+                const parsedStats = JSON.parse(rawStats) as Partial<typeof tileStats>;
+                tileStats = {
+                    loading: Number(parsedStats.loading) || 0,
+                    queued: Number(parsedStats.queued) || 0,
+                    failed: Number(parsedStats.failed) || 0,
+                    depthCounts: Array.isArray(parsedStats.depthCounts) ? parsedStats.depthCounts.map(n => Number(n) || 0) : []
+                };
+            }
+        } catch {
+            // Keep default empty stats.
+        }
+
         return {
             lang,
             accent,
@@ -800,6 +826,10 @@ export class XrWristMenu {
             rulerActive: this.opts.isRulerActive(),
             hasRulerMeasurement: this.opts.hasRulerMeasurement(),
             mapEnabled: this.opts.isMapEnabled(),
+            isTileset: Boolean(obs.get('scene.isTileset')),
+            showLodStrip: this.showLodStrip,
+            tileStats,
+            heightOffset: this.opts.getHeightOffset(),
             comfortVignette: obs.get('xr.comfortVignette') !== false,
             vignetteStrength: Number(obs.get('xr.vignetteStrength') ?? 0.75),
             turnMode: obs.get('xr.turnMode') === 'snap' ? 'snap' : 'smooth',
@@ -817,7 +847,7 @@ export class XrWristMenu {
             skyboxBackground: String(obs.get('skybox.background') ?? 'Solid Color'),
             skyboxBlur: Math.round(Number(obs.get('skybox.blur') ?? 1)),
             representations,
-            selectedRepId: String(obs.get('representations.selected') ?? ''),
+            selectedRepId: String(obs.get('scene.representations.selected') ?? obs.get('representations.selected') ?? ''),
             variants,
             selectedVariant: String(obs.get('scene.variant.selected') ?? ''),
             pois,
@@ -1027,6 +1057,22 @@ export class XrWristMenu {
                 () => obs.set('xr.moveSpeed', Number(clamp(s.moveSpeed + 0.4, 0.6, 5.0).toFixed(1)))
             );
             y += rowH + gap;
+
+            const heightStr = `${s.heightOffset >= 0 ? '+' : ''}${s.heightOffset.toFixed(1)} ${ru ? 'м' : 'm'}`;
+            this.drawStepperRow(
+                ctx,
+                'height-offset',
+                padX,
+                y,
+                rowW,
+                rowH,
+                ru ? 'Рост (смещение)' : 'Height Offset',
+                heightStr,
+                s.accent,
+                () => this.opts.onSetHeightOffset(Number(clamp(s.heightOffset - 0.1, -0.8, 2.0).toFixed(1))),
+                () => this.opts.onSetHeightOffset(Number(clamp(s.heightOffset + 0.1, -0.8, 2.0).toFixed(1)))
+            );
+            y += rowH + gap;
         }
 
         this.drawSegmentedRow(
@@ -1044,7 +1090,28 @@ export class XrWristMenu {
             () => obs.set('camera.tilePriority', 'default'),
             () => obs.set('camera.tilePriority', 'walk')
         );
-        y += rowH + 12;
+        y += rowH + gap;
+
+        if (s.isTileset) {
+            this.drawToggleRow(
+                ctx,
+                'lod-strip-toggle',
+                padX,
+                y,
+                rowW,
+                rowH,
+                ru ? 'Статус-бар тайлов' : 'Tile LOD Bar',
+                s.showLodStrip,
+                s.accent,
+                ru,
+                () => {
+                    this.showLodStrip = !this.showLodStrip;
+                }
+            );
+            y += rowH + 10;
+        } else {
+            y += 6;
+        }
 
         // Section 2: Scene & Lighting (curated from Left Panel).
         y = this.drawSectionHeader(ctx, padX, y, rowW, ru ? 'СЦЕНА И СВЕТ' : 'SCENE & LIGHTING');
@@ -1272,8 +1339,9 @@ export class XrWristMenu {
             }
         }
 
-        // Footer bar: Reset position + Exit XR + subtle X-button hint.
-        const footerY = CANVAS_H - 88;
+        // Optional Tile LOD loading strip at the bottom of the VR canvas (matches desktop RepresentationSwitcher).
+        const showStrip = s.isTileset && s.showLodStrip;
+        const footerY = showStrip ? CANVAS_H - 134 : CANVAS_H - 88;
         const halfBtnW = (rowW - 14) * 0.5;
         this.drawButton(ctx, 'reset', padX, footerY, halfBtnW, 48, ru ? 'В начало' : 'Reset Pose', false, s.accent);
         this.drawButton(ctx, 'exit', padX + halfBtnW + 14, footerY, halfBtnW, 48, ru ? 'Выйти из VR' : 'Exit VR', true, s.accent);
@@ -1295,6 +1363,10 @@ export class XrWristMenu {
             onClick: () => this.opts.onExitXr()
         });
 
+        if (showStrip) {
+            this.drawTileLodStrip(ctx, padX, CANVAS_H - 76, rowW, 34, s.tileStats, ru, s.accent);
+        }
+
         ctx.font = '500 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
         ctx.fillStyle = PCUI_TEXT_SECONDARY;
         ctx.textAlign = 'center';
@@ -1302,7 +1374,7 @@ export class XrWristMenu {
         ctx.fillText(
             ru ? 'Левый X — открыть/скрыть меню · Правый триггер — выбор / телепорт' : 'Left X — toggle menu · Right trigger — click / teleport',
             CANVAS_W * 0.5,
-            CANVAS_H - 22
+            CANVAS_H - 20
         );
 
         // Draw crisp laser cursor dot on the 2D canvas when aimed at the menu.
@@ -1315,6 +1387,65 @@ export class XrWristMenu {
             ctx.strokeStyle = s.accent;
             ctx.stroke();
         }
+    }
+
+    private drawTileLodStrip(
+        ctx: CanvasRenderingContext2D,
+        x: number,
+        y: number,
+        w: number,
+        h: number,
+        stats: { loading: number; queued: number; failed: number; depthCounts: number[] },
+        ru: boolean,
+        accent: string
+    ) {
+        const streaming = stats.loading > 0 || stats.queued > 0;
+        const levels = stats.depthCounts
+        .map((count, lod) => ({ lod, count }))
+        .filter(item => item.count > 0);
+        const total = levels.reduce((sum, item) => sum + item.count, 0);
+
+        const labelW = 148;
+        const barX = x + labelW;
+        const barW = w - labelW;
+
+        ctx.font = '600 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = streaming ? accent : PCUI_TEXT_SECONDARY;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        const statusText = streaming ?
+            `${ru ? 'Тайлы' : 'Tiles'} · ${stats.loading + stats.queued}` :
+            (ru ? 'Тайлы · Готово' : 'Tiles · Ready');
+        ctx.fillText(statusText, x + 4, y + h * 0.5);
+
+        ctx.save();
+        drawRoundedRect(ctx, barX, y + 4, barW, h - 8, 7);
+        ctx.clip();
+        ctx.fillStyle = PCUI_BG_PRIMARY;
+        ctx.fillRect(barX, y + 4, barW, h - 8);
+
+        if (total > 0) {
+            let curX = barX;
+            for (const { lod, count } of levels) {
+                const segW = (count / total) * barW;
+                ctx.fillStyle = lodColorCss(lod);
+                ctx.fillRect(curX, y + 4, segW + 0.5, h - 8);
+                if (segW >= 22) {
+                    ctx.font = '700 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+                    ctx.fillStyle = lodContrastTextColor(lod);
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText(String(lod), curX + segW * 0.5, y + h * 0.5 + 1);
+                }
+                curX += segW;
+            }
+        }
+        ctx.restore();
+
+        drawRoundedRect(ctx, barX, y + 4, barW, h - 8, 7);
+        ctx.lineWidth = streaming ? 2 : 1.5;
+        ctx.strokeStyle = stats.failed > 0 ? '#ef4444' : (streaming ? accent : PCUI_BORDER);
+        ctx.stroke();
     }
 
     private drawSectionHeader(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, title: string): number {
