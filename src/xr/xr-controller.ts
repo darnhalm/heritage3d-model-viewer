@@ -724,7 +724,7 @@ export class XrSessionController {
             if (stickMag > 0) {
                 walkAmount = Math.min(1, stickMag * (sprinting ? 1.15 : 1));
                 this.applyWalkStep(leftStick.x, leftStick.y, moveSpeed * units * stepDt, units);
-            } else if (leftSource?.hand) {
+            } else if (leftSource?.hand && this.opts.observer.get('xr.handGestures') === true) {
                 const handWalkY = readLeftHandPinchWalk(leftSource, this.opts.camera.getPosition(), rigScale);
                 if (handWalkY !== 0) {
                     walkAmount = 0.85;

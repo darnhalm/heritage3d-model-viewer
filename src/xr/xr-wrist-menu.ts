@@ -79,6 +79,7 @@ type MenuStateSnapshot = {
     tileLodLevel: number;
     tilesetMaxDepth: number;
     heightOffset: number;
+    handGestures: boolean;
     comfortVignette: boolean;
     vignetteStrength: number;
     turnMode: 'smooth' | 'snap';
@@ -137,7 +138,8 @@ const ICONS = {
     palette: 'M12 3c-4.97 0-9 4.03-9 9s4.03 9 9 9c.83 0 1.5-.67 1.5-1.5 0-.39-.15-.74-.39-1.01-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16c2.76 0 5-2.24 5-5 0-4.42-4.03-8-9-8zm-5.5 9c-.83 0-1.5-.67-1.5-1.5S5.67 9 6.5 9 8 9.67 8 10.5 7.33 12 6.5 12zm3-4C8.67 8 8 7.33 8 6.5S8.67 5 9.5 5s1.5.67 1.5 1.5S10.33 8 9.5 8zm5 0c-.83 0-1.5-.67-1.5-1.5S13.67 5 14.5 5s1.5.67 1.5 1.5S15.33 8 14.5 8zm3 4c-.83 0-1.5-.67-1.5-1.5S16.67 9 17.5 9s1.5.67 1.5 1.5-.67 1.5-1.5 1.5z',
     cube: 'M21 16.5c0 .38-.21.71-.53.88l-7.9 4.44c-.16.12-.36.18-.57.18-.21 0-.41-.06-.57-.18l-7.9-4.44A.991.991 0 013 16.5v-9c0-.38.21-.71.53-.88l7.9-4.44c.16-.12.36-.18.57-.18.21 0 .41.06.57.18l7.9 4.44c.32.17.53.5.53.88v9zM12 4.15L6.04 7.5 12 10.85l5.96-3.35L12 4.15zM5 15.91l6 3.38v-6.71L5 9.21v6.7zm14 0v-6.7l-6 3.37v6.71l6-3.38z',
     freeze: 'M22 11h-4.17l3.24-3.24-1.41-1.42L15 11h-2V9l4.66-4.66-1.42-1.41L13 6.17V2h-2v4.17L7.76 2.93 6.34 4.34 11 9v2H9L4.34 6.34 2.93 7.76 6.17 11H2v2h4.17l-3.24 3.24 1.41 1.42L9 13h2v2l-4.66 4.66 1.42 1.41L11 17.83V22h2v-4.17l3.24 3.24 1.42-1.41L13 15v-2h2l4.66 4.66 1.41-1.42L17.83 13H22z',
-    pause: 'M6 19h4V5H6v14zm8-14v14h4V5h-4z'
+    pause: 'M6 19h4V5H6v14zm8-14v14h4V5h-4z',
+    hand: 'M13 24c-3.26 0-6.19-1.99-7.4-5.02l-3.03-7.61a1.65 1.65 0 01.79-2.1c.76-.37 1.68-.12 2.13.59L7 12.25V4.5C7 3.67 7.67 3 8.5 3S10 3.67 10 4.5V11h1V2.5c0-.83.67-1.5 1.5-1.5s1.5.67 1.5 1.5V11h1V3.5c0-.83.67-1.5 1.5-1.5s1.5.67 1.5 1.5V11h1V6.5c0-.83.67-1.5 1.5-1.5s1.5.67 1.5 1.5V16c0 4.42-3.58 8-8 8z'
 } as const;
 
 type IconName = keyof typeof ICONS;
@@ -1067,6 +1069,7 @@ export class XrWristMenu {
             tileLodLevel: Math.max(0, Math.round(Number(obs.get('debug.tileLodLevel') ?? 0))),
             tilesetMaxDepth: Math.max(0, Math.round(Number(obs.get('scene.tilesetMaxDepth') ?? 0))),
             heightOffset: this.opts.getHeightOffset(),
+            handGestures: obs.get('xr.handGestures') === true,
             comfortVignette: obs.get('xr.comfortVignette') !== false,
             vignetteStrength: Number(obs.get('xr.vignetteStrength') ?? 0.75),
             turnMode: obs.get('xr.turnMode') === 'snap' ? 'snap' : 'smooth',
@@ -1178,10 +1181,10 @@ export class XrWristMenu {
         const rowH = 46;
         let y = 84;
 
-        // Top Quick Action Bar: 4 large finger-friendly Material tiles:
-        // Ruler | Map | Vignette | HDRI/Color
-        const tileGap = 10;
-        const tileW = (rowW - tileGap * 3) / 4;
+        // Top Quick Action Bar: 5 finger-friendly Material tiles:
+        // Ruler | Map | Vignette | HDRI/Color | Hand Gestures
+        const tileGap = 8;
+        const tileW = (rowW - tileGap * 4) / 5;
         const tileH = 76;
         const isHdriSky = s.skyboxBackground !== 'Solid Color' && s.skyboxAvailable;
 
@@ -1257,6 +1260,20 @@ export class XrWristMenu {
                     this.opts.onSkyBackgroundChanged();
                 }
             }
+        );
+
+        this.drawQuickTile(
+            ctx,
+            'qt-gestures',
+            padX + (tileW + tileGap) * 4,
+            y,
+            tileW,
+            tileH,
+            'hand',
+            ru ? 'Жесты' : 'Gestures',
+            s.handGestures,
+            s.accent,
+            () => obs.set('xr.handGestures', !s.handGestures)
         );
 
         y += tileH + 14;
@@ -1904,12 +1921,12 @@ export class XrWristMenu {
         ctx.strokeStyle = hovered ? (active ? '#ffffff' : accent) : (active ? accent : BORDER);
         ctx.stroke();
 
-        drawIcon(ctx, icon, x + w * 0.5, y + 29, 28, active ? '#ffffff' : '#d2d5de');
-        ctx.font = '600 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        drawIcon(ctx, icon, x + w * 0.5, y + 29, 27, active ? '#ffffff' : '#d2d5de');
+        ctx.font = '600 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
         ctx.fillStyle = active ? '#ffffff' : TEXT_SECONDARY;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(truncateText(ctx, label, w - 12), x + w * 0.5, y + h - 17);
+        ctx.fillText(truncateText(ctx, label, w - 10), x + w * 0.5, y + h - 17);
 
         this.hitboxes.push({ id, x, y, w, h, onClick });
     }
