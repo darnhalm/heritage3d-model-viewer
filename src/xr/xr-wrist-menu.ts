@@ -114,7 +114,7 @@ const PCUI_TEXT_SECONDARY = '#aaaaaa';
 const PCUI_DEFAULT_ACCENT = '#ff3300';
 
 const CANVAS_W = 720;
-const CANVAS_H = 1040;
+const CANVAS_H = 1100;
 const LOD_DOCK_W = 720;
 const LOD_DOCK_H = 264;
 const WRIST_WIDTH_M = 0.205;
