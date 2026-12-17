@@ -117,6 +117,54 @@ const isButtonPressed = (source: XrInputSource | null, index: number): boolean =
 };
 
 /**
+ * Read left-hand pinch walk gesture in bare hand-tracking mode:
+ * - Thumb + Index pinch -> walk forward (-1)
+ * - Thumb + Pinky pinch -> walk backward (+1)
+ * Ignored if both are pinched (closed fist) or when the left palm faces the eyes
+ * (which Meta Quest reserves for its system menu).
+ *
+ * @param leftSource - Left XR input source.
+ * @param headPos - World-space headset camera position.
+ * @param rigScale - Active XR rig scale (scene units per physical meter).
+ * @returns -1 (forward), +1 (backward), or 0 (idle).
+ */
+const readLeftHandPinchWalk = (
+    leftSource: XrInputSource | null,
+    headPos: Vec3,
+    rigScale: number
+): number => {
+    const hand = leftSource?.hand;
+    if (!hand || !hand.tracking) return 0;
+
+    const thumb = hand.getJointById('thumb-tip')?.getPosition();
+    const index = hand.getJointById('index-finger-tip')?.getPosition();
+    const pinky = hand.getJointById('pinky-finger-tip')?.getPosition();
+    const wrist = hand.getJointById('wrist');
+    if (!thumb || !index || !pinky || !wrist) return 0;
+
+    // Avoid conflicting with Meta Quest's left-palm-facing-face system gesture.
+    const wristPos = wrist.getPosition();
+    const wristRot = wrist.getRotation();
+    if (wristPos && wristRot) {
+        tmpMove.sub2(headPos, wristPos);
+        if (tmpMove.lengthSq() > 1e-6) {
+            tmpMove.normalize();
+            // WebXR palm normal is local -Y on the wrist joint.
+            wristRot.transformVector(DOWN, tmpProbeOrigin);
+            if (tmpProbeOrigin.dot(tmpMove) > 0.6) return 0;
+        }
+    }
+
+    const invScale = 1 / Math.max(1e-4, rigScale);
+    const indexPinched = thumb.distance(index) * invScale < 0.026;
+    const pinkyPinched = thumb.distance(pinky) * invScale < 0.032;
+
+    if (indexPinched && !pinkyPinched) return -1;
+    if (pinkyPinched && !indexPinched) return 1;
+    return 0;
+};
+
+/**
  * Meta Quest 3 WebXR controller supporting both VR (`immersive-vr`) and
  * colour Passthrough MR (`immersive-ar`) over a shared `vrOrigin -> camera` rig.
  */
@@ -667,7 +715,7 @@ export class XrSessionController {
                 this.rotateRigAroundHead(yawDeltaDeg);
             }
 
-            // 2. Walking (Left thumbstick X/Y) constrained to walkable tiles/meshes.
+            // 2. Walking (Left thumbstick X/Y, or bare-hand left pinch: thumb+index forward, thumb+pinky backward).
             // Pressing (clicking) the left thumbstick (buttons[3]) sprints like Shift on keyboard.
             const baseSpeed = Math.max(0.4, Math.min(6, Number(this.opts.observer.get('xr.moveSpeed')) || 1.8));
             const sprinting = isButtonPressed(leftSource, 3);
@@ -676,6 +724,12 @@ export class XrSessionController {
             if (stickMag > 0) {
                 walkAmount = Math.min(1, stickMag * (sprinting ? 1.15 : 1));
                 this.applyWalkStep(leftStick.x, leftStick.y, moveSpeed * units * stepDt, units);
+            } else if (leftSource?.hand) {
+                const handWalkY = readLeftHandPinchWalk(leftSource, this.opts.camera.getPosition(), rigScale);
+                if (handWalkY !== 0) {
+                    walkAmount = 0.85;
+                    this.applyWalkStep(0, handWalkY, baseSpeed * units * stepDt, units);
+                }
             }
         }
 

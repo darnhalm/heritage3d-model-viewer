@@ -1645,8 +1645,19 @@ export class XrWristMenu {
         const rowW = LOD_DOCK_W - padX * 2;
         const gap = 8;
 
-        // Row 1: Tile LOD loading status strip.
-        this.drawTileLodStrip(ctx, padX, 16, rowW, 40, s.tileStats, ru, s.accent);
+        // Row 1: Tile LOD loading status strip (colored to match active debug scheme).
+        this.drawTileLodStrip(
+            ctx,
+            padX,
+            16,
+            rowW,
+            40,
+            s.tileStats,
+            s.tileDebugMode,
+            s.tilesetMaxDepth,
+            ru,
+            s.accent
+        );
 
         // Row 2: VR Tile streaming modes — Coarsest | Foveated (Gaze) | Interior (360°).
         const yPrio = 66;
@@ -1778,6 +1789,8 @@ export class XrWristMenu {
         w: number,
         h: number,
         stats: { loading: number; queued: number; failed: number; depthCounts: number[] },
+        debugMode: 'lod' | 'resolution' | 'quality',
+        maxDepth: number,
         ru: boolean,
         accent: string
     ) {
@@ -1786,6 +1799,44 @@ export class XrWristMenu {
         .map((count, lod) => ({ lod, count }))
         .filter(item => item.count > 0);
         const total = levels.reduce((sum, item) => sum + item.count, 0);
+        const effectiveMax = Math.max(maxDepth, levels.length > 0 ? levels[levels.length - 1].lod : 0);
+
+        const colorForLod = (lod: number): { bg: string; fg: string } => {
+            if (debugMode === 'quality') {
+                return {
+                    bg: lodColorCss(lod, effectiveMax),
+                    fg: lodContrastTextColor(lod, effectiveMax)
+                };
+            }
+            if (debugMode === 'resolution') {
+                // Red (coarser) -> White (on target) -> Blue (finer), matching viewer's resolution ramp.
+                const t = effectiveMax > 0 ? Math.max(0, Math.min(1, lod / effectiveMax)) : 0.5;
+                let r: number;
+                let g: number;
+                let b: number;
+                if (t < 0.5) {
+                    const k = t * 2;
+                    r = 0.94 + 0.06 * k;
+                    g = 0.27 + 0.73 * k;
+                    b = 0.27 + 0.73 * k;
+                } else {
+                    const k = (t - 0.5) * 2;
+                    r = 1 - 0.77 * k;
+                    g = 1 - 0.49 * k;
+                    b = 1 - 0.04 * k;
+                }
+                const hex = (v: number) => Math.max(0, Math.min(255, Math.round(v * 255))).toString(16).padStart(2, '0');
+                const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+                return {
+                    bg: `#${hex(r)}${hex(g)}${hex(b)}`,
+                    fg: lum > 0.55 ? '#101010' : '#ffffff'
+                };
+            }
+            return {
+                bg: lodColorCss(lod),
+                fg: lodContrastTextColor(lod)
+            };
+        };
 
         const labelW = 148;
         const barX = x + labelW;
@@ -1811,11 +1862,12 @@ export class XrWristMenu {
             let curX = barX;
             for (const { lod, count } of levels) {
                 const segW = (count / total) * barW;
-                ctx.fillStyle = lodColorCss(lod);
+                const { bg, fg } = colorForLod(lod);
+                ctx.fillStyle = bg;
                 ctx.fillRect(curX, y + 4, segW + 0.5, h - 8);
                 if (segW >= 22) {
                     ctx.font = '700 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-                    ctx.fillStyle = lodContrastTextColor(lod);
+                    ctx.fillStyle = fg;
                     ctx.textAlign = 'center';
                     ctx.textBaseline = 'middle';
                     ctx.fillText(String(lod), curX + segW * 0.5, y + h * 0.5 + 1);
