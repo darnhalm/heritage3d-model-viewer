@@ -103,20 +103,59 @@ type MenuStateSnapshot = {
     activePoiId: string;
 };
 
-// Exact PCUI grey theme palette (`@playcanvas/pcui/dist/pcui-theme-grey.scss`).
-const PCUI_BG_DARKEST = '#202020';
-const PCUI_BG_DARK = '#282828';
-const PCUI_BG_PRIMARY = '#333333';
-const PCUI_BG_HOVER = '#424242';
-const PCUI_BORDER = '#3c3c3c';
-const PCUI_TEXT_PRIMARY = '#ffffff';
-const PCUI_TEXT_SECONDARY = '#aaaaaa';
+// Material Design / PCUI dark theme palette.
+const BG_SHELL = '#1b1c1f';
+const BG_HEADER = '#232428';
+const BG_CARD = '#26272b';
+const BG_BTN = '#32343a';
+const BG_HOVER = '#41444c';
+const BORDER = '#383a42';
+const TEXT_PRIMARY = '#f5f6f8';
+const TEXT_SECONDARY = '#9ca0ab';
 const PCUI_DEFAULT_ACCENT = '#ff3300';
 
+// Official Google Material Design 24x24 SVG vector paths (zero external font dependencies).
+const ICONS = {
+    straighten: 'M21 6H3c-1.1 0-2 .9-2 2v8c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm0 10H3V8h2v4h2V8h2v4h2V8h2v4h2V8h2v4h2V8h2v8z',
+    map: 'M20.5 3l-.16.03L15 5.1 9 3 3.36 4.9c-.21.07-.36.25-.36.48V20.5c0 .28.22.5.5.5l.16-.03L9 18.9l6 2.1 5.64-1.9c.21-.07.36-.25.36-.48V3.5c0-.28-.22-.5-.5-.5zM15 19l-6-2.11V5l6 2.11V19z',
+    clay: 'M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18V4c4.41 0 8 3.59 8 8s-3.59 8-8 8z',
+    tiles: 'M3 3h8v8H3V3zm2 2v4h4V5H5zm8-2h8v8h-8V3zm2 2v4h4V5h-4zM3 13h8v8H3v-8zm2 2v4h4v-4H5zm8-2h8v8h-8v-8zm2 2v4h4v-4h-4z',
+    pin: 'M16 12V4h1V2H7v2h1v8l-2 2v2h5.2v6h1.6v-6H18v-2l-2-2z',
+    close: 'M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z',
+    vignette: 'M21 3H3c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 16H3V5h18v14zm-9-2c3.87 0 7-2.24 7-5s-3.13-5-7-5-7 2.24-7 5 3.13 5 7 5z',
+    turn: 'M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z',
+    walk: 'M13.5 5.5c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zM9.8 8.9L7 23h2.1l1.8-8 2.1 2v6h2v-7.5l-2.1-2 .6-3C14.8 12 16.8 13 19 13v-2c-1.9 0-3.5-1-4.3-2.4l-1-1.6c-.4-.6-1-1-1.7-1-.3 0-.5.1-.8.1L6 8.3V13h2V9.6l1.8-.7',
+    height: 'M13 6.99h3L12 3 8 6.99h3v10.02H8L12 21l4-3.99h-3z',
+    layers: 'M11.99 18.54l-7.37-5.73L3 14.07l9 7 9-7-1.63-1.27-7.38 5.74zM12 16l7.36-5.73L21 9l-9-7-9 7 1.63 1.27L12 16z',
+    sky: 'M6.76 4.84l-1.8-1.79-1.41 1.41 1.79 1.79 1.42-1.41zM4 10.5H1v2h3v-2zm9-9.95h-2V3.5h2V.55zm7.45 3.91l-1.41-1.41-1.79 1.79 1.41 1.41 1.79-1.79zm-3.21 13.7l1.79 1.8 1.41-1.41-1.8-1.79-1.4 1.4zM20 10.5v2h3v-2h-3zm-8-5c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6-2.69-6-6-6zm-1 16.95h2V19.5h-2v2.95zm-7.45-3.91l1.41 1.41 1.79-1.8-1.41-1.41-1.79 1.8z',
+    blur: 'M12 2c-5.33 4.55-8 8.48-8 11.8 0 4.98 3.8 8.2 8 8.2s8-3.22 8-8.2c0-3.32-2.67-7.25-8-11.8zm0 18c-3.35 0-6-2.57-6-6.2 0-2.34 1.95-5.44 6-9.14 4.05 3.7 6 6.79 6 9.14 0 3.63-2.65 6.2-6 6.2z',
+    exposure: 'M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM6 7h5v1.5H6V7zm13 12H5L19 5v14zm-4.5-3v2H16v-2h2v-1.5h-2v-2h-1.5v2h-2V16h2z',
+    light: 'M9 21c0 .55.45 1 1 1h4c.55 0 1-.45 1-1v-1H9v1zm3-19C8.14 2 5 5.14 5 9c0 2.38 1.19 4.47 3 5.74V17c0 .55.45 1 1 1h6c.55 0 1-.45 1-1v-2.26c1.81-1.27 3-3.36 3-5.74 0-3.86-3.14-7-7-7z',
+    poi: 'M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5c-1.38 0-2.5-1.12-2.5-2.5s1.12-2.5 2.5-2.5 2.5 1.12 2.5 2.5-1.12 2.5-2.5 2.5z',
+    reset: 'M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z',
+    exit: 'M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z',
+    palette: 'M12 3c-4.97 0-9 4.03-9 9s4.03 9 9 9c.83 0 1.5-.67 1.5-1.5 0-.39-.15-.74-.39-1.01-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16c2.76 0 5-2.24 5-5 0-4.42-4.03-8-9-8zm-5.5 9c-.83 0-1.5-.67-1.5-1.5S5.67 9 6.5 9 8 9.67 8 10.5 7.33 12 6.5 12zm3-4C8.67 8 8 7.33 8 6.5S8.67 5 9.5 5s1.5.67 1.5 1.5S10.33 8 9.5 8zm5 0c-.83 0-1.5-.67-1.5-1.5S13.67 5 14.5 5s1.5.67 1.5 1.5S15.33 8 14.5 8zm3 4c-.83 0-1.5-.67-1.5-1.5S16.67 9 17.5 9s1.5.67 1.5 1.5-.67 1.5-1.5 1.5z',
+    cube: 'M21 16.5c0 .38-.21.71-.53.88l-7.9 4.44c-.16.12-.36.18-.57.18-.21 0-.41-.06-.57-.18l-7.9-4.44A.991.991 0 013 16.5v-9c0-.38.21-.71.53-.88l7.9-4.44c.16-.12.36-.18.57-.18.21 0 .41.06.57.18l7.9 4.44c.32.17.53.5.53.88v9zM12 4.15L6.04 7.5 12 10.85l5.96-3.35L12 4.15zM5 15.91l6 3.38v-6.71L5 9.21v6.7zm14 0v-6.7l-6 3.37v6.71l6-3.38z',
+    freeze: 'M22 11h-4.17l3.24-3.24-1.41-1.42L15 11h-2V9l4.66-4.66-1.42-1.41L13 6.17V2h-2v4.17L7.76 2.93 6.34 4.34 11 9v2H9L4.34 6.34 2.93 7.76 6.17 11H2v2h4.17l-3.24 3.24 1.41 1.42L9 13h2v2l-4.66 4.66 1.42 1.41L11 17.83V22h2v-4.17l3.24 3.24 1.42-1.41L13 15v-2h2l4.66 4.66 1.41-1.42L17.83 13H22z',
+    pause: 'M6 19h4V5H6v14zm8-14v14h4V5h-4z'
+} as const;
+
+type IconName = keyof typeof ICONS;
+
+const iconPathCache = new Map<IconName, Path2D>();
+const getIconPath = (name: IconName): Path2D => {
+    let p = iconPathCache.get(name);
+    if (!p) {
+        p = new Path2D(ICONS[name]);
+        iconPathCache.set(name, p);
+    }
+    return p;
+};
+
 const CANVAS_W = 720;
-const CANVAS_H = 1100;
+const CANVAS_H = 1040;
 const LOD_DOCK_W = 720;
-const LOD_DOCK_H = 264;
+const LOD_DOCK_H = 256;
 const WRIST_WIDTH_M = 0.205;
 const PINNED_WIDTH_M = 0.52;
 const ASPECT = CANVAS_H / CANVAS_W;
@@ -214,6 +253,22 @@ const drawRoundedRect = (
     ctx.closePath();
 };
 
+const drawIcon = (
+    ctx: CanvasRenderingContext2D,
+    name: IconName,
+    cx: number,
+    cy: number,
+    size: number,
+    color: string
+) => {
+    ctx.save();
+    ctx.translate(cx - size * 0.5, cy - size * 0.5);
+    ctx.scale(size / 24, size / 24);
+    ctx.fillStyle = color;
+    ctx.fill(getIconPath(name));
+    ctx.restore();
+};
+
 const truncateText = (ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string => {
     if (ctx.measureText(text).width <= maxWidth) return text;
     let lo = 0;
@@ -230,9 +285,8 @@ const truncateText = (ctx: CanvasRenderingContext2D, text: string, maxWidth: num
 };
 
 /**
- * Flat 2D PCUI-styled VR/MR menu rendered onto a HiDPI canvas quad.
- * Attaches to the left controller wrist (auto-showing when tilted toward the face)
- * and can be pinned as a floating 2D window in 3D space or toggled with the left X button.
+ * Flat 2D Material Design / PCUI-styled VR/MR wrist & floating menu rendered onto a HiDPI
+ * canvas quad, with a separate docked Tiles Debug + LOD Status panel below it when enabled.
  */
 export class XrWristMenu {
     private readonly opts: XrWristMenuOptions;
@@ -363,7 +417,6 @@ export class XrWristMenu {
         this.material.cull = CULLFACE_NONE;
         this.material.update();
 
-        // Separate docked Tile LOD strip below the main menu (only shown when toggled ON).
         this.lodCanvas = document.createElement('canvas');
         this.lodCanvas.width = LOD_DOCK_W;
         this.lodCanvas.height = LOD_DOCK_H;
@@ -414,8 +467,6 @@ export class XrWristMenu {
             receiveShadows: false,
             layers: [this.layer.id]
         });
-        // Rotate PlaneGeometry (+Y normal, z=-0.5 -> uv.y=0) by +90° around X so
-        // local +Z faces the viewer and local +Y is canvas top (y = 0).
         this.quadEntity.setLocalEulerAngles(90, 0, 0);
         this.quadEntity.setLocalScale(WRIST_WIDTH_M, 1, WRIST_WIDTH_M * ASPECT);
         this.rootEntity.addChild(this.quadEntity);
@@ -467,13 +518,13 @@ export class XrWristMenu {
     }
 
     /**
-     * Update menu pose, wrist auto-show / X-button toggle, raycast hover, and trigger clicks.
+     * Update menu pose, wrist auto-show / X-button toggle, raycast/poke hover, and clicks.
      *
      * @param mode - Active XR mode (`vr` or `mr`).
-     * @param leftSource - Left Touch Plus controller if tracked.
-     * @param rightSource - Right Touch Plus controller if tracked.
+     * @param leftSource - Left Touch Plus controller or tracked hand.
+     * @param rightSource - Right Touch Plus controller or tracked hand.
      * @param rigScale - Active XR rig scale (scene units per physical meter).
-     * @returns True when the right controller ray is currently interacting with the menu (suppresses teleport).
+     * @returns True when the right controller/hand is interacting with the menu or docked panel.
      */
     update(
         mode: XrSessionMode,
@@ -501,7 +552,6 @@ export class XrWristMenu {
         }
         this.wasToggleButtonHeld = toggleHeld;
 
-        // Update world pose: either pinned floating 2D window or attached to left wrist.
         const widthUnits = (this.pinned ? PINNED_WIDTH_M : WRIST_WIDTH_M) * rigScale;
         const heightUnits = widthUnits * ASPECT;
 
@@ -525,7 +575,6 @@ export class XrWristMenu {
                     }
                     this.visible = this.wristGazeOpen;
                 } else {
-                    // Turning the wrist away resets manual close so looking at the wrist later works again.
                     if (facingHead < WRIST_HIDE_DOT * 0.5) {
                         this.manuallyClosed = false;
                     }
@@ -606,7 +655,7 @@ export class XrWristMenu {
             this.wasFingerPoking = false;
         }
 
-        // 2. Ray-plane intersection with right controller / far hand ray (when not poking directly).
+        // 2. Ray-plane intersection with right controller / far hand ray.
         if (!poke && rightSource) {
             const rayOrigin = rightSource.getOrigin();
             const rayDir = rightSource.getDirection();
@@ -631,14 +680,12 @@ export class XrWristMenu {
                     this.hoveredId = hitId;
                 }
 
-                // Draw pointer ray to the 2D menu window or docked panel.
                 const accent = parseAccentColor(this.opts.observer.get('theme.primaryColor'));
                 parseAccentToColor(accent, tmpLaserColor);
                 this.opts.app.drawLine(rayOrigin, hit.worldPoint, tmpLaserColor);
             }
         }
 
-        // Right Trigger (controller) or right-hand pinch (`selecting`) clicks the hovered item.
         const triggerBtn = rightSource?.gamepad?.buttons?.[0];
         const triggerHeld = !!rightSource?.selecting || (!!triggerBtn && (triggerBtn.pressed || triggerBtn.value > 0.5));
         if (!pokedNow && !poke && pointingAtMenu && triggerHeld && !this.wasTriggerHeld) {
@@ -652,7 +699,6 @@ export class XrWristMenu {
         }
         this.wasTriggerHeld = triggerHeld;
 
-        // Redraw main 2D canvas only when observed state, hover, or cursor changed.
         const snapshot = this.readSnapshot(mode);
         const cursorKey = this.cursorX >= 0 ? `${Math.round(this.cursorX / 2)},${Math.round(this.cursorY / 2)}` : '';
         const { tileStats: _ts, ...mainState } = snapshot;
@@ -663,7 +709,6 @@ export class XrWristMenu {
             this.texture.upload();
         }
 
-        // Redraw docked Tiles Debug + LOD Status panel when enabled and changed.
         if (showDock) {
             const lodCursorKey = this.lodCursorX >= 0 ? `${Math.round(this.lodCursorX / 2)},${Math.round(this.lodCursorY / 2)}` : '';
             const lodKey = JSON.stringify([
@@ -714,7 +759,6 @@ export class XrWristMenu {
         this.pinnedPos.copy(tmpHeadPos).add(tmpForward.clone().mulScalar(distance));
         this.pinnedPos.y = tmpHeadPos.y - 0.08 * units;
 
-        // Build orthonormal basis where +Z points from menu toward the viewer.
         tmpToHead.copy(tmpHeadPos).sub(this.pinnedPos).normalize();
         tmpRight.cross(Vec3.UP, tmpToHead);
         if (tmpRight.lengthSq() < 1e-6) {
@@ -737,12 +781,6 @@ export class XrWristMenu {
     }
 
     private updateWristPose(leftSource: XrInputSource, rigScale: number): boolean {
-        // In bare hand-tracking mode, align the 2D slate with the exact wristwatch dial
-        // on the back of the left wrist so it never conflicts with Meta's left-palm gesture:
-        // In WebXR left-wrist joint space:
-        //   -Z = toward fingers (right side of watch dial, 3 o'clock)
-        //   -X = toward thumb   (top of watch dial, 12 o'clock)
-        //   +Y = out of back of wrist (watch face normal toward eyes)
         if (leftSource.hand) {
             if (!leftSource.hand.tracking) return false;
             const wrist = leftSource.hand.getJointById('wrist');
@@ -754,7 +792,6 @@ export class XrWristMenu {
             tmpMenuPos.copy(wPos);
             tmpWristRot.copy(wRot);
 
-            // Sit right above the wristwatch strap area on the back of the left wrist.
             tmpWristOffset.set(-0.03 * rigScale, 0.055 * rigScale, 0.025 * rigScale);
             tmpWristRot.transformVector(tmpWristOffset, tmpWristOffset);
             tmpMenuPos.add(tmpWristOffset);
@@ -779,7 +816,6 @@ export class XrWristMenu {
         if (!pos || !rot) return false;
         const parent = this.opts.camera.parent;
 
-        // Transform controller pose from XR rig space into world space.
         if (parent) {
             parent.getWorldTransform().transformPoint(pos, tmpMenuPos);
             tmpWristRot.copy(parent.getRotation()).mul(rot);
@@ -788,12 +824,10 @@ export class XrWristMenu {
             tmpWristRot.copy(rot);
         }
 
-        // Offset slightly above and inward from the left controller so it sits like a wrist slate.
         tmpWristOffset.set(0.11 * rigScale, 0.08 * rigScale, -0.02 * rigScale);
         tmpWristRot.transformVector(tmpWristOffset, tmpWristOffset);
         tmpMenuPos.add(tmpWristOffset);
 
-        // Tilt the slate comfortably toward the viewer's eyes when holding the left hand up.
         tmpTiltQuat.setFromEulerAngles(-52, 18, 0);
         tmpWristRot.mul(tmpTiltQuat);
 
@@ -809,7 +843,6 @@ export class XrWristMenu {
         if (tmpToHead.lengthSq() < 1e-6) return 0;
         tmpToHead.normalize();
 
-        // Local +Z is the front normal of the menu quad.
         this.rootEntity.getRotation().transformVector(Vec3.BACK, tmpMenuNormal);
         tmpMenuNormal.normalize();
         return tmpMenuNormal.dot(tmpToHead);
@@ -962,7 +995,6 @@ export class XrWristMenu {
                     const camObj = item.camera as { position?: unknown; focus?: unknown } | undefined;
                     const camPos = parseVec3Like(camObj?.position);
                     const poiPos = parseVec3Like(item.position);
-                    // Prefer the ground marker position (`item.position`) over the elevated orbital camera.
                     const targetPos = poiPos ?? camPos;
                     if (!targetPos) return null;
                     const lookAt = parseVec3Like(camObj?.focus);
@@ -1068,68 +1100,166 @@ export class XrWristMenu {
         this.hitboxes = [];
         ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
 
-        // Outer PCUI window shell.
-        drawRoundedRect(ctx, 4, 4, CANVAS_W - 8, CANVAS_H - 8, 16);
-        ctx.fillStyle = PCUI_BG_DARKEST;
+        // Outer Material/PCUI dark shell.
+        drawRoundedRect(ctx, 4, 4, CANVAS_W - 8, CANVAS_H - 8, 22);
+        ctx.fillStyle = BG_SHELL;
         ctx.fill();
-        ctx.lineWidth = 3;
-        ctx.strokeStyle = PCUI_BORDER;
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = BORDER;
         ctx.stroke();
 
         // Top header bar.
         ctx.save();
-        drawRoundedRect(ctx, 4, 4, CANVAS_W - 8, 66, 16);
+        drawRoundedRect(ctx, 4, 4, CANVAS_W - 8, 68, 22);
         ctx.clip();
-        ctx.fillStyle = PCUI_BG_DARK;
-        ctx.fillRect(4, 4, CANVAS_W - 8, 66);
+        ctx.fillStyle = BG_HEADER;
+        ctx.fillRect(4, 4, CANVAS_W - 8, 68);
         ctx.restore();
 
-        // Subtle accent bar at the very top left.
+        drawRoundedRect(ctx, 22, 22, 6, 30, 3);
         ctx.fillStyle = s.accent;
-        ctx.fillRect(20, 22, 6, 30);
+        ctx.fill();
 
-        ctx.font = '700 24px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-        ctx.fillStyle = PCUI_TEXT_PRIMARY;
+        ctx.font = '700 23px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = TEXT_PRIMARY;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
-        ctx.fillText(`HERITAGE3D · ${s.mode === 'mr' ? 'MR' : 'VR'}`, 38, 38);
+        ctx.fillText('HERITAGE3D', 40, 38);
 
-        // Pin / Wrist toggle button + Close button in header.
+        // Mode badge (VR / MR).
+        drawRoundedRect(ctx, 198, 24, 48, 26, 8);
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+        ctx.fill();
+        ctx.font = '700 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = s.accent;
+        ctx.textAlign = 'center';
+        ctx.fillText(s.mode === 'mr' ? 'MR' : 'VR', 222, 38);
+
+        // Pin / Wrist button + Close icon button.
         const pinLabel = s.pinned ? (ru ? 'На руку' : 'Wrist') : (ru ? 'Закрепить' : 'Pin 2D');
-        this.drawButton(ctx, 'pin', CANVAS_W - 228, 16, 148, 42, pinLabel, s.pinned, s.accent);
-        this.drawButton(ctx, 'close', CANVAS_W - 68, 16, 48, 42, '×', false, s.accent);
-
+        this.drawChipButton(ctx, 'pin', CANVAS_W - 226, 17, 148, 40, pinLabel, s.pinned, s.accent, 'pin', 16);
         this.hitboxes.push({
             id: 'pin',
-            x: CANVAS_W - 228,
-            y: 16,
+            x: CANVAS_W - 226,
+            y: 17,
             w: 148,
-            h: 42,
+            h: 40,
             onClick: () => {
-                if (this.pinned) {
-                    this.pinned = false;
-                } else {
-                    this.pinInFrontOfHead(rigScale);
-                }
+                if (this.pinned) this.pinned = false;
+                else this.pinInFrontOfHead(rigScale);
             }
         });
+
+        const closeHovered = this.hoveredId === 'close';
+        drawRoundedRect(ctx, CANVAS_W - 66, 17, 44, 40, 10);
+        ctx.fillStyle = closeHovered ? BG_HOVER : BG_BTN;
+        ctx.fill();
+        if (closeHovered) {
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = s.accent;
+            ctx.stroke();
+        }
+        drawIcon(ctx, 'close', CANVAS_W - 44, 37, 22, TEXT_PRIMARY);
         this.hitboxes.push({
             id: 'close',
-            x: CANVAS_W - 68,
-            y: 16,
-            w: 48,
-            h: 42,
+            x: CANVAS_W - 66,
+            y: 17,
+            w: 44,
+            h: 40,
             onClick: () => this.closeMenu()
         });
 
-        let y = 80;
         const padX = 22;
         const rowW = CANVAS_W - padX * 2;
-        const rowH = 44;
         const gap = 7;
+        const rowH = 46;
+        let y = 84;
 
-        // Section 1: Tools & Locomotion.
-        y = this.drawSectionHeader(ctx, padX, y, rowW, ru ? 'ИНСТРУМЕНТЫ И ПЕРЕДВИЖЕНИЕ' : 'TOOLS & LOCOMOTION');
+        // Top Quick Action Bar: 4 large finger-friendly Material tiles:
+        // Ruler | Map | Vignette | HDRI/Color
+        const tileGap = 10;
+        const tileW = (rowW - tileGap * 3) / 4;
+        const tileH = 76;
+        const isHdriSky = s.skyboxBackground !== 'Solid Color' && s.skyboxAvailable;
+
+        this.drawQuickTile(
+            ctx,
+            'qt-ruler',
+            padX,
+            y,
+            tileW,
+            tileH,
+            'straighten',
+            s.hasRulerMeasurement && !s.rulerActive ? (ru ? 'Сброс м' : 'Clear m') : (ru ? 'Линейка' : 'Ruler'),
+            s.rulerActive,
+            s.accent,
+            () => {
+                if (s.hasRulerMeasurement && !s.rulerActive) {
+                    this.opts.onClearRuler();
+                } else {
+                    this.opts.onToggleRuler();
+                }
+            }
+        );
+
+        this.drawQuickTile(
+            ctx,
+            'qt-map',
+            padX + (tileW + tileGap),
+            y,
+            tileW,
+            tileH,
+            'map',
+            ru ? 'Карта' : 'Map',
+            s.mapEnabled,
+            s.accent,
+            () => this.opts.onToggleMap()
+        );
+
+        this.drawQuickTile(
+            ctx,
+            'qt-vignette',
+            padX + (tileW + tileGap) * 2,
+            y,
+            tileW,
+            tileH,
+            'vignette',
+            ru ? 'Затемнение' : 'Vignette',
+            s.comfortVignette,
+            s.accent,
+            () => obs.set('xr.comfortVignette', !s.comfortVignette)
+        );
+
+        this.drawQuickTile(
+            ctx,
+            'qt-sky',
+            padX + (tileW + tileGap) * 3,
+            y,
+            tileW,
+            tileH,
+            'sky',
+            isHdriSky ? 'HDRI' : (ru ? 'Цвет' : 'Color'),
+            isHdriSky,
+            s.accent,
+            () => {
+                if (isHdriSky) {
+                    obs.set('skybox.background', 'Solid Color');
+                    this.opts.onSkyBackgroundChanged();
+                } else {
+                    if (!s.skyboxAvailable) {
+                        const firstHdri = s.skyboxOptions.find(o => o.v !== 'None');
+                        if (firstHdri) obs.set('skybox.value', firstHdri.v);
+                    }
+                    obs.set('skybox.background', 'Infinite Sphere');
+                    this.opts.onSkyBackgroundChanged();
+                }
+            }
+        );
+
+        y += tileH + 14;
+
+        // Section 1: Movement & Comfort.
+        y = this.drawSectionLabel(ctx, padX, y, ru ? 'ПЕРЕДВИЖЕНИЕ И КОМФОРТ' : 'MOVEMENT & COMFORT');
 
         if (s.mode === 'mr') {
             this.drawSegmentedRow(
@@ -1139,6 +1269,7 @@ export class XrWristMenu {
                 y,
                 rowW,
                 rowH,
+                'cube',
                 ru ? 'Режим MR' : 'MR View',
                 ru ? 'Макет' : 'Tabletop',
                 '1:1',
@@ -1150,71 +1281,7 @@ export class XrWristMenu {
             y += rowH + gap;
         }
 
-        // 3D Ruler toggle + Clear button when a measurement exists.
-        if (s.hasRulerMeasurement) {
-            this.drawSegmentedRow(
-                ctx,
-                'ruler',
-                padX,
-                y,
-                rowW,
-                rowH,
-                ru ? 'Линейка 3D' : '3D Ruler',
-                s.rulerActive ? (ru ? 'ВКЛ' : 'ON') : (ru ? 'Вкл' : 'Start'),
-                ru ? 'Сброс' : 'Clear',
-                s.rulerActive,
-                s.accent,
-                () => this.opts.onToggleRuler(),
-                () => this.opts.onClearRuler()
-            );
-        } else {
-            this.drawToggleRow(
-                ctx,
-                'ruler',
-                padX,
-                y,
-                rowW,
-                rowH,
-                ru ? 'Линейка 3D' : '3D Ruler',
-                s.rulerActive,
-                s.accent,
-                ru,
-                () => this.opts.onToggleRuler()
-            );
-        }
-        y += rowH + gap;
-
         if (s.mode === 'vr') {
-            this.drawToggleRow(
-                ctx,
-                'look-map',
-                padX,
-                y,
-                rowW,
-                rowH,
-                ru ? 'Карта при взгляде вниз' : 'Look-Down Map',
-                s.mapEnabled,
-                s.accent,
-                ru,
-                () => this.opts.onToggleMap()
-            );
-            y += rowH + gap;
-
-            this.drawToggleRow(
-                ctx,
-                'vignette',
-                padX,
-                y,
-                rowW,
-                rowH,
-                ru ? 'Затемнение при движении' : 'Motion Vignette',
-                s.comfortVignette,
-                s.accent,
-                ru,
-                () => obs.set('xr.comfortVignette', !s.comfortVignette)
-            );
-            y += rowH + gap;
-
             this.drawStepperRow(
                 ctx,
                 'vignette-str',
@@ -1222,6 +1289,7 @@ export class XrWristMenu {
                 y,
                 rowW,
                 rowH,
+                'vignette',
                 ru ? 'Сила затемнения' : 'Vignette Strength',
                 `${Math.round(s.vignetteStrength * 100)}%`,
                 s.accent,
@@ -1237,6 +1305,7 @@ export class XrWristMenu {
                 y,
                 rowW,
                 rowH,
+                'turn',
                 ru ? 'Поворот' : 'Turn Mode',
                 ru ? 'Плавный' : 'Smooth',
                 ru ? 'Шаг' : 'Snap',
@@ -1254,8 +1323,9 @@ export class XrWristMenu {
                 y,
                 rowW,
                 rowH,
+                'walk',
                 ru ? 'Скорость ходьбы' : 'Walk Speed',
-                `${s.moveSpeed.toFixed(1)} m/s`,
+                `${s.moveSpeed.toFixed(1)} ${ru ? 'м/с' : 'm/s'}`,
                 s.accent,
                 () => obs.set('xr.moveSpeed', Number(clamp(s.moveSpeed - 0.4, 0.6, 5.0).toFixed(1))),
                 () => obs.set('xr.moveSpeed', Number(clamp(s.moveSpeed + 0.4, 0.6, 5.0).toFixed(1)))
@@ -1270,6 +1340,7 @@ export class XrWristMenu {
                 y,
                 rowW,
                 rowH,
+                'height',
                 ru ? 'Рост (смещение)' : 'Height Offset',
                 heightStr,
                 s.accent,
@@ -1286,6 +1357,7 @@ export class XrWristMenu {
             y,
             rowW,
             rowH,
+            'layers',
             ru ? 'Тайлизация' : 'Tile Streaming',
             ru ? 'Грубые' : 'Coarsest',
             ru ? 'Интерьер' : 'Interior',
@@ -1297,28 +1369,28 @@ export class XrWristMenu {
         y += rowH + gap;
 
         if (s.isTileset) {
-            this.drawToggleRow(
+            this.drawSwitchRow(
                 ctx,
                 'lod-strip-toggle',
                 padX,
                 y,
                 rowW,
                 rowH,
+                'tiles',
                 ru ? 'Отладка тайлов' : 'Tiles Debug',
                 s.showLodStrip,
                 s.accent,
-                ru,
                 () => {
                     this.showLodStrip = !this.showLodStrip;
                 }
             );
-            y += rowH + 10;
+            y += rowH + 12;
         } else {
             y += 6;
         }
 
-        // Section 2: Scene & Lighting (curated from Left Panel).
-        y = this.drawSectionHeader(ctx, padX, y, rowW, ru ? 'СЦЕНА И СВЕТ' : 'SCENE & LIGHTING');
+        // Section 2: Scene & Sky.
+        y = this.drawSectionLabel(ctx, padX, y, ru ? 'СЦЕНА И НЕБО' : 'SCENE & SKY');
 
         if (!s.hasGsplat) {
             this.drawSegmentedRow(
@@ -1328,6 +1400,7 @@ export class XrWristMenu {
                 y,
                 rowW,
                 rowH,
+                'clay',
                 ru ? 'Рендер' : 'Shading',
                 ru ? 'Финал' : 'Final',
                 ru ? 'Глина' : 'Clay',
@@ -1340,68 +1413,41 @@ export class XrWristMenu {
         }
 
         if (!s.unlitScene && !s.hasGsplat) {
-            this.drawToggleRow(
+            this.drawSwitchRow(
                 ctx,
                 'light-enabled',
                 padX,
                 y,
                 rowW,
                 rowH,
+                'light',
                 ru ? 'Направленный свет' : 'Scene Light',
                 s.lightEnabled,
                 s.accent,
-                ru,
                 () => obs.set('light.enabled', !s.lightEnabled)
             );
             y += rowH + gap;
 
-            this.drawStepperRow(
-                ctx,
-                'light-intensity',
-                padX,
-                y,
-                rowW,
-                rowH,
-                ru ? 'Яркость света' : 'Light Intensity',
-                s.lightIntensity.toFixed(2),
-                s.accent,
-                () => obs.set('light.intensity', Number(clamp(s.lightIntensity - 0.25, 0, 5).toFixed(2))),
-                () => obs.set('light.intensity', Number(clamp(s.lightIntensity + 0.25, 0, 5).toFixed(2)))
-            );
-            y += rowH + gap;
+            if (s.lightEnabled && y < CANVAS_H - 220) {
+                this.drawStepperRow(
+                    ctx,
+                    'light-intensity',
+                    padX,
+                    y,
+                    rowW,
+                    rowH,
+                    'light',
+                    ru ? 'Яркость света' : 'Light Intensity',
+                    s.lightIntensity.toFixed(2),
+                    s.accent,
+                    () => obs.set('light.intensity', Number(clamp(s.lightIntensity - 0.25, 0, 5).toFixed(2))),
+                    () => obs.set('light.intensity', Number(clamp(s.lightIntensity + 0.25, 0, 5).toFixed(2)))
+                );
+                y += rowH + gap;
+            }
         }
 
-        if (!s.hasGsplat && s.mode === 'vr') {
-            const isSolid = s.skyboxBackground === 'Solid Color' || !s.skyboxAvailable;
-            this.drawSegmentedRow(
-                ctx,
-                'sky-bg',
-                padX,
-                y,
-                rowW,
-                rowH,
-                ru ? 'Фон сцены' : 'Background',
-                ru ? 'Цвет' : 'Color',
-                'HDRI',
-                isSolid,
-                s.accent,
-                () => {
-                    obs.set('skybox.background', 'Solid Color');
-                    this.opts.onSkyBackgroundChanged();
-                },
-                () => {
-                    if (!s.skyboxAvailable) {
-                        const firstHdri = s.skyboxOptions.find(o => o.v !== 'None');
-                        if (firstHdri) obs.set('skybox.value', firstHdri.v);
-                    }
-                    obs.set('skybox.background', 'Infinite Sphere');
-                    this.opts.onSkyBackgroundChanged();
-                }
-            );
-            y += rowH + gap;
-        }
-
-        if (!s.hasGsplat && s.skyboxOptions.length > 0) {
+        if (!s.hasGsplat && s.skyboxOptions.length > 0 && y < CANVAS_H - 180) {
             const idx = Math.max(0, s.skyboxOptions.findIndex(o => o.v === s.skyboxValue));
             const currentSky = s.skyboxOptions[idx] ?? s.skyboxOptions[0];
             const selectSky = (nextIdx: number) => {
@@ -1419,6 +1465,7 @@ export class XrWristMenu {
                 y,
                 rowW,
                 rowH,
+                'sky',
                 ru ? 'Карта HDRI' : 'HDRI Map',
                 currentSky.t,
                 s.accent,
@@ -1429,7 +1476,7 @@ export class XrWristMenu {
         }
 
         if (s.skyboxAvailable && !s.hasGsplat) {
-            if (s.mode === 'vr' && s.skyboxBackground === 'Infinite Sphere') {
+            if (s.mode === 'vr' && s.skyboxBackground === 'Infinite Sphere' && y < CANVAS_H - 165) {
                 this.drawStepperRow(
                     ctx,
                     'sky-blur',
@@ -1437,6 +1484,7 @@ export class XrWristMenu {
                     y,
                     rowW,
                     rowH,
+                    'blur',
                     ru ? 'Размытие неба' : 'Sky Blur',
                     `${s.skyboxBlur}`,
                     s.accent,
@@ -1446,20 +1494,23 @@ export class XrWristMenu {
                 y += rowH + gap;
             }
 
-            this.drawStepperRow(
-                ctx,
-                'env-ev',
-                padX,
-                y,
-                rowW,
-                rowH,
-                ru ? 'Окружение (EV)' : 'Environment (EV)',
-                `${s.skyboxExposure >= 0 ? '+' : ''}${s.skyboxExposure.toFixed(1)}`,
-                s.accent,
-                () => obs.set('skybox.exposure', Number(clamp(s.skyboxExposure - 0.5, -4, 4).toFixed(1))),
-                () => obs.set('skybox.exposure', Number(clamp(s.skyboxExposure + 0.5, -4, 4).toFixed(1)))
-            );
-            y += rowH + gap;
+            if (y < CANVAS_H - 165) {
+                this.drawStepperRow(
+                    ctx,
+                    'env-ev',
+                    padX,
+                    y,
+                    rowW,
+                    rowH,
+                    'exposure',
+                    ru ? 'Окружение (EV)' : 'Environment (EV)',
+                    `${s.skyboxExposure >= 0 ? '+' : ''}${s.skyboxExposure.toFixed(1)}`,
+                    s.accent,
+                    () => obs.set('skybox.exposure', Number(clamp(s.skyboxExposure - 0.5, -4, 4).toFixed(1))),
+                    () => obs.set('skybox.exposure', Number(clamp(s.skyboxExposure + 0.5, -4, 4).toFixed(1)))
+                );
+                y += rowH + gap;
+            }
         }
 
         // Section 3: Dynamic Model Content (Representations / Variants / POI).
@@ -1467,11 +1518,39 @@ export class XrWristMenu {
         const hasVariants = s.variants.length > 0;
         const hasPois = s.pois.length > 0;
 
-        if ((hasReps || hasVariants || hasPois) && y < CANVAS_H - 170) {
+        if ((hasReps || hasVariants || hasPois) && y < CANVAS_H - 155) {
             y += 6;
-            y = this.drawSectionHeader(ctx, padX, y, rowW, ru ? 'МОДЕЛЬ И ТОЧКИ' : 'MODEL & POI');
+            y = this.drawSectionLabel(ctx, padX, y, ru ? 'ТОЧКИ И МОДЕЛЬ' : 'MODEL & POI');
 
-            if (hasReps && y < CANVAS_H - 132) {
+            if (hasPois && y < CANVAS_H - 142) {
+                const idx = Math.max(0, s.pois.findIndex(p => p.id === s.activePoiId));
+                const current = s.pois[idx] ?? s.pois[0];
+                this.drawCycleRow(
+                    ctx,
+                    'poi',
+                    padX,
+                    y,
+                    rowW,
+                    rowH,
+                    'poi',
+                    'POI',
+                    current.label,
+                    s.accent,
+                    () => {
+                        const prev = s.pois[(idx - 1 + s.pois.length) % s.pois.length];
+                        obs.set('poi.activeId', prev.id);
+                        this.opts.onJumpToPoi(prev);
+                    },
+                    () => {
+                        const next = s.pois[(idx + 1) % s.pois.length];
+                        obs.set('poi.activeId', next.id);
+                        this.opts.onJumpToPoi(next);
+                    }
+                );
+                y += rowH + gap;
+            }
+
+            if (hasReps && y < CANVAS_H - 142) {
                 const idx = Math.max(0, s.representations.findIndex(r => r.id === s.selectedRepId));
                 const current = s.representations[idx] ?? s.representations[0];
                 this.drawCycleRow(
@@ -1481,6 +1560,7 @@ export class XrWristMenu {
                     y,
                     rowW,
                     rowH,
+                    'layers',
                     ru ? 'Модель' : 'Model',
                     current.label,
                     s.accent,
@@ -1496,7 +1576,7 @@ export class XrWristMenu {
                 y += rowH + gap;
             }
 
-            if (hasVariants && y < CANVAS_H - 132) {
+            if (hasVariants && y < CANVAS_H - 142) {
                 const allVariants = ['', ...s.variants];
                 const idx = Math.max(0, allVariants.indexOf(s.selectedVariant));
                 const label = allVariants[idx] || (ru ? 'Оригинал' : 'Original');
@@ -1507,47 +1587,21 @@ export class XrWristMenu {
                     y,
                     rowW,
                     rowH,
+                    'palette',
                     ru ? 'Слой' : 'Layer',
                     label,
                     s.accent,
                     () => obs.set('scene.variant.selected', allVariants[(idx - 1 + allVariants.length) % allVariants.length]),
                     () => obs.set('scene.variant.selected', allVariants[(idx + 1) % allVariants.length])
                 );
-                y += rowH + gap;
-            }
-
-            if (hasPois && y < CANVAS_H - 132) {
-                const idx = Math.max(0, s.pois.findIndex(p => p.id === s.activePoiId));
-                const current = s.pois[idx] ?? s.pois[0];
-                this.drawCycleRow(
-                    ctx,
-                    'poi',
-                    padX,
-                    y,
-                    rowW,
-                    rowH,
-                    'POI',
-                    current.label,
-                    s.accent,
-                    () => {
-                        const prev = s.pois[(idx - 1 + s.pois.length) % s.pois.length];
-                        obs.set('poi.activeId', prev.id);
-                        this.opts.onJumpToPoi(prev);
-                    },
-                    () => {
-                        const next = s.pois[(idx + 1) % s.pois.length];
-                        obs.set('poi.activeId', next.id);
-                        this.opts.onJumpToPoi(next);
-                    }
-                );
             }
         }
 
-        // Footer bar: Reset position + Exit XR + subtle X-button hint.
-        const footerY = CANVAS_H - 88;
-        const halfBtnW = (rowW - 14) * 0.5;
-        this.drawButton(ctx, 'reset', padX, footerY, halfBtnW, 48, ru ? 'В начало' : 'Reset Pose', false, s.accent);
-        this.drawButton(ctx, 'exit', padX + halfBtnW + 14, footerY, halfBtnW, 48, ru ? 'Выйти из VR' : 'Exit VR', true, s.accent);
+        // Footer bar: Reset Pose + Exit VR + control hint.
+        const footerY = CANVAS_H - 86;
+        const halfBtnW = (rowW - 12) * 0.5;
+        this.drawChipButton(ctx, 'reset', padX, footerY, halfBtnW, 48, ru ? 'В начало' : 'Reset Pose', false, s.accent, 'reset', 18);
+        this.drawChipButton(ctx, 'exit', padX + halfBtnW + 12, footerY, halfBtnW, 48, ru ? 'Выйти из VR' : 'Exit VR', true, s.accent, 'exit', 18);
 
         this.hitboxes.push({
             id: 'reset',
@@ -1559,24 +1613,23 @@ export class XrWristMenu {
         });
         this.hitboxes.push({
             id: 'exit',
-            x: padX + halfBtnW + 14,
+            x: padX + halfBtnW + 12,
             y: footerY,
             w: halfBtnW,
             h: 48,
             onClick: () => this.opts.onExitXr()
         });
 
-        ctx.font = '500 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-        ctx.fillStyle = PCUI_TEXT_SECONDARY;
+        ctx.font = '500 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = TEXT_SECONDARY;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(
-            ru ? 'Левый X — открыть/скрыть меню · Правый триггер — выбор / телепорт' : 'Left X — toggle menu · Right trigger — click / teleport',
+            ru ? 'Левый X — меню  ·  Клик левого стика — бег  ·  Правый триггер — выбор / телепорт' : 'Left X — menu  ·  Left stick click — sprint  ·  Right trigger — click / teleport',
             CANVAS_W * 0.5,
-            CANVAS_H - 22
+            CANVAS_H - 20
         );
 
-        // Draw crisp laser cursor dot on the 2D canvas when aimed at the menu.
         if (this.cursorX >= 0 && this.cursorY >= 0) {
             ctx.beginPath();
             ctx.arc(this.cursorX, this.cursorY, 10, 0, Math.PI * 2);
@@ -1596,11 +1649,11 @@ export class XrWristMenu {
 
         ctx.clearRect(0, 0, LOD_DOCK_W, LOD_DOCK_H);
 
-        drawRoundedRect(ctx, 4, 4, LOD_DOCK_W - 8, LOD_DOCK_H - 8, 16);
-        ctx.fillStyle = PCUI_BG_DARKEST;
+        drawRoundedRect(ctx, 4, 4, LOD_DOCK_W - 8, LOD_DOCK_H - 8, 20);
+        ctx.fillStyle = BG_SHELL;
         ctx.fill();
-        ctx.lineWidth = 3;
-        ctx.strokeStyle = PCUI_BORDER;
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = BORDER;
         ctx.stroke();
 
         const padX = 20;
@@ -1608,45 +1661,45 @@ export class XrWristMenu {
         const gap = 8;
 
         // Row 1: Tile LOD loading status strip.
-        this.drawTileLodStrip(ctx, padX, 16, rowW, 42, s.tileStats, ru, s.accent);
+        this.drawTileLodStrip(ctx, padX, 16, rowW, 40, s.tileStats, ru, s.accent);
 
-        // Row 2: Main debug toggles — Color the model | Tile Bounds (OBB).
-        const y2 = 70;
+        // Row 2: Main debug toggles — Color Model | Tile Bounds (OBB).
+        const y2 = 66;
         const btnH = 48;
         const halfW = (rowW - gap) * 0.5;
-        this.drawDockButton(ctx, 'dock-lod-color', padX, y2, halfW, btnH, ru ? 'Цвет блоков' : 'Color Model', s.tileLodColor, s.accent, () => {
+        this.drawDockButton(ctx, 'dock-lod-color', padX, y2, halfW, btnH, ru ? 'Цвет блоков' : 'Color Model', s.tileLodColor, s.accent, 'palette', () => {
             obs.set('debug.tileLodColor', !s.tileLodColor);
         });
-        this.drawDockButton(ctx, 'dock-tile-bounds', padX + halfW + gap, y2, halfW, btnH, ru ? 'Границы (OBB)' : 'Tile Bounds', s.tileDebug, s.accent, () => {
+        this.drawDockButton(ctx, 'dock-tile-bounds', padX + halfW + gap, y2, halfW, btnH, ru ? 'Границы (OBB)' : 'Tile Bounds', s.tileDebug, s.accent, 'cube', () => {
             obs.set('debug.tileDebug', !s.tileDebug);
         });
 
         // Row 3: Color scheme — By LOD | By Resolution | Tile Quality.
         const y3 = y2 + btnH + gap;
         const thirdW = (rowW - gap * 2) / 3;
-        this.drawDockButton(ctx, 'dock-mode-lod', padX, y3, thirdW, btnH, ru ? 'По LOD' : 'By LOD', s.tileDebugMode === 'lod', s.accent, () => {
+        this.drawDockButton(ctx, 'dock-mode-lod', padX, y3, thirdW, btnH, ru ? 'По LOD' : 'By LOD', s.tileDebugMode === 'lod', s.accent, null, () => {
             obs.set('debug.tileDebugMode', 'lod');
         });
-        this.drawDockButton(ctx, 'dock-mode-res', padX + thirdW + gap, y3, thirdW, btnH, ru ? 'Разрешение' : 'Resolution', s.tileDebugMode === 'resolution', s.accent, () => {
+        this.drawDockButton(ctx, 'dock-mode-res', padX + thirdW + gap, y3, thirdW, btnH, ru ? 'Разрешение' : 'Resolution', s.tileDebugMode === 'resolution', s.accent, null, () => {
             obs.set('debug.tileDebugMode', 'resolution');
         });
-        this.drawDockButton(ctx, 'dock-mode-qual', padX + (thirdW + gap) * 2, y3, thirdW, btnH, ru ? 'Качество' : 'Quality', s.tileDebugMode === 'quality', s.accent, () => {
+        this.drawDockButton(ctx, 'dock-mode-qual', padX + (thirdW + gap) * 2, y3, thirdW, btnH, ru ? 'Качество' : 'Quality', s.tileDebugMode === 'quality', s.accent, null, () => {
             obs.set('debug.tileDebugMode', 'quality');
         });
 
         // Row 4: Freeze | Pause | Isolate LOD (- / value / +).
         const y4 = y3 + btnH + gap;
-        const actionW = 160;
-        this.drawDockButton(ctx, 'dock-freeze', padX, y4, actionW, btnH, ru ? 'Заморозка' : 'Freeze', s.tileFreeze, s.accent, () => {
+        const actionW = 166;
+        this.drawDockButton(ctx, 'dock-freeze', padX, y4, actionW, btnH, ru ? 'Заморозка' : 'Freeze', s.tileFreeze, s.accent, 'freeze', () => {
             obs.set('debug.tileFreeze', !s.tileFreeze);
         });
-        this.drawDockButton(ctx, 'dock-pause', padX + actionW + gap, y4, actionW, btnH, ru ? 'Пауза' : 'Pause', s.tilePaused, s.accent, () => {
+        this.drawDockButton(ctx, 'dock-pause', padX + actionW + gap, y4, actionW, btnH, ru ? 'Пауза' : 'Pause', s.tilePaused, s.accent, 'pause', () => {
             obs.set('debug.tilePaused', !s.tilePaused);
         });
 
         const isoX = padX + (actionW + gap) * 2;
         const isoW = rowW - (actionW + gap) * 2;
-        const stepBtnW = 54;
+        const stepBtnW = 50;
         const currentIso = s.tileLodLock ? Math.min(s.tileLodLevel, s.tilesetMaxDepth) : -1;
         const setIso = (nextVal: number) => {
             const clamped = clamp(nextVal, -1, s.tilesetMaxDepth);
@@ -1654,21 +1707,20 @@ export class XrWristMenu {
             obs.set('debug.tileLodLock', clamped >= 0);
         };
 
-        drawRoundedRect(ctx, isoX, y4, isoW, btnH, 8);
-        ctx.fillStyle = PCUI_BG_DARK;
+        drawRoundedRect(ctx, isoX, y4, isoW, btnH, 10);
+        ctx.fillStyle = BG_CARD;
         ctx.fill();
 
-        this.drawDockButton(ctx, 'dock-iso-dec', isoX + 6, y4 + 6, stepBtnW, btnH - 12, '−', false, s.accent, () => setIso(currentIso - 1));
-        this.drawDockButton(ctx, 'dock-iso-inc', isoX + isoW - stepBtnW - 6, y4 + 6, stepBtnW, btnH - 12, '+', false, s.accent, () => setIso(currentIso + 1));
+        this.drawDockButton(ctx, 'dock-iso-dec', isoX + 6, y4 + 6, stepBtnW, btnH - 12, '−', false, s.accent, null, () => setIso(currentIso - 1));
+        this.drawDockButton(ctx, 'dock-iso-inc', isoX + isoW - stepBtnW - 6, y4 + 6, stepBtnW, btnH - 12, '+', false, s.accent, null, () => setIso(currentIso + 1));
 
-        ctx.font = '600 18px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-        ctx.fillStyle = s.tileLodLock ? s.accent : PCUI_TEXT_PRIMARY;
+        ctx.font = '600 17px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = s.tileLodLock ? s.accent : TEXT_PRIMARY;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         const isoText = s.tileLodLock ? `LOD ${currentIso}` : (ru ? 'LOD: Все' : 'LOD: All');
         ctx.fillText(isoText, isoX + isoW * 0.5, y4 + btnH * 0.5 + 1);
 
-        // Draw pointer cursor dot on the docked panel when aimed/poked.
         if (this.lodCursorX >= 0 && this.lodCursorY >= 0) {
             ctx.beginPath();
             ctx.arc(this.lodCursorX, this.lodCursorY, 10, 0, Math.PI * 2);
@@ -1690,11 +1742,12 @@ export class XrWristMenu {
         label: string,
         active: boolean,
         accent: string,
+        icon: IconName | null,
         onClick: () => void
     ) {
         const hovered = this.lodHoveredId === id;
-        drawRoundedRect(ctx, x, y, w, h, 8);
-        ctx.fillStyle = active ? accent : (hovered ? PCUI_BG_HOVER : PCUI_BG_PRIMARY);
+        drawRoundedRect(ctx, x, y, w, h, 10);
+        ctx.fillStyle = active ? accent : (hovered ? BG_HOVER : BG_BTN);
         ctx.fill();
 
         if (hovered) {
@@ -1703,11 +1756,20 @@ export class XrWristMenu {
             ctx.stroke();
         }
 
-        ctx.font = '600 18px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-        ctx.fillStyle = PCUI_TEXT_PRIMARY;
-        ctx.textAlign = 'center';
+        ctx.font = '600 17px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = TEXT_PRIMARY;
         ctx.textBaseline = 'middle';
-        ctx.fillText(truncateText(ctx, label, w - 12), x + w * 0.5, y + h * 0.5 + 1);
+        if (icon) {
+            const text = truncateText(ctx, label, w - 38);
+            const totalW = ctx.measureText(text).width + 26;
+            const startX = x + (w - totalW) * 0.5;
+            drawIcon(ctx, icon, startX + 10, y + h * 0.5, 20, '#ffffff');
+            ctx.textAlign = 'left';
+            ctx.fillText(text, startX + 26, y + h * 0.5 + 1);
+        } else {
+            ctx.textAlign = 'center';
+            ctx.fillText(truncateText(ctx, label, w - 12), x + w * 0.5, y + h * 0.5 + 1);
+        }
 
         this.lodHitboxes.push({ id, x, y, w, h, onClick });
     }
@@ -1732,19 +1794,20 @@ export class XrWristMenu {
         const barX = x + labelW;
         const barW = w - labelW;
 
+        drawIcon(ctx, 'tiles', x + 14, y + h * 0.5, 20, streaming ? accent : TEXT_SECONDARY);
         ctx.font = '600 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-        ctx.fillStyle = streaming ? accent : PCUI_TEXT_SECONDARY;
+        ctx.fillStyle = streaming ? accent : TEXT_SECONDARY;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
         const statusText = streaming ?
-            `${ru ? 'Тайлы' : 'Tiles'} · ${stats.loading + stats.queued}` :
-            (ru ? 'Тайлы · Готово' : 'Tiles · Ready');
-        ctx.fillText(statusText, x + 4, y + h * 0.5);
+            `${ru ? 'Груз.' : 'Load'} · ${stats.loading + stats.queued}` :
+            (ru ? 'Готово' : 'Ready');
+        ctx.fillText(statusText, x + 32, y + h * 0.5 + 1);
 
         ctx.save();
-        drawRoundedRect(ctx, barX, y + 4, barW, h - 8, 7);
+        drawRoundedRect(ctx, barX, y + 4, barW, h - 8, 8);
         ctx.clip();
-        ctx.fillStyle = PCUI_BG_PRIMARY;
+        ctx.fillStyle = BG_BTN;
         ctx.fillRect(barX, y + 4, barW, h - 8);
 
         if (total > 0) {
@@ -1765,26 +1828,53 @@ export class XrWristMenu {
         }
         ctx.restore();
 
-        drawRoundedRect(ctx, barX, y + 4, barW, h - 8, 7);
+        drawRoundedRect(ctx, barX, y + 4, barW, h - 8, 8);
         ctx.lineWidth = streaming ? 2 : 1.5;
-        ctx.strokeStyle = stats.failed > 0 ? '#ef4444' : (streaming ? accent : PCUI_BORDER);
+        ctx.strokeStyle = stats.failed > 0 ? '#ef4444' : (streaming ? accent : BORDER);
         ctx.stroke();
     }
 
-    private drawSectionHeader(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, title: string): number {
-        drawRoundedRect(ctx, x, y, w, 30, 6);
-        ctx.fillStyle = PCUI_BG_DARK;
+    private drawQuickTile(
+        ctx: CanvasRenderingContext2D,
+        id: string,
+        x: number,
+        y: number,
+        w: number,
+        h: number,
+        icon: IconName,
+        label: string,
+        active: boolean,
+        accent: string,
+        onClick: () => void
+    ) {
+        const hovered = this.hoveredId === id;
+        drawRoundedRect(ctx, x, y, w, h, 14);
+        ctx.fillStyle = active ? accent : (hovered ? BG_HOVER : BG_CARD);
         ctx.fill();
+        ctx.lineWidth = hovered ? 2.5 : 1.5;
+        ctx.strokeStyle = hovered ? (active ? '#ffffff' : accent) : (active ? accent : BORDER);
+        ctx.stroke();
 
-        ctx.font = '700 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-        ctx.fillStyle = PCUI_TEXT_SECONDARY;
-        ctx.textAlign = 'left';
+        drawIcon(ctx, icon, x + w * 0.5, y + 29, 28, active ? '#ffffff' : '#d2d5de');
+        ctx.font = '600 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = active ? '#ffffff' : TEXT_SECONDARY;
+        ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(title, x + 12, y + 15);
-        return y + 38;
+        ctx.fillText(truncateText(ctx, label, w - 12), x + w * 0.5, y + h - 17);
+
+        this.hitboxes.push({ id, x, y, w, h, onClick });
     }
 
-    private drawButton(
+    private drawSectionLabel(ctx: CanvasRenderingContext2D, x: number, y: number, title: string): number {
+        ctx.font = '700 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = TEXT_SECONDARY;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(title, x + 6, y + 10);
+        return y + 24;
+    }
+
+    private drawChipButton(
         ctx: CanvasRenderingContext2D,
         id: string,
         x: number,
@@ -1793,11 +1883,13 @@ export class XrWristMenu {
         h: number,
         label: string,
         active: boolean,
-        accent: string
+        accent: string,
+        icon: IconName | null = null,
+        fontSize = 17
     ) {
         const hovered = this.hoveredId === id;
-        drawRoundedRect(ctx, x, y, w, h, 8);
-        ctx.fillStyle = active ? accent : (hovered ? PCUI_BG_HOVER : PCUI_BG_PRIMARY);
+        drawRoundedRect(ctx, x, y, w, h, 10);
+        ctx.fillStyle = active ? accent : (hovered ? BG_HOVER : BG_BTN);
         ctx.fill();
 
         if (hovered) {
@@ -1806,49 +1898,61 @@ export class XrWristMenu {
             ctx.stroke();
         }
 
-        ctx.font = '600 19px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-        ctx.fillStyle = PCUI_TEXT_PRIMARY;
-        ctx.textAlign = 'center';
+        ctx.font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+        ctx.fillStyle = TEXT_PRIMARY;
         ctx.textBaseline = 'middle';
-        ctx.fillText(truncateText(ctx, label, w - 14), x + w * 0.5, y + h * 0.5 + 1);
+        if (icon) {
+            const text = truncateText(ctx, label, w - 36);
+            const totalW = ctx.measureText(text).width + 24;
+            const startX = x + (w - totalW) * 0.5;
+            drawIcon(ctx, icon, startX + 10, y + h * 0.5, 20, '#ffffff');
+            ctx.textAlign = 'left';
+            ctx.fillText(text, startX + 24, y + h * 0.5 + 1);
+        } else {
+            ctx.textAlign = 'center';
+            ctx.fillText(truncateText(ctx, label, w - 12), x + w * 0.5, y + h * 0.5 + 1);
+        }
     }
 
-    private drawToggleRow(
+    private drawSwitchRow(
         ctx: CanvasRenderingContext2D,
         id: string,
         x: number,
         y: number,
         w: number,
         h: number,
+        icon: IconName,
         label: string,
         value: boolean,
         accent: string,
-        ru: boolean,
         onClick: () => void
     ) {
         const hovered = this.hoveredId === id;
-        drawRoundedRect(ctx, x, y, w, h, 8);
-        ctx.fillStyle = hovered ? PCUI_BG_HOVER : PCUI_BG_DARK;
+        drawRoundedRect(ctx, x, y, w, h, 12);
+        ctx.fillStyle = hovered ? BG_HOVER : BG_CARD;
         ctx.fill();
 
-        ctx.font = '500 20px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-        ctx.fillStyle = PCUI_TEXT_PRIMARY;
+        drawIcon(ctx, icon, x + 26, y + h * 0.5, 22, value ? accent : TEXT_SECONDARY);
+        ctx.font = '500 19px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = TEXT_PRIMARY;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
-        ctx.fillText(label, x + 14, y + h * 0.5);
+        ctx.fillText(label, x + 50, y + h * 0.5);
 
-        const pillW = 104;
-        const pillH = 34;
-        const pillX = x + w - pillW - 10;
-        const pillY = y + (h - pillH) * 0.5;
-        drawRoundedRect(ctx, pillX, pillY, pillW, pillH, 17);
-        ctx.fillStyle = value ? accent : PCUI_BG_PRIMARY;
+        const sw = 62;
+        const sh = 32;
+        const sx = x + w - sw - 12;
+        const sy = y + (h - sh) * 0.5;
+        drawRoundedRect(ctx, sx, sy, sw, sh, 16);
+        ctx.fillStyle = value ? accent : '#3d4049';
         ctx.fill();
 
-        ctx.font = '700 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-        ctx.fillStyle = PCUI_TEXT_PRIMARY;
-        ctx.textAlign = 'center';
-        ctx.fillText(value ? (ru ? 'ВКЛ' : 'ON') : (ru ? 'ВЫКЛ' : 'OFF'), pillX + pillW * 0.5, pillY + pillH * 0.5 + 1);
+        const knobR = value ? 12 : 10;
+        const kx = value ? sx + sw - 16 : sx + 16;
+        ctx.beginPath();
+        ctx.arc(kx, sy + sh * 0.5, knobR, 0, Math.PI * 2);
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
 
         this.hitboxes.push({ id, x, y, w, h, onClick });
     }
@@ -1860,6 +1964,7 @@ export class XrWristMenu {
         y: number,
         w: number,
         h: number,
+        icon: IconName,
         label: string,
         leftLabel: string,
         rightLabel: string,
@@ -1868,24 +1973,25 @@ export class XrWristMenu {
         onLeft: () => void,
         onRight: () => void
     ) {
-        drawRoundedRect(ctx, x, y, w, h, 8);
-        ctx.fillStyle = PCUI_BG_DARK;
+        drawRoundedRect(ctx, x, y, w, h, 12);
+        ctx.fillStyle = BG_CARD;
         ctx.fill();
 
-        ctx.font = '500 20px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-        ctx.fillStyle = PCUI_TEXT_PRIMARY;
+        drawIcon(ctx, icon, x + 26, y + h * 0.5, 22, TEXT_SECONDARY);
+        ctx.font = '500 19px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = TEXT_PRIMARY;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
-        ctx.fillText(label, x + 14, y + h * 0.5);
+        ctx.fillText(label, x + 50, y + h * 0.5);
 
-        const btnW = 136;
-        const btnH = 36;
+        const btnW = 128;
+        const btnH = 34;
         const btnY = y + (h - btnH) * 0.5;
         const rightX = x + w - btnW - 8;
-        const leftX = rightX - btnW - 8;
+        const leftX = rightX - btnW - 6;
 
-        this.drawButton(ctx, `${idPrefix}-l`, leftX, btnY, btnW, btnH, leftLabel, leftActive, accent);
-        this.drawButton(ctx, `${idPrefix}-r`, rightX, btnY, btnW, btnH, rightLabel, !leftActive, accent);
+        this.drawChipButton(ctx, `${idPrefix}-l`, leftX, btnY, btnW, btnH, leftLabel, leftActive, accent);
+        this.drawChipButton(ctx, `${idPrefix}-r`, rightX, btnY, btnW, btnH, rightLabel, !leftActive, accent);
 
         this.hitboxes.push({ id: `${idPrefix}-l`, x: leftX, y: btnY, w: btnW, h: btnH, onClick: onLeft });
         this.hitboxes.push({ id: `${idPrefix}-r`, x: rightX, y: btnY, w: btnW, h: btnH, onClick: onRight });
@@ -1898,35 +2004,37 @@ export class XrWristMenu {
         y: number,
         w: number,
         h: number,
+        icon: IconName,
         label: string,
         valueText: string,
         accent: string,
         onDec: () => void,
         onInc: () => void
     ) {
-        drawRoundedRect(ctx, x, y, w, h, 8);
-        ctx.fillStyle = PCUI_BG_DARK;
+        drawRoundedRect(ctx, x, y, w, h, 12);
+        ctx.fillStyle = BG_CARD;
         ctx.fill();
 
-        ctx.font = '500 20px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-        ctx.fillStyle = PCUI_TEXT_PRIMARY;
+        drawIcon(ctx, icon, x + 26, y + h * 0.5, 22, TEXT_SECONDARY);
+        ctx.font = '500 19px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = TEXT_PRIMARY;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
-        ctx.fillText(label, x + 14, y + h * 0.5);
+        ctx.fillText(label, x + 50, y + h * 0.5);
 
-        const btnW = 54;
-        const btnH = 36;
+        const btnW = 48;
+        const btnH = 34;
         const btnY = y + (h - btnH) * 0.5;
-        const valW = 112;
+        const valW = 104;
         const incX = x + w - btnW - 8;
-        const valX = incX - valW - 6;
-        const decX = valX - btnW - 6;
+        const valX = incX - valW - 4;
+        const decX = valX - btnW - 4;
 
-        this.drawButton(ctx, `${idPrefix}-dec`, decX, btnY, btnW, btnH, '−', false, accent);
-        this.drawButton(ctx, `${idPrefix}-inc`, incX, btnY, btnW, btnH, '+', false, accent);
+        this.drawChipButton(ctx, `${idPrefix}-dec`, decX, btnY, btnW, btnH, '−', false, accent, null, 20);
+        this.drawChipButton(ctx, `${idPrefix}-inc`, incX, btnY, btnW, btnH, '+', false, accent, null, 20);
 
-        ctx.font = '600 19px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-        ctx.fillStyle = PCUI_TEXT_PRIMARY;
+        ctx.font = '600 18px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = TEXT_PRIMARY;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(valueText, valX + valW * 0.5, y + h * 0.5 + 1);
@@ -1942,35 +2050,37 @@ export class XrWristMenu {
         y: number,
         w: number,
         h: number,
+        icon: IconName,
         label: string,
         valueText: string,
         accent: string,
         onPrev: () => void,
         onNext: () => void
     ) {
-        drawRoundedRect(ctx, x, y, w, h, 8);
-        ctx.fillStyle = PCUI_BG_DARK;
+        drawRoundedRect(ctx, x, y, w, h, 12);
+        ctx.fillStyle = BG_CARD;
         ctx.fill();
 
-        ctx.font = '500 19px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-        ctx.fillStyle = PCUI_TEXT_SECONDARY;
+        drawIcon(ctx, icon, x + 26, y + h * 0.5, 22, TEXT_SECONDARY);
+        ctx.font = '500 18px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = TEXT_SECONDARY;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
-        ctx.fillText(label, x + 14, y + h * 0.5);
+        ctx.fillText(label, x + 50, y + h * 0.5);
 
-        const btnW = 48;
-        const btnH = 36;
+        const btnW = 44;
+        const btnH = 34;
         const btnY = y + (h - btnH) * 0.5;
-        const valW = 240;
+        const valW = 236;
         const nextX = x + w - btnW - 8;
-        const valX = nextX - valW - 6;
-        const prevX = valX - btnW - 6;
+        const valX = nextX - valW - 4;
+        const prevX = valX - btnW - 4;
 
-        this.drawButton(ctx, `${idPrefix}-prev`, prevX, btnY, btnW, btnH, '◀', false, accent);
-        this.drawButton(ctx, `${idPrefix}-next`, nextX, btnY, btnW, btnH, '▶', false, accent);
+        this.drawChipButton(ctx, `${idPrefix}-prev`, prevX, btnY, btnW, btnH, '◀', false, accent, null, 15);
+        this.drawChipButton(ctx, `${idPrefix}-next`, nextX, btnY, btnW, btnH, '▶', false, accent, null, 15);
 
-        ctx.font = '600 18px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-        ctx.fillStyle = PCUI_TEXT_PRIMARY;
+        ctx.font = '600 17px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = TEXT_PRIMARY;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(truncateText(ctx, valueText, valW - 8), valX + valW * 0.5, y + h * 0.5 + 1);
