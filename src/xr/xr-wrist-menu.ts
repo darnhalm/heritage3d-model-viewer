@@ -70,6 +70,14 @@ type MenuStateSnapshot = {
     isTileset: boolean;
     showLodStrip: boolean;
     tileStats: { loading: number; queued: number; failed: number; depthCounts: number[] };
+    tileLodColor: boolean;
+    tileDebug: boolean;
+    tileDebugMode: 'lod' | 'resolution' | 'quality';
+    tileFreeze: boolean;
+    tilePaused: boolean;
+    tileLodLock: boolean;
+    tileLodLevel: number;
+    tilesetMaxDepth: number;
     heightOffset: number;
     comfortVignette: boolean;
     vignetteStrength: number;
@@ -108,7 +116,7 @@ const PCUI_DEFAULT_ACCENT = '#ff3300';
 const CANVAS_W = 720;
 const CANVAS_H = 1040;
 const LOD_DOCK_W = 720;
-const LOD_DOCK_H = 92;
+const LOD_DOCK_H = 264;
 const WRIST_WIDTH_M = 0.205;
 const PINNED_WIDTH_M = 0.52;
 const ASPECT = CANVAS_H / CANVAS_W;
@@ -255,6 +263,8 @@ export class XrWristMenu {
 
     private hitboxes: MenuHitbox[] = [];
 
+    private lodHitboxes: MenuHitbox[] = [];
+
     private visible = false;
 
     private manuallyClosed = false;
@@ -274,6 +284,12 @@ export class XrWristMenu {
     private cursorX = -1;
 
     private cursorY = -1;
+
+    private lodHoveredId: string | null = null;
+
+    private lodCursorX = -1;
+
+    private lodCursorY = -1;
 
     private lastRenderKey = '';
 
@@ -438,6 +454,9 @@ export class XrWristMenu {
         this.hoveredId = null;
         this.cursorX = -1;
         this.cursorY = -1;
+        this.lodHoveredId = null;
+        this.lodCursorX = -1;
+        this.lodCursorY = -1;
         this.lastRenderKey = '';
         this.lastLodRenderKey = '';
         this.wasToggleButtonHeld = false;
@@ -522,6 +541,9 @@ export class XrWristMenu {
             this.hoveredId = null;
             this.cursorX = -1;
             this.cursorY = -1;
+            this.lodHoveredId = null;
+            this.lodCursorX = -1;
+            this.lodCursorY = -1;
             this.wasTriggerHeld = false;
             this.wasFingerPoking = false;
             return false;
@@ -529,24 +551,53 @@ export class XrWristMenu {
 
         this.quadEntity.setLocalScale(widthUnits, 1, heightUnits);
 
-        // 1. Direct finger poke (bare hand-tracking: right index fingertip touching buttons).
+        const isTilesetNow = Boolean(this.opts.observer.get('scene.isTileset'));
+        const showDock = isTilesetNow && this.showLodStrip;
+        const dockHeight = widthUnits * LOD_DOCK_ASPECT;
+        const dockGap = 0.012 * rigScale;
+        const dockCenterY = -(heightUnits * 0.5 + dockGap + dockHeight * 0.5);
+
+        this.lodDockQuad.enabled = showDock;
+        if (showDock) {
+            this.lodDockQuad.setLocalPosition(0, dockCenterY, 0);
+            this.lodDockQuad.setLocalScale(widthUnits, 1, dockHeight);
+        }
+
+        // 1. Direct finger poke (bare hand-tracking: right index fingertip touching main menu or docked panel).
         let pointingAtMenu = false;
         let pokedNow = false;
         this.hoveredId = null;
         this.cursorX = -1;
         this.cursorY = -1;
+        this.lodHoveredId = null;
+        this.lodCursorX = -1;
+        this.lodCursorY = -1;
 
-        const poke = this.checkFingerPoke(rightSource, widthUnits, heightUnits, rigScale);
+        const poke = this.checkFingerPoke(
+            rightSource,
+            widthUnits,
+            heightUnits,
+            showDock ? { centerY: dockCenterY, height: dockHeight } : null,
+            rigScale
+        );
         if (poke) {
             pointingAtMenu = true;
-            this.cursorX = poke.canvasX;
-            this.cursorY = poke.canvasY;
-            this.hoveredId = this.findHitboxAt(poke.canvasX, poke.canvasY);
+            const list = poke.surface === 'dock' ? this.lodHitboxes : this.hitboxes;
+            const hitId = this.findHitboxIn(list, poke.canvasX, poke.canvasY);
+            if (poke.surface === 'dock') {
+                this.lodCursorX = poke.canvasX;
+                this.lodCursorY = poke.canvasY;
+                this.lodHoveredId = hitId;
+            } else {
+                this.cursorX = poke.canvasX;
+                this.cursorY = poke.canvasY;
+                this.hoveredId = hitId;
+            }
 
-            if (poke.pressed && !this.wasFingerPoking && this.hoveredId) {
+            if (poke.pressed && !this.wasFingerPoking && hitId) {
                 pokedNow = true;
                 this.wasFingerPoking = true;
-                const target = this.hitboxes.find(b => b.id === this.hoveredId);
+                const target = list.find(b => b.id === hitId);
                 if (target) target.onClick();
             } else if (poke.released) {
                 this.wasFingerPoking = false;
@@ -559,34 +610,51 @@ export class XrWristMenu {
         if (!poke && rightSource) {
             const rayOrigin = rightSource.getOrigin();
             const rayDir = rightSource.getDirection();
-            const hit = this.intersectMenuPlane(rayOrigin, rayDir, widthUnits, heightUnits);
+            const hit = this.intersectMenuPlane(
+                rayOrigin,
+                rayDir,
+                widthUnits,
+                heightUnits,
+                showDock ? { centerY: dockCenterY, height: dockHeight } : null
+            );
             if (hit) {
                 pointingAtMenu = true;
-                this.cursorX = hit.canvasX;
-                this.cursorY = hit.canvasY;
-                this.hoveredId = this.findHitboxAt(hit.canvasX, hit.canvasY);
+                const list = hit.surface === 'dock' ? this.lodHitboxes : this.hitboxes;
+                const hitId = this.findHitboxIn(list, hit.canvasX, hit.canvasY);
+                if (hit.surface === 'dock') {
+                    this.lodCursorX = hit.canvasX;
+                    this.lodCursorY = hit.canvasY;
+                    this.lodHoveredId = hitId;
+                } else {
+                    this.cursorX = hit.canvasX;
+                    this.cursorY = hit.canvasY;
+                    this.hoveredId = hitId;
+                }
 
-                // Draw pointer ray to the 2D menu window.
+                // Draw pointer ray to the 2D menu window or docked panel.
                 const accent = parseAccentColor(this.opts.observer.get('theme.primaryColor'));
                 parseAccentToColor(accent, tmpLaserColor);
                 this.opts.app.drawLine(rayOrigin, hit.worldPoint, tmpLaserColor);
             }
         }
 
-        // Right Trigger (controller) or right-hand pinch (`selecting`) clicks the hovered menu item.
+        // Right Trigger (controller) or right-hand pinch (`selecting`) clicks the hovered item.
         const triggerBtn = rightSource?.gamepad?.buttons?.[0];
         const triggerHeld = !!rightSource?.selecting || (!!triggerBtn && (triggerBtn.pressed || triggerBtn.value > 0.5));
-        if (!pokedNow && !poke && pointingAtMenu && triggerHeld && !this.wasTriggerHeld && this.hoveredId) {
-            const target = this.hitboxes.find(b => b.id === this.hoveredId);
-            if (target) {
-                target.onClick();
+        if (!pokedNow && !poke && pointingAtMenu && triggerHeld && !this.wasTriggerHeld) {
+            if (this.hoveredId) {
+                const target = this.hitboxes.find(b => b.id === this.hoveredId);
+                if (target) target.onClick();
+            } else if (this.lodHoveredId) {
+                const target = this.lodHitboxes.find(b => b.id === this.lodHoveredId);
+                if (target) target.onClick();
             }
         }
         this.wasTriggerHeld = triggerHeld;
 
-        // Redraw 2D canvas only when observed state, hover, or cursor changed.
+        // Redraw main 2D canvas only when observed state, hover, or cursor changed.
         const snapshot = this.readSnapshot(mode);
-        const cursorKey = pointingAtMenu ? `${Math.round(this.cursorX / 2)},${Math.round(this.cursorY / 2)}` : '';
+        const cursorKey = this.cursorX >= 0 ? `${Math.round(this.cursorX / 2)},${Math.round(this.cursorY / 2)}` : '';
         const { tileStats: _ts, ...mainState } = snapshot;
         const renderKey = JSON.stringify([mainState, this.hoveredId, cursorKey]);
         if (renderKey !== this.lastRenderKey) {
@@ -595,16 +663,24 @@ export class XrWristMenu {
             this.texture.upload();
         }
 
-        // Update docked Tile LOD status block attached cleanly below the main menu when enabled.
-        const showDock = snapshot.isTileset && snapshot.showLodStrip;
-        this.lodDockQuad.enabled = showDock;
+        // Redraw docked Tiles Debug + LOD Status panel when enabled and changed.
         if (showDock) {
-            const dockHeight = widthUnits * LOD_DOCK_ASPECT;
-            const gapUnits = 0.012 * rigScale;
-            this.lodDockQuad.setLocalPosition(0, -(heightUnits * 0.5 + gapUnits + dockHeight * 0.5), 0);
-            this.lodDockQuad.setLocalScale(widthUnits, 1, dockHeight);
-
-            const lodKey = JSON.stringify([snapshot.tileStats, snapshot.lang, snapshot.accent]);
+            const lodCursorKey = this.lodCursorX >= 0 ? `${Math.round(this.lodCursorX / 2)},${Math.round(this.lodCursorY / 2)}` : '';
+            const lodKey = JSON.stringify([
+                snapshot.tileStats,
+                snapshot.tileLodColor,
+                snapshot.tileDebug,
+                snapshot.tileDebugMode,
+                snapshot.tileFreeze,
+                snapshot.tilePaused,
+                snapshot.tileLodLock,
+                snapshot.tileLodLevel,
+                snapshot.tilesetMaxDepth,
+                snapshot.lang,
+                snapshot.accent,
+                this.lodHoveredId,
+                lodCursorKey
+            ]);
             if (lodKey !== this.lastLodRenderKey) {
                 this.lastLodRenderKey = lodKey;
                 this.renderLodDock(snapshot);
@@ -739,9 +815,9 @@ export class XrWristMenu {
         return tmpMenuNormal.dot(tmpToHead);
     }
 
-    private findHitboxAt(canvasX: number, canvasY: number): string | null {
-        for (let i = this.hitboxes.length - 1; i >= 0; i--) {
-            const box = this.hitboxes[i];
+    private findHitboxIn(list: MenuHitbox[], canvasX: number, canvasY: number): string | null {
+        for (let i = list.length - 1; i >= 0; i--) {
+            const box = list[i];
             if (
                 canvasX >= box.x &&
                 canvasX <= box.x + box.w &&
@@ -758,8 +834,9 @@ export class XrWristMenu {
         rightSource: XrInputSource | null,
         widthUnits: number,
         heightUnits: number,
+        dock: { centerY: number; height: number } | null,
         rigScale: number
-    ): { canvasX: number; canvasY: number; pressed: boolean; released: boolean } | null {
+    ): { surface: 'main' | 'dock'; canvasX: number; canvasY: number; pressed: boolean; released: boolean } | null {
         if (!rightSource?.hand || !rightSource.hand.tracking) return null;
         const tip = rightSource.hand.getJointById('index-finger-tip');
         if (!tip) return null;
@@ -769,33 +846,45 @@ export class XrWristMenu {
         tmpInvMat.copy(this.rootEntity.getWorldTransform()).invert();
         tmpInvMat.transformPoint(tipPos, tmpTipLocal);
 
-        const halfW = widthUnits * 0.5;
-        const halfH = heightUnits * 0.5;
-        if (Math.abs(tmpTipLocal.x) > halfW || Math.abs(tmpTipLocal.y) > halfH) {
-            return null;
-        }
-
         const zMeters = tmpTipLocal.z / Math.max(1e-4, rigScale);
         if (zMeters > POKE_HOVER_MAX_Z || zMeters < POKE_MIN_Z) {
             return null;
         }
 
-        const u = (tmpTipLocal.x / widthUnits) + 0.5;
-        const v = 0.5 - (tmpTipLocal.y / heightUnits);
-        return {
-            canvasX: u * CANVAS_W,
-            canvasY: v * CANVAS_H,
-            pressed: zMeters <= POKE_PRESS_Z,
-            released: zMeters >= POKE_RELEASE_Z
-        };
+        const halfW = widthUnits * 0.5;
+        if (Math.abs(tmpTipLocal.x) > halfW) return null;
+
+        const halfH = heightUnits * 0.5;
+        if (Math.abs(tmpTipLocal.y) <= halfH) {
+            return {
+                surface: 'main',
+                canvasX: ((tmpTipLocal.x / widthUnits) + 0.5) * CANVAS_W,
+                canvasY: (0.5 - (tmpTipLocal.y / heightUnits)) * CANVAS_H,
+                pressed: zMeters <= POKE_PRESS_Z,
+                released: zMeters >= POKE_RELEASE_Z
+            };
+        }
+
+        if (dock && Math.abs(tmpTipLocal.y - dock.centerY) <= dock.height * 0.5) {
+            return {
+                surface: 'dock',
+                canvasX: ((tmpTipLocal.x / widthUnits) + 0.5) * LOD_DOCK_W,
+                canvasY: (0.5 - ((tmpTipLocal.y - dock.centerY) / dock.height)) * LOD_DOCK_H,
+                pressed: zMeters <= POKE_PRESS_Z,
+                released: zMeters >= POKE_RELEASE_Z
+            };
+        }
+
+        return null;
     }
 
     private intersectMenuPlane(
         rayOrigin: Vec3,
         rayDir: Vec3,
         widthUnits: number,
-        heightUnits: number
-    ): { canvasX: number; canvasY: number; worldPoint: Vec3 } | null {
+        heightUnits: number,
+        dock: { centerY: number; height: number } | null
+    ): { surface: 'main' | 'dock'; canvasX: number; canvasY: number; worldPoint: Vec3 } | null {
         tmpInvMat.copy(this.rootEntity.getWorldTransform()).invert();
         tmpInvMat.transformPoint(rayOrigin, tmpRayOriginLocal);
         tmpInvMat.transformVector(rayDir, tmpRayDirLocal);
@@ -808,18 +897,30 @@ export class XrWristMenu {
         const localY = tmpRayOriginLocal.y + tmpRayDirLocal.y * t;
 
         const halfW = widthUnits * 0.5;
+        if (Math.abs(localX) > halfW) return null;
+
         const halfH = heightUnits * 0.5;
-        if (Math.abs(localX) > halfW || Math.abs(localY) > halfH) return null;
+        if (Math.abs(localY) <= halfH) {
+            tmpHitWorld.copy(rayOrigin).add(rayDir.clone().mulScalar(t));
+            return {
+                surface: 'main',
+                canvasX: ((localX / widthUnits) + 0.5) * CANVAS_W,
+                canvasY: (0.5 - (localY / heightUnits)) * CANVAS_H,
+                worldPoint: tmpHitWorld
+            };
+        }
 
-        const u = (localX / widthUnits) + 0.5;
-        const v = 0.5 - (localY / heightUnits);
+        if (dock && Math.abs(localY - dock.centerY) <= dock.height * 0.5) {
+            tmpHitWorld.copy(rayOrigin).add(rayDir.clone().mulScalar(t));
+            return {
+                surface: 'dock',
+                canvasX: ((localX / widthUnits) + 0.5) * LOD_DOCK_W,
+                canvasY: (0.5 - ((localY - dock.centerY) / dock.height)) * LOD_DOCK_H,
+                worldPoint: tmpHitWorld
+            };
+        }
 
-        tmpHitWorld.copy(rayOrigin).add(rayDir.clone().mulScalar(t));
-        return {
-            canvasX: u * CANVAS_W,
-            canvasY: v * CANVAS_H,
-            worldPoint: tmpHitWorld
-        };
+        return null;
     }
 
     private readSnapshot(mode: XrSessionMode): MenuStateSnapshot {
@@ -922,6 +1023,16 @@ export class XrWristMenu {
             isTileset: Boolean(obs.get('scene.isTileset')),
             showLodStrip: this.showLodStrip,
             tileStats,
+            tileLodColor: Boolean(obs.get('debug.tileLodColor')),
+            tileDebug: Boolean(obs.get('debug.tileDebug')),
+            tileDebugMode: obs.get('debug.tileDebugMode') === 'resolution' ?
+                'resolution' :
+                (obs.get('debug.tileDebugMode') === 'quality' ? 'quality' : 'lod'),
+            tileFreeze: Boolean(obs.get('debug.tileFreeze')),
+            tilePaused: Boolean(obs.get('debug.tilePaused')),
+            tileLodLock: Boolean(obs.get('debug.tileLodLock')),
+            tileLodLevel: Math.max(0, Math.round(Number(obs.get('debug.tileLodLevel') ?? 0))),
+            tilesetMaxDepth: Math.max(0, Math.round(Number(obs.get('scene.tilesetMaxDepth') ?? 0))),
             heightOffset: this.opts.getHeightOffset(),
             comfortVignette: obs.get('xr.comfortVignette') !== false,
             vignetteStrength: Number(obs.get('xr.vignetteStrength') ?? 0.75),
@@ -1193,7 +1304,7 @@ export class XrWristMenu {
                 y,
                 rowW,
                 rowH,
-                ru ? 'Статус-бар тайлов' : 'Tile LOD Bar',
+                ru ? 'Отладка тайлов' : 'Tiles Debug',
                 s.showLodStrip,
                 s.accent,
                 ru,
@@ -1479,17 +1590,126 @@ export class XrWristMenu {
 
     private renderLodDock(s: MenuStateSnapshot) {
         const ctx = this.lodCtx;
+        const obs = this.opts.observer;
         const ru = s.lang === 'ru';
+        this.lodHitboxes = [];
+
         ctx.clearRect(0, 0, LOD_DOCK_W, LOD_DOCK_H);
 
-        drawRoundedRect(ctx, 4, 4, LOD_DOCK_W - 8, LOD_DOCK_H - 8, 14);
+        drawRoundedRect(ctx, 4, 4, LOD_DOCK_W - 8, LOD_DOCK_H - 8, 16);
         ctx.fillStyle = PCUI_BG_DARKEST;
         ctx.fill();
         ctx.lineWidth = 3;
         ctx.strokeStyle = PCUI_BORDER;
         ctx.stroke();
 
-        this.drawTileLodStrip(ctx, 22, 16, LOD_DOCK_W - 44, LOD_DOCK_H - 32, s.tileStats, ru, s.accent);
+        const padX = 20;
+        const rowW = LOD_DOCK_W - padX * 2;
+        const gap = 8;
+
+        // Row 1: Tile LOD loading status strip.
+        this.drawTileLodStrip(ctx, padX, 16, rowW, 42, s.tileStats, ru, s.accent);
+
+        // Row 2: Main debug toggles — Color the model | Tile Bounds (OBB).
+        const y2 = 70;
+        const btnH = 48;
+        const halfW = (rowW - gap) * 0.5;
+        this.drawDockButton(ctx, 'dock-lod-color', padX, y2, halfW, btnH, ru ? 'Цвет блоков' : 'Color Model', s.tileLodColor, s.accent, () => {
+            obs.set('debug.tileLodColor', !s.tileLodColor);
+        });
+        this.drawDockButton(ctx, 'dock-tile-bounds', padX + halfW + gap, y2, halfW, btnH, ru ? 'Границы (OBB)' : 'Tile Bounds', s.tileDebug, s.accent, () => {
+            obs.set('debug.tileDebug', !s.tileDebug);
+        });
+
+        // Row 3: Color scheme — By LOD | By Resolution | Tile Quality.
+        const y3 = y2 + btnH + gap;
+        const thirdW = (rowW - gap * 2) / 3;
+        this.drawDockButton(ctx, 'dock-mode-lod', padX, y3, thirdW, btnH, ru ? 'По LOD' : 'By LOD', s.tileDebugMode === 'lod', s.accent, () => {
+            obs.set('debug.tileDebugMode', 'lod');
+        });
+        this.drawDockButton(ctx, 'dock-mode-res', padX + thirdW + gap, y3, thirdW, btnH, ru ? 'Разрешение' : 'Resolution', s.tileDebugMode === 'resolution', s.accent, () => {
+            obs.set('debug.tileDebugMode', 'resolution');
+        });
+        this.drawDockButton(ctx, 'dock-mode-qual', padX + (thirdW + gap) * 2, y3, thirdW, btnH, ru ? 'Качество' : 'Quality', s.tileDebugMode === 'quality', s.accent, () => {
+            obs.set('debug.tileDebugMode', 'quality');
+        });
+
+        // Row 4: Freeze | Pause | Isolate LOD (- / value / +).
+        const y4 = y3 + btnH + gap;
+        const actionW = 160;
+        this.drawDockButton(ctx, 'dock-freeze', padX, y4, actionW, btnH, ru ? 'Заморозка' : 'Freeze', s.tileFreeze, s.accent, () => {
+            obs.set('debug.tileFreeze', !s.tileFreeze);
+        });
+        this.drawDockButton(ctx, 'dock-pause', padX + actionW + gap, y4, actionW, btnH, ru ? 'Пауза' : 'Pause', s.tilePaused, s.accent, () => {
+            obs.set('debug.tilePaused', !s.tilePaused);
+        });
+
+        const isoX = padX + (actionW + gap) * 2;
+        const isoW = rowW - (actionW + gap) * 2;
+        const stepBtnW = 54;
+        const currentIso = s.tileLodLock ? Math.min(s.tileLodLevel, s.tilesetMaxDepth) : -1;
+        const setIso = (nextVal: number) => {
+            const clamped = clamp(nextVal, -1, s.tilesetMaxDepth);
+            if (clamped >= 0) obs.set('debug.tileLodLevel', clamped);
+            obs.set('debug.tileLodLock', clamped >= 0);
+        };
+
+        drawRoundedRect(ctx, isoX, y4, isoW, btnH, 8);
+        ctx.fillStyle = PCUI_BG_DARK;
+        ctx.fill();
+
+        this.drawDockButton(ctx, 'dock-iso-dec', isoX + 6, y4 + 6, stepBtnW, btnH - 12, '−', false, s.accent, () => setIso(currentIso - 1));
+        this.drawDockButton(ctx, 'dock-iso-inc', isoX + isoW - stepBtnW - 6, y4 + 6, stepBtnW, btnH - 12, '+', false, s.accent, () => setIso(currentIso + 1));
+
+        ctx.font = '600 18px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = s.tileLodLock ? s.accent : PCUI_TEXT_PRIMARY;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const isoText = s.tileLodLock ? `LOD ${currentIso}` : (ru ? 'LOD: Все' : 'LOD: All');
+        ctx.fillText(isoText, isoX + isoW * 0.5, y4 + btnH * 0.5 + 1);
+
+        // Draw pointer cursor dot on the docked panel when aimed/poked.
+        if (this.lodCursorX >= 0 && this.lodCursorY >= 0) {
+            ctx.beginPath();
+            ctx.arc(this.lodCursorX, this.lodCursorY, 10, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+            ctx.fill();
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = s.accent;
+            ctx.stroke();
+        }
+    }
+
+    private drawDockButton(
+        ctx: CanvasRenderingContext2D,
+        id: string,
+        x: number,
+        y: number,
+        w: number,
+        h: number,
+        label: string,
+        active: boolean,
+        accent: string,
+        onClick: () => void
+    ) {
+        const hovered = this.lodHoveredId === id;
+        drawRoundedRect(ctx, x, y, w, h, 8);
+        ctx.fillStyle = active ? accent : (hovered ? PCUI_BG_HOVER : PCUI_BG_PRIMARY);
+        ctx.fill();
+
+        if (hovered) {
+            ctx.lineWidth = 2.5;
+            ctx.strokeStyle = active ? '#ffffff' : accent;
+            ctx.stroke();
+        }
+
+        ctx.font = '600 18px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = PCUI_TEXT_PRIMARY;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(truncateText(ctx, label, w - 12), x + w * 0.5, y + h * 0.5 + 1);
+
+        this.lodHitboxes.push({ id, x, y, w, h, onClick });
     }
 
     private drawTileLodStrip(
