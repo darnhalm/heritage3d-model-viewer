@@ -271,6 +271,15 @@ export class XrSessionController {
             this.vignette.reset();
 
             this.applyModeVisuals(mode);
+            // Enable moderate hardware Fixed Foveated Rendering on Quest 3 (saves ~20% peripheral GPU fill-rate).
+            try {
+                const baseLayer = (xr.session?.renderState?.baseLayer ?? null) as { fixedFoveation?: number } | null;
+                if (baseLayer && 'fixedFoveation' in baseLayer) {
+                    baseLayer.fixedFoveation = 0.5;
+                }
+            } catch {
+                // Optional WebXR property; ignore on runtimes without FFR.
+            }
             if (mode === 'mr' && this.mrTabletop) {
                 this.placeRigForMrTabletop();
             } else {

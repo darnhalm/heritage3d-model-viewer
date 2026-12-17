@@ -1473,7 +1473,21 @@ export class TileManager {
         // The view and the bounded 360° traversal share the same radial limit.
         // Only the view decides when visible REPLACE children can replace a parent.
         tile.inFrustum = !tile.obb || this.isSphereInFrustum(tile.obb.sphere);
-        if (!tile.inFrustum) return true;
+        if (!tile.inFrustum) {
+            // Cesium VR best practice: retain already-loaded coarse/nearby tiles behind the head
+            // in LRU and keep a relaxed-SSE fallback rendered so rapid 180° head turns do not
+            // flash empty voids, without issuing new network requests for off-screen branches.
+            if (this.xrFrustums.length > 0 && tile.state === TILE_READY && tile.contentUris.length > 0) {
+                const culledErr = tile.obb ? this.projectedError(tile) : 0;
+                if (tile.depth <= 2 || culledErr > this.errorTarget() * 4) {
+                    tile.lastUsedFrame = this.frame;
+                    if (tile.depth <= 1 || culledErr <= this.errorTarget() * 6) {
+                        this.selectSelf(tile, selection);
+                    }
+                }
+            }
+            return true;
+        }
         const distance = tile.obb ? distanceToObb(tile.obb, this.view.cameraPos) : 0;
         if (this.interiorSphereRadius !== null && distance > this.interiorSphereRadius) return true;
         tile.lastUsedFrame = this.frame;

@@ -83,7 +83,7 @@ type MenuStateSnapshot = {
     vignetteStrength: number;
     turnMode: 'smooth' | 'snap';
     moveSpeed: number;
-    tilePriority: 'default' | 'walk';
+    tilePriority: 'default' | 'foveated' | 'walk';
     renderMode: string;
     unlitScene: boolean;
     hasGsplat: boolean;
@@ -153,9 +153,9 @@ const getIconPath = (name: IconName): Path2D => {
 };
 
 const CANVAS_W = 720;
-const CANVAS_H = 1040;
+const CANVAS_H = 990;
 const LOD_DOCK_W = 720;
-const LOD_DOCK_H = 256;
+const LOD_DOCK_H = 312;
 const WRIST_WIDTH_M = 0.205;
 const PINNED_WIDTH_M = 0.52;
 const ASPECT = CANVAS_H / CANVAS_W;
@@ -713,6 +713,7 @@ export class XrWristMenu {
             const lodCursorKey = this.lodCursorX >= 0 ? `${Math.round(this.lodCursorX / 2)},${Math.round(this.lodCursorY / 2)}` : '';
             const lodKey = JSON.stringify([
                 snapshot.tileStats,
+                snapshot.tilePriority,
                 snapshot.tileLodColor,
                 snapshot.tileDebug,
                 snapshot.tileDebugMode,
@@ -1070,7 +1071,9 @@ export class XrWristMenu {
             vignetteStrength: Number(obs.get('xr.vignetteStrength') ?? 0.75),
             turnMode: obs.get('xr.turnMode') === 'snap' ? 'snap' : 'smooth',
             moveSpeed: Number(obs.get('xr.moveSpeed') ?? 1.8),
-            tilePriority: obs.get('camera.tilePriority') === 'walk' ? 'walk' : 'default',
+            tilePriority: obs.get('camera.tilePriority') === 'walk' ?
+                'walk' :
+                (obs.get('camera.tilePriority') === 'foveated' ? 'foveated' : 'default'),
             renderMode: String(obs.get('debug.renderMode') ?? 'default'),
             unlitScene: Boolean(obs.get('scene.unlit')),
             hasGsplat: Boolean(obs.get('scene.hasGsplat')),
@@ -1349,24 +1352,6 @@ export class XrWristMenu {
             );
             y += rowH + gap;
         }
-
-        this.drawSegmentedRow(
-            ctx,
-            'tile-priority',
-            padX,
-            y,
-            rowW,
-            rowH,
-            'layers',
-            ru ? 'Тайлизация' : 'Tile Streaming',
-            ru ? 'Грубые' : 'Coarsest',
-            ru ? 'Интерьер' : 'Interior',
-            s.tilePriority === 'default',
-            s.accent,
-            () => obs.set('camera.tilePriority', 'default'),
-            () => obs.set('camera.tilePriority', 'walk')
-        );
-        y += rowH + gap;
 
         if (s.isTileset) {
             this.drawSwitchRow(
@@ -1663,9 +1648,22 @@ export class XrWristMenu {
         // Row 1: Tile LOD loading status strip.
         this.drawTileLodStrip(ctx, padX, 16, rowW, 40, s.tileStats, ru, s.accent);
 
-        // Row 2: Main debug toggles — Color Model | Tile Bounds (OBB).
-        const y2 = 66;
+        // Row 2: VR Tile streaming modes — Coarsest | Foveated (Gaze) | Interior (360°).
+        const yPrio = 66;
         const btnH = 48;
+        const thirdW = (rowW - gap * 2) / 3;
+        this.drawDockButton(ctx, 'dock-prio-default', padX, yPrio, thirdW, btnH, ru ? 'Грубые' : 'Coarsest', s.tilePriority === 'default', s.accent, null, () => {
+            obs.set('camera.tilePriority', 'default');
+        });
+        this.drawDockButton(ctx, 'dock-prio-foveated', padX + thirdW + gap, yPrio, thirdW, btnH, ru ? 'Взгляд' : 'Foveated', s.tilePriority === 'foveated', s.accent, null, () => {
+            obs.set('camera.tilePriority', 'foveated');
+        });
+        this.drawDockButton(ctx, 'dock-prio-walk', padX + (thirdW + gap) * 2, yPrio, thirdW, btnH, ru ? 'Интерьер' : 'Interior', s.tilePriority === 'walk', s.accent, null, () => {
+            obs.set('camera.tilePriority', 'walk');
+        });
+
+        // Row 3: Main debug toggles — Color Model | Tile Bounds (OBB).
+        const y2 = yPrio + btnH + gap;
         const halfW = (rowW - gap) * 0.5;
         this.drawDockButton(ctx, 'dock-lod-color', padX, y2, halfW, btnH, ru ? 'Цвет блоков' : 'Color Model', s.tileLodColor, s.accent, 'palette', () => {
             obs.set('debug.tileLodColor', !s.tileLodColor);
@@ -1674,9 +1672,8 @@ export class XrWristMenu {
             obs.set('debug.tileDebug', !s.tileDebug);
         });
 
-        // Row 3: Color scheme — By LOD | By Resolution | Tile Quality.
+        // Row 4: Color scheme — By LOD | By Resolution | Tile Quality.
         const y3 = y2 + btnH + gap;
-        const thirdW = (rowW - gap * 2) / 3;
         this.drawDockButton(ctx, 'dock-mode-lod', padX, y3, thirdW, btnH, ru ? 'По LOD' : 'By LOD', s.tileDebugMode === 'lod', s.accent, null, () => {
             obs.set('debug.tileDebugMode', 'lod');
         });
@@ -1687,7 +1684,7 @@ export class XrWristMenu {
             obs.set('debug.tileDebugMode', 'quality');
         });
 
-        // Row 4: Freeze | Pause | Isolate LOD (- / value / +).
+        // Row 5: Freeze | Pause | Isolate LOD (- / value / +).
         const y4 = y3 + btnH + gap;
         const actionW = 166;
         this.drawDockButton(ctx, 'dock-freeze', padX, y4, actionW, btnH, ru ? 'Заморозка' : 'Freeze', s.tileFreeze, s.accent, 'freeze', () => {
