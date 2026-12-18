@@ -31,6 +31,7 @@ import { lodColorAbgr } from '../lod-palette';
 import { expandSubtree, loadSubtreeAt, readImplicitTiling } from './implicit-tiling';
 import { readOrthoProfile, readOrthoRasterDetails, type OrthoProfile, type OrthoRasterDetails } from './ortho-profile';
 import { destroyTileContent, gltfUpAxisTransform, loadTileContent, type TileContentResult } from './tile-content';
+import { TileLodFade } from './tile-lod-fade';
 import { TileMaterialLighting } from './tile-material-lighting';
 import { distanceToObb, makeWorldObb, screenSpaceError } from './tile-math';
 import { resolutionColorAbgr } from '../resolution-palette';
@@ -707,6 +708,9 @@ export class TileManager {
 
     /** Выбранные в прошлом кадре — чтобы понять, изменилась ли картинка. */
     private prevSelection: Tile[] = [];
+
+    /** Dithered LOD cross-fade controller (VR-only optional smooth transitions). */
+    private readonly lodFade = new TileLodFade();
 
     /** Обратная карта для точного клика по поверхности контента. */
     private meshToTile = new WeakMap<MeshInstance, Tile>();
@@ -1430,6 +1434,10 @@ export class TileManager {
         this.queue.setCollecting(false);
 
         this.applySelection(selection);
+        if (this.lodFade.tick()) {
+            this.applyDebugVisibility();
+            this.onChange();
+        }
         const postEvictBytes = this.evictStale(cachedBytes, byteBudget);
         if (!this.frozen && this.errorTargetScale > 1.001 && postEvictBytes < byteBudget * MEMORY_RELEASE_FRACTION) {
             this.onChange();
@@ -2175,6 +2183,18 @@ export class TileManager {
      *
      * @param selection - Тайлы, выбранные обходом этого кадра.
      */
+    /**
+     * Enable or disable Cesium-style complementary dithered LOD cross-fade transitions.
+     *
+     * @param enabled - Whether smooth dithered LOD cross-fade is active.
+     */
+    setLodFadeEnabled(enabled: boolean) {
+        if (this.lodFade.setEnabled(enabled)) {
+            this.applyDebugVisibility();
+            this.onChange();
+        }
+    }
+
     private applySelection(selection: Tile[]) {
         const changed = selection.length !== this.prevSelection.length ||
             selection.some((tile, i) => this.prevSelection[i] !== tile);
@@ -2191,6 +2211,14 @@ export class TileManager {
                 }
             });
             this.recordSelection(selection);
+        }
+
+        if (this.lodFade.enabled && !this.debugIsolatePicked) {
+            const nextSet = new Set(selection);
+            const prevSet = new Set(this.prevSelection);
+            const exiting = this.prevSelection.filter(tile => !nextSet.has(tile));
+            const entering = selection.filter(tile => !prevSet.has(tile));
+            this.lodFade.onSelectionChanged(exiting, entering);
         }
 
         this.prevSelection.forEach((tile) => {
@@ -2211,7 +2239,7 @@ export class TileManager {
         const isolated = this.debugIsolatePicked ? this.debugPickedTile : null;
         this.loaded.forEach((tile) => {
             if (tile.entity) {
-                tile.entity.enabled = isolated ? tile === isolated : tile.selected;
+                tile.entity.enabled = isolated ? tile === isolated : (tile.selected || this.lodFade.isFadingOut(tile));
             }
         });
     }
@@ -2403,6 +2431,7 @@ export class TileManager {
     }
 
     private unloadTile(tile: Tile) {
+        this.lodFade.removeTile(tile);
         this.diagnosticTrace?.event('content-evicted', tile);
         if (tile.loadToken) {
             tile.loadToken.cancelled = true;
@@ -3264,6 +3293,7 @@ export class TileManager {
 
     /** Снять тайлсет со сцены и освободить всё, что он занимал. */
     destroy() {
+        this.lodFade.clear();
         if (this.disposed) return;
         this.disposed = true;
         this.debugPickedTile = null;

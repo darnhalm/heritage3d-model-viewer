@@ -72,6 +72,7 @@ type MenuStateSnapshot = {
     tileStats: { loading: number; queued: number; failed: number; depthCounts: number[] };
     tileLodColor: boolean;
     tileDebug: boolean;
+    tileLodFade: boolean;
     tileDebugMode: 'lod' | 'resolution' | 'quality';
     tileFreeze: boolean;
     tilePaused: boolean;
@@ -718,6 +719,7 @@ export class XrWristMenu {
                 snapshot.tilePriority,
                 snapshot.tileLodColor,
                 snapshot.tileDebug,
+                snapshot.tileLodFade,
                 snapshot.tileDebugMode,
                 snapshot.tileFreeze,
                 snapshot.tilePaused,
@@ -1060,6 +1062,7 @@ export class XrWristMenu {
             tileStats,
             tileLodColor: Boolean(obs.get('debug.tileLodColor')),
             tileDebug: Boolean(obs.get('debug.tileDebug')),
+            tileLodFade: obs.get('xr.lodFade') !== false,
             tileDebugMode: obs.get('debug.tileDebugMode') === 'resolution' ?
                 'resolution' :
                 (obs.get('debug.tileDebugMode') === 'quality' ? 'quality' : 'lod'),
@@ -1690,14 +1693,16 @@ export class XrWristMenu {
             obs.set('camera.tilePriority', 'walk');
         });
 
-        // Row 3: Main debug toggles — Color Model | Tile Bounds (OBB).
+        // Row 3: Main debug toggles — Color Model | Tile Bounds (OBB) | Smooth LOD Fade.
         const y2 = yPrio + btnH + gap;
-        const halfW = (rowW - gap) * 0.5;
-        this.drawDockButton(ctx, 'dock-lod-color', padX, y2, halfW, btnH, ru ? 'Цвет блоков' : 'Color Model', s.tileLodColor, s.accent, 'palette', () => {
+        this.drawDockButton(ctx, 'dock-lod-color', padX, y2, thirdW, btnH, ru ? 'Цвет блоков' : 'Color Model', s.tileLodColor, s.accent, 'palette', () => {
             obs.set('debug.tileLodColor', !s.tileLodColor);
         });
-        this.drawDockButton(ctx, 'dock-tile-bounds', padX + halfW + gap, y2, halfW, btnH, ru ? 'Границы (OBB)' : 'Tile Bounds', s.tileDebug, s.accent, 'cube', () => {
+        this.drawDockButton(ctx, 'dock-tile-bounds', padX + thirdW + gap, y2, thirdW, btnH, ru ? 'Границы' : 'Bounds', s.tileDebug, s.accent, 'cube', () => {
             obs.set('debug.tileDebug', !s.tileDebug);
+        });
+        this.drawDockButton(ctx, 'dock-lod-fade', padX + (thirdW + gap) * 2, y2, thirdW, btnH, ru ? 'Плавный LOD' : 'LOD Fade', s.tileLodFade, s.accent, 'blur', () => {
+            obs.set('xr.lodFade', !s.tileLodFade);
         });
 
         // Row 4: Color scheme — By LOD | By Resolution | Tile Quality.
