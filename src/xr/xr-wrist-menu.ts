@@ -104,6 +104,7 @@ type MenuStateSnapshot = {
     selectedVariant: string;
     pois: XrPoiTarget[];
     activePoiId: string;
+    showPois: boolean;
 };
 
 // Material Design / PCUI dark theme palette.
@@ -1097,7 +1098,8 @@ export class XrWristMenu {
             variants,
             selectedVariant: String(obs.get('scene.variant.selected') ?? ''),
             pois,
-            activePoiId: String(obs.get('poi.activeId') ?? '')
+            activePoiId: String(obs.get('poi.activeId') ?? ''),
+            showPois: obs.get('xr.showPois') !== false
         };
     }
 
@@ -1537,6 +1539,23 @@ export class XrWristMenu {
         if ((hasReps || hasVariants || hasPois) && y < CANVAS_H - 155) {
             y += 6;
             y = this.drawSectionLabel(ctx, padX, y, tr('ТОЧКИ И МОДЕЛЬ', 'MODEL & POI', '兴趣点与模型'));
+
+            if (hasPois && y < CANVAS_H - 142) {
+                this.drawSwitchRow(
+                    ctx,
+                    'show-pois',
+                    padX,
+                    y,
+                    rowW,
+                    rowH,
+                    'poi',
+                    tr('Точки в 3D-сцене', '3D Tour Markers', '3D 导览标记'),
+                    s.showPois,
+                    s.accent,
+                    () => obs.set('xr.showPois', !s.showPois)
+                );
+                y += rowH + gap;
+            }
 
             if (hasPois && y < CANVAS_H - 142) {
                 const idx = Math.max(0, s.pois.findIndex(p => p.id === s.activePoiId));

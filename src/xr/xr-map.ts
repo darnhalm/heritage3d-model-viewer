@@ -24,6 +24,7 @@ import {
     type XrInputSource
 } from 'playcanvas';
 
+import { isTeleportPoi } from './xr-poi-tour';
 import { normalizeXrLang, xrText } from './xr-prefs-cookie';
 import type { WalkSurfaceProbeFn } from './xr-teleport';
 import type { XrPoiTarget } from './xr-wrist-menu';
@@ -865,11 +866,14 @@ export class XrLookDownMap {
                         number?: unknown;
                         color?: unknown;
                         title?: unknown;
+                        description?: unknown;
                     };
                     const xz = parseWorldXZ(item.position);
                     if (!xz) continue;
                     const pt = this.worldToMap(xz.x, xz.z);
                     const pinColor = parsePoiColor(item.color, accent);
+                    const description = typeof item.description === 'string' ? item.description : '';
+                    const teleportPin = isTeleportPoi(pinColor, description);
                     const num = Number(item.number) || i + 1;
                     const numText = String(num);
                     const title = typeof item.title === 'string' && item.title.trim() ? item.title.trim() : `POI ${num}`;
@@ -900,19 +904,42 @@ export class XrLookDownMap {
                         ctx.fill();
                     }
 
-                    ctx.beginPath();
-                    ctx.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
-                    ctx.fillStyle = pinColor;
-                    ctx.fill();
-                    ctx.lineWidth = isHovered ? 3.5 : 2.5;
-                    ctx.strokeStyle = '#ffffff';
-                    ctx.stroke();
+                    if (teleportPin) {
+                        // Purple teleport POI: diamond marker with upward arrow.
+                        const d = radius * 0.95;
+                        ctx.save();
+                        ctx.translate(pt.x, pt.y);
+                        ctx.rotate(Math.PI * 0.25);
+                        drawRoundedRect(ctx, -d, -d, d * 2, d * 2, 4);
+                        ctx.fillStyle = pinColor;
+                        ctx.fill();
+                        ctx.lineWidth = isHovered ? 3.5 : 2.5;
+                        ctx.strokeStyle = '#ffffff';
+                        ctx.stroke();
+                        ctx.restore();
 
-                    ctx.font = `700 ${isHovered ? 15 : 13}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
-                    ctx.fillStyle = '#ffffff';
-                    ctx.textAlign = 'center';
-                    ctx.textBaseline = 'middle';
-                    ctx.fillText(numText, pt.x, pt.y + 1);
+                        ctx.fillStyle = '#ffffff';
+                        ctx.beginPath();
+                        ctx.moveTo(pt.x, pt.y - 6);
+                        ctx.lineTo(pt.x + 5, pt.y + 3);
+                        ctx.lineTo(pt.x - 5, pt.y + 3);
+                        ctx.closePath();
+                        ctx.fill();
+                    } else {
+                        ctx.beginPath();
+                        ctx.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
+                        ctx.fillStyle = pinColor;
+                        ctx.fill();
+                        ctx.lineWidth = isHovered ? 3.5 : 2.5;
+                        ctx.strokeStyle = '#ffffff';
+                        ctx.stroke();
+
+                        ctx.font = `700 ${isHovered ? 15 : 13}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+                        ctx.fillStyle = '#ffffff';
+                        ctx.textAlign = 'center';
+                        ctx.textBaseline = 'middle';
+                        ctx.fillText(numText, pt.x, pt.y + 1);
+                    }
 
                     if ((showTitles || isHovered) && title) {
                         const shortTitle = title.length > 18 ? `${title.slice(0, 17)}…` : title;

@@ -20,6 +20,7 @@ import {
 
 import { XrHandsVisuals } from './xr-hands';
 import { XrLookDownMap } from './xr-map';
+import { XrPoiTour } from './xr-poi-tour';
 import { loadXrPrefsCookie, saveXrPrefsCookie } from './xr-prefs-cookie';
 import { XrRulerTool } from './xr-ruler';
 import { XrTeleportHelper, type WalkSurfaceProbeFn } from './xr-teleport';
@@ -178,6 +179,8 @@ export class XrSessionController {
 
     private readonly lookDownMap: XrLookDownMap;
 
+    private readonly poiTour: XrPoiTour;
+
     private readonly wristMenu: XrWristMenu;
 
     private readonly vignette: XrComfortVignette;
@@ -231,6 +234,12 @@ export class XrSessionController {
             opts.observer,
             opts.camera,
             opts.getCoarsestTileEntities,
+            poi => this.jumpToPoi(poi)
+        );
+        this.poiTour = new XrPoiTour(
+            opts.app,
+            opts.observer,
+            opts.camera,
             poi => this.jumpToPoi(poi)
         );
         const restoredPrefs = loadXrPrefsCookie(opts.observer);
@@ -334,6 +343,7 @@ export class XrSessionController {
             this.hands.syncExisting();
             this.ruler.reset();
             this.lookDownMap.prepare(this.opts.getSceneBounds());
+            this.poiTour.closeCard();
             this.wristMenu.reset();
             this.vignette.reset();
 
@@ -368,6 +378,7 @@ export class XrSessionController {
             this.hands.clear();
             this.ruler.reset();
             this.lookDownMap.reset();
+            this.poiTour.hide();
             this.wristMenu.reset();
             this.vignette.reset();
             this.restoreVisuals();
@@ -776,9 +787,17 @@ export class XrSessionController {
             this.opts.probeWalkSurface
         );
 
+        // 2e. 3D VR POI Tour markers (purple = teleport, other colors = Markdown info card).
+        const showPois = this.opts.observer.get('xr.showPois') !== false;
+        const pointingAtPoi = this.poiTour.update(
+            this.activeMode === 'vr' && showPois && !pointingAtMenu && !pointingAtMap && !rulerActive && !isMrTabletop,
+            rightSource,
+            rigScale
+        );
+
         // 3. Teleport (hold Right Trigger to aim, release on valid floor to jump).
-        // Suppressed while aiming at the 2D menu, look-down map, using the 3D ruler, or in MR tabletop mode.
-        if (pointingAtMenu || pointingAtMap || rulerActive || isMrTabletop) {
+        // Suppressed while aiming at the 2D menu, look-down map, POI tour, using the 3D ruler, or in MR tabletop mode.
+        if (pointingAtMenu || pointingAtMap || pointingAtPoi || rulerActive || isMrTabletop) {
             this.teleport.clear();
             this.teleportCandidate = null;
             this.wasTriggerHeld = false;
@@ -807,7 +826,7 @@ export class XrSessionController {
         }
 
         // 4. Controller & hand-tracking visuals (official WebXR Input Profiles + fallback).
-        this.hands.update(pointingAtMenu || pointingAtMap || rulerActive || this.wasTriggerHeld, rigScale);
+        this.hands.update(pointingAtMenu || pointingAtMap || pointingAtPoi || rulerActive || this.wasTriggerHeld, rigScale);
 
         // 5. Comfort vignette driven by both turning and walking (disabled in MR tabletop passthrough).
         const vignetteEnabled = !isMrTabletop && this.opts.observer.get('xr.comfortVignette') !== false;
@@ -945,6 +964,7 @@ export class XrSessionController {
         this.hands.destroy();
         this.ruler.destroy();
         this.lookDownMap.destroy();
+        this.poiTour.destroy();
         this.teleport.destroy();
         this.wristMenu.destroy();
         this.vignette.destroy();
