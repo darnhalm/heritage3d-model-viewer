@@ -5,6 +5,7 @@ import { CachedMeshGeometry, intersectMeshTrianglesDetailed } from './mesh-rayca
 import { t } from '../../i18n/translations';
 import { Picker } from '../../picker';
 import { DEFAULT_POI_DURATION_SECONDS, DEFAULT_POI_HOLD_TIME_SECONDS } from '../../poi-defaults';
+import { renderPoiMarkdown } from '../../poi-markdown';
 
 const POI_CLICK_DRAG_THRESHOLD = 5;
 const POI_MARKER_HIT_RADIUS = 18;
@@ -88,6 +89,8 @@ class PoiController {
     private expandedPoiId: string | null = null;
 
     private hoverLabelDescriptionEl: HTMLDivElement | null = null;
+
+    private lastRenderedDescription = '';
 
     private hoveredPoiId: string | null = null;
 
@@ -785,8 +788,11 @@ class PoiController {
             this.descriptionToggle.setAttribute('aria-expanded', String(expanded));
         }
         if (this.hoverLabelDescriptionEl) {
-            if (this.hoverLabelDescriptionEl.textContent !== description) this.hoverLabelDescriptionEl.textContent = description;
             this.hoverLabelDescriptionEl.hidden = !expanded;
+            if (expanded && this.lastRenderedDescription !== description) {
+                this.lastRenderedDescription = description;
+                renderPoiMarkdown(this.hoverLabelDescriptionEl, description);
+            }
         }
         this.hoverLabelEl.classList.toggle('expanded', expanded);
         this.hoverLabelEl.style.display = 'block';
