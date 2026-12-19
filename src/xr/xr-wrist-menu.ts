@@ -1101,7 +1101,7 @@ export class XrWristMenu {
                 'walk' :
                 (obs.get('camera.tilePriority') === 'foveated' ? 'foveated' : 'default'),
             renderMode: String(obs.get('debug.renderMode') ?? 'default'),
-            unlitScene: Boolean(obs.get('scene.unlit')),
+            unlitScene: Boolean(obs.get('scene.unlit')) || (Boolean(obs.get('scene.isTileset')) && obs.get('scene.tilesetLit') === false),
             hasGsplat: Boolean(obs.get('scene.hasGsplat')),
             lightEnabled: obs.get('light.enabled') !== false,
             lightIntensity: Number(obs.get('light.intensity') ?? 1),
