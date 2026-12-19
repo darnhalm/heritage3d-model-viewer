@@ -84,6 +84,7 @@ type MenuStateSnapshot = {
     heightOffset: number;
     dominantHand: XrDominantHand;
     haze: boolean;
+    antiAliasing: 'standard' | 'high';
     handGestures: boolean;
     comfortVignette: boolean;
     vignetteStrength: number;
@@ -1090,6 +1091,7 @@ export class XrWristMenu {
             heightOffset: this.opts.getHeightOffset(),
             dominantHand: obs.get('xr.dominantHand') === 'left' ? 'left' : 'right',
             haze: obs.get('xr.haze') !== false,
+            antiAliasing: obs.get('xr.antiAliasing') === 'high' ? 'high' : 'standard',
             handGestures: obs.get('xr.handGestures') === true,
             comfortVignette: obs.get('xr.comfortVignette') !== false,
             vignetteStrength: Number(obs.get('xr.vignetteStrength') ?? 0.75),
@@ -1467,6 +1469,24 @@ export class XrWristMenu {
                 s.haze,
                 s.accent,
                 () => obs.set('xr.haze', !s.haze)
+            );
+            y += rowH + gap;
+
+            this.drawSegmentedRow(
+                ctx,
+                'vr-aa',
+                padX,
+                y,
+                rowW,
+                rowH,
+                'exposure',
+                tr('Чёткость (MSAA)', 'Sharpness (MSAA)', '抗锯齿清晰度'),
+                '1.0×',
+                '1.25×',
+                s.antiAliasing !== 'high',
+                s.accent,
+                () => obs.set('xr.antiAliasing', 'standard'),
+                () => obs.set('xr.antiAliasing', 'high')
             );
             y += rowH + gap;
         }

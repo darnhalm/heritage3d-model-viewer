@@ -1800,8 +1800,14 @@ export class TileManager {
             for (const render of tile.entity.findComponents('render') as RenderComponent[]) render.layers = [id];
         }
 
+        const maxTileAniso = Math.min(8, this.app.graphicsDevice.maxAnisotropy || 1);
         this.getTileMeshInstances(tile).forEach((meshInstance) => {
             this.materialLighting.apply(meshInstance.material);
+            if (!this.imageLayer && maxTileAniso > 1 && meshInstance.material instanceof StandardMaterial) {
+                const mat = meshInstance.material;
+                if (mat.diffuseMap && mat.diffuseMap.minFilter !== FILTER_NEAREST) mat.diffuseMap.anisotropy = maxTileAniso;
+                if (mat.emissiveMap && mat.emissiveMap.minFilter !== FILTER_NEAREST) mat.emissiveMap.anisotropy = maxTileAniso;
+            }
             if (this.imageLayer) {
                 meshInstance.drawOrder = tile.depth;
                 const material = meshInstance.material;
