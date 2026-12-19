@@ -604,6 +604,7 @@ export class XrSessionController {
         if (!cam) return;
 
         this.pendingMode = mode;
+        this.syncXrClipPlanes();
         const highQuality = this.opts.observer.get('xr.antiAliasing') === 'high';
         const startSession = (spaceType: string, allowLocalFallback: boolean) => {
             xr.start(cam, xrType, spaceType, {
@@ -724,16 +725,24 @@ export class XrSessionController {
     }
 
     private syncXrClipPlanes() {
+        const cam = this.opts.camera.camera;
         const xr = this.opts.app.xr as unknown as { _setClipPlanes?: (near: number, far: number) => void } | null;
-        if (!xr || typeof xr._setClipPlanes !== 'function') return;
         const units = 1 / Math.max(1e-6, this.opts.getMetersPerSceneUnit());
         const rigScale = Math.max(1e-4, this.opts.vrOrigin.getLocalScale().x);
         const bounds = this.opts.getSceneBounds();
-        // Keep near >= 0.15 m and a tight far plane to maximize WebGL depth-buffer precision
-        // and prevent photogrammetry z-fighting / surface flicker in VR.
-        const near = Math.max(0.12, Math.min(0.25, 0.15 * units / rigScale));
-        const far = Math.max(350 * units, Math.min(2500 * units, bounds.halfExtents.length() * 4));
-        xr._setClipPlanes(near, far);
+        // WebXR depthNear/depthFar are in physical headset meters (rig-local space).
+        // Keeping near = 0.15 m (instead of desktop's 0.001 m) boosts depth precision ~150x
+        // and eliminates photogrammetry z-fighting / surface flicker in VR.
+        const near = 0.15;
+        const worldFar = Math.max(350 * units, Math.min(2500 * units, bounds.halfExtents.length() * 4));
+        const far = Math.max(25, Math.min(2500, worldFar / rigScale));
+        if (cam) {
+            cam.nearClip = near;
+            cam.farClip = far;
+        }
+        if (xr && typeof xr._setClipPlanes === 'function') {
+            xr._setClipPlanes(near, far);
+        }
     }
 
     /**

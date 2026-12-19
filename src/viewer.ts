@@ -6151,6 +6151,11 @@ class Viewer {
 
     // adjust camera clipping planes to fit the scene
     fitCameraClipPlanes() {
+        // In WebXR, XrSessionController owns depthNear/depthFar; desktop orbit clip fitting
+        // drops nearClip to 1 mm when standing inside a tileset and causes severe VR z-fighting.
+        if (this.xrController?.active) {
+            return;
+        }
         this.tileClipBounds.beginFrame(this.app.frame);
         const mat = this.camera.getWorldTransform();
 
