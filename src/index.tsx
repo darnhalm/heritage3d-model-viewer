@@ -1000,12 +1000,10 @@ const main = () => {
     const effectiveBackend = resolveEffectiveBackend(url, requestedBackend);
     const forceWebGL = effectiveBackend === 'webgl';
 
-    const isXrHeadset = /OculusBrowser|Quest|MetaQuest|PicoBrowser|Wolvic/i.test(navigator.userAgent);
-
     // create the graphics device
     createGraphicsDevice(canvas, {
         deviceTypes: forceWebGL ? [DEVICETYPE_WEBGL2] : [DEVICETYPE_WEBGPU],
-        antialias: isXrHeadset,
+        antialias: false,
         depth: false,
         stencil: false,
         powerPreference: 'high-performance'
