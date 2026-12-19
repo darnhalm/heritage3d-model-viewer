@@ -93,9 +93,39 @@ type InlineRun = {
     code: boolean;
 };
 
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_IMAGE_DIM = 1024;
+const MAX_CACHED_IMAGES = 14;
+const IMAGE_FETCH_TIMEOUT_MS = 10000;
+const ALLOWED_IMAGE_MIME = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/avif']);
+
+type ImageErrorReason = 'invalid-url' | 'unsupported-format' | 'too-large' | 'load-failed';
+
 type CachedImage = {
     status: 'loading' | 'ready' | 'error';
-    img?: HTMLImageElement;
+    reason?: ImageErrorReason;
+    source?: ImageBitmap | HTMLImageElement;
+    width?: number;
+    height?: number;
+    controller?: AbortController;
+};
+
+const isSafeImageUrl = (rawUrl: string): boolean => {
+    try {
+        const parsed = new URL(rawUrl, typeof window !== 'undefined' ? window.location.href : undefined);
+        if (parsed.protocol === 'https:') return true;
+        if (parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')) {
+            return true;
+        }
+        return false;
+    } catch {
+        return false;
+    }
+};
+
+const normalizeMime = (raw: string | null | undefined): string => {
+    if (!raw) return '';
+    return raw.split(';')[0].trim().toLowerCase();
 };
 
 const parseRgb = (css: string): [number, number, number] | null => {
@@ -1035,24 +1065,146 @@ export class XrPoiTour {
         ctx.fillText(truncateText(ctx, poi.title, TOOLTIP_W - textX - 24), textX, 45);
     }
 
+    private releaseCachedImage(entry: CachedImage) {
+        entry.controller?.abort();
+        entry.controller = undefined;
+        if (entry.source && typeof ImageBitmap !== 'undefined' && entry.source instanceof ImageBitmap) {
+            entry.source.close();
+        }
+        entry.source = undefined;
+    }
+
+    private evictImageCacheIfNeeded() {
+        while (this.imageCache.size > MAX_CACHED_IMAGES) {
+            const oldestKey = this.imageCache.keys().next().value;
+            if (!oldestKey) break;
+            const oldest = this.imageCache.get(oldestKey);
+            this.imageCache.delete(oldestKey);
+            if (oldest) this.releaseCachedImage(oldest);
+        }
+    }
+
     private requestImage(url: string): CachedImage {
         const existing = this.imageCache.get(url);
-        if (existing) return existing;
-        const entry: CachedImage = { status: 'loading' };
-        this.imageCache.set(url, entry);
+        if (existing) {
+            // Refresh LRU recency.
+            this.imageCache.delete(url);
+            this.imageCache.set(url, existing);
+            return existing;
+        }
 
-        const img = new Image();
-        img.crossOrigin = 'anonymous';
-        img.onload = () => {
-            entry.status = 'ready';
-            entry.img = img;
-            this.imageVersion++;
+        if (!isSafeImageUrl(url)) {
+            const rejected: CachedImage = { status: 'error', reason: 'invalid-url' };
+            this.imageCache.set(url, rejected);
+            this.evictImageCacheIfNeeded();
+            return rejected;
+        }
+
+        const controller = new AbortController();
+        const entry: CachedImage = { status: 'loading', controller };
+        this.imageCache.set(url, entry);
+        this.evictImageCacheIfNeeded();
+
+        const timeoutId = window.setTimeout(() => controller.abort(), IMAGE_FETCH_TIMEOUT_MS);
+
+        const load = async () => {
+            try {
+                const res = await fetch(url, { mode: 'cors', signal: controller.signal });
+                if (!res.ok) {
+                    throw new Error('load-failed');
+                }
+
+                const contentLength = Number(res.headers.get('content-length') ?? 0);
+                if (Number.isFinite(contentLength) && contentLength > MAX_IMAGE_BYTES) {
+                    entry.status = 'error';
+                    entry.reason = 'too-large';
+                    return;
+                }
+
+                const headerMime = normalizeMime(res.headers.get('content-type'));
+                if (headerMime && !ALLOWED_IMAGE_MIME.has(headerMime)) {
+                    entry.status = 'error';
+                    entry.reason = 'unsupported-format';
+                    return;
+                }
+
+                const blob = await res.blob();
+                if (this.disposed || this.imageCache.get(url) !== entry) return;
+
+                if (blob.size > MAX_IMAGE_BYTES) {
+                    entry.status = 'error';
+                    entry.reason = 'too-large';
+                    return;
+                }
+
+                const blobMime = normalizeMime(blob.type) || headerMime;
+                if (!ALLOWED_IMAGE_MIME.has(blobMime)) {
+                    entry.status = 'error';
+                    entry.reason = 'unsupported-format';
+                    return;
+                }
+
+                if (typeof createImageBitmap === 'function') {
+                    const rawBitmap = await createImageBitmap(blob);
+                    if (this.disposed || this.imageCache.get(url) !== entry) {
+                        rawBitmap.close();
+                        return;
+                    }
+                    let finalBitmap = rawBitmap;
+                    if (rawBitmap.width > MAX_IMAGE_DIM || rawBitmap.height > MAX_IMAGE_DIM) {
+                        const scale = MAX_IMAGE_DIM / Math.max(rawBitmap.width, rawBitmap.height);
+                        const targetW = Math.max(1, Math.round(rawBitmap.width * scale));
+                        const targetH = Math.max(1, Math.round(rawBitmap.height * scale));
+                        finalBitmap = await createImageBitmap(rawBitmap, {
+                            resizeWidth: targetW,
+                            resizeHeight: targetH,
+                            resizeQuality: 'high'
+                        });
+                        rawBitmap.close();
+                        if (this.disposed || this.imageCache.get(url) !== entry) {
+                            finalBitmap.close();
+                            return;
+                        }
+                    }
+                    entry.source = finalBitmap;
+                    entry.width = finalBitmap.width;
+                    entry.height = finalBitmap.height;
+                    entry.status = 'ready';
+                } else {
+                    const objUrl = URL.createObjectURL(blob);
+                    await new Promise<void>((resolve, reject) => {
+                        const img = new Image();
+                        img.onload = () => {
+                            URL.revokeObjectURL(objUrl);
+                            entry.source = img;
+                            entry.width = img.naturalWidth;
+                            entry.height = img.naturalHeight;
+                            entry.status = 'ready';
+                            resolve();
+                        };
+                        img.onerror = () => {
+                            URL.revokeObjectURL(objUrl);
+                            reject(new Error('load-failed'));
+                        };
+                        img.src = objUrl;
+                    });
+                }
+            } catch {
+                if (entry.status === 'loading') {
+                    entry.status = 'error';
+                    entry.reason = 'load-failed';
+                }
+            } finally {
+                window.clearTimeout(timeoutId);
+                if (this.imageCache.get(url) === entry) {
+                    const current = entry;
+                    delete current.controller;
+                }
+                if (!this.disposed) this.imageVersion++;
+            }
         };
-        img.onerror = () => {
-            entry.status = 'error';
-            this.imageVersion++;
-        };
-        img.src = url;
+
+        load().catch(() => {});
         return entry;
     }
 
@@ -1141,8 +1293,8 @@ export class XrPoiTour {
                 if (block.kind === 'image') {
                     const cached = this.requestImage(block.url);
                     const maxImgH = 340;
-                    if (cached.status === 'ready' && cached.img && cached.img.naturalWidth > 0) {
-                        const aspect = cached.img.naturalWidth / cached.img.naturalHeight;
+                    if (cached.status === 'ready' && cached.source && cached.width && cached.height) {
+                        const aspect = cached.width / cached.height;
                         let drawW = bodyW;
                         let drawH = drawW / aspect;
                         if (drawH > maxImgH) {
@@ -1153,7 +1305,7 @@ export class XrPoiTour {
                         ctx.save();
                         drawRoundedRect(ctx, drawX, y, drawW, drawH, 12);
                         ctx.clip();
-                        ctx.drawImage(cached.img, drawX, y, drawW, drawH);
+                        ctx.drawImage(cached.source, drawX, y, drawW, drawH);
                         ctx.restore();
                         y += drawH + 8;
                     } else {
@@ -1165,9 +1317,16 @@ export class XrPoiTour {
                         ctx.fillStyle = TEXT_SECONDARY;
                         ctx.textAlign = 'center';
                         ctx.textBaseline = 'middle';
-                        const statusMsg = cached.status === 'loading' ?
-                            tr('Загрузка изображения…', 'Loading image…', '正在加载图片…') :
-                            tr('Не удалось загрузить изображение', 'Could not load image', '无法加载图片');
+                        let statusMsg = tr('Не удалось загрузить изображение', 'Could not load image', '无法加载图片');
+                        if (cached.status === 'loading') {
+                            statusMsg = tr('Загрузка изображения…', 'Loading image…', '正在加载图片…');
+                        } else if (cached.reason === 'too-large') {
+                            statusMsg = tr('Изображение превышает лимит 5 МБ', 'Image exceeds 5 MB limit', '图片超过 5 MB 限制');
+                        } else if (cached.reason === 'unsupported-format') {
+                            statusMsg = tr('Формат не поддерживается (JPG / PNG / WebP)', 'Unsupported format (JPG / PNG / WebP)', '不支持的图片格式 (JPG / PNG / WebP)');
+                        } else if (cached.reason === 'invalid-url') {
+                            statusMsg = tr('Разрешены только HTTPS-ссылки', 'Only HTTPS image URLs are allowed', '仅支持 HTTPS 图片链接');
+                        }
                         ctx.fillText(statusMsg, bodyX + bodyW * 0.5, y + boxH * 0.5);
                         y += boxH + 8;
                     }
@@ -1362,6 +1521,8 @@ export class XrPoiTour {
     destroy() {
         if (this.disposed) return;
         this.disposed = true;
+        this.imageCache.forEach(entry => this.releaseCachedImage(entry));
+        this.imageCache.clear();
         this.clearPins();
         this.rootEntity?.destroy();
         this.tooltipRoot?.destroy();
