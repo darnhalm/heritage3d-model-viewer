@@ -846,11 +846,12 @@ export class XrWristMenu {
             tmpWristRot.copy(rot);
         }
 
-        tmpWristOffset.set(0.11 * rigScale, 0.08 * rigScale, -0.02 * rigScale);
+        const isRightHand = leftSource.handedness === 'right';
+        tmpWristOffset.set((isRightHand ? -0.11 : 0.11) * rigScale, 0.08 * rigScale, -0.02 * rigScale);
         tmpWristRot.transformVector(tmpWristOffset, tmpWristOffset);
         tmpMenuPos.add(tmpWristOffset);
 
-        tmpTiltQuat.setFromEulerAngles(-52, 18, 0);
+        tmpTiltQuat.setFromEulerAngles(-52, isRightHand ? -18 : 18, 0);
         tmpWristRot.mul(tmpTiltQuat);
 
         this.rootEntity.setPosition(tmpMenuPos);

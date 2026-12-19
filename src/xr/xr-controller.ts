@@ -476,15 +476,8 @@ export class XrSessionController {
                 loadXrSceneSkyCookie(this.opts.observer);
             }
             this.applyModeVisuals(mode);
-            // Enable moderate hardware Fixed Foveated Rendering on Quest 3 (saves ~20% peripheral GPU fill-rate).
-            try {
-                const baseLayer = (xr.session?.renderState?.baseLayer ?? null) as { fixedFoveation?: number } | null;
-                if (baseLayer && 'fixedFoveation' in baseLayer) {
-                    baseLayer.fixedFoveation = 0.5;
-                }
-            } catch {
-                // Optional WebXR property; ignore on runtimes without FFR.
-            }
+            // Keep fixedFoveation at 0 while hardware MSAA is enabled on XRWebGLLayer
+            // (Quest Browser disables FFR when MSAA is active).
             if (mode === 'mr' && this.mrTabletop) {
                 this.placeRigForMrTabletop();
             } else {

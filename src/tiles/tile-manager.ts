@@ -1801,12 +1801,23 @@ export class TileManager {
         }
 
         const maxTileAniso = Math.min(8, this.app.graphicsDevice.maxAnisotropy || 1);
+        const upgradeTileMap = (map: Texture | null | undefined) => {
+            if (!map || map.minFilter === FILTER_NEAREST) return;
+            // glTF photogrammetry samplers often specify GL_LINEAR (no mipmaps), which causes
+            // severe texture shimmering in VR and disables GPU anisotropic filtering.
+            if (map.mipmaps && map.minFilter === FILTER_LINEAR) {
+                map.minFilter = FILTER_LINEAR_MIPMAP_LINEAR;
+            }
+            if (maxTileAniso > 1) {
+                map.anisotropy = maxTileAniso;
+            }
+        };
         this.getTileMeshInstances(tile).forEach((meshInstance) => {
             this.materialLighting.apply(meshInstance.material);
-            if (!this.imageLayer && maxTileAniso > 1 && meshInstance.material instanceof StandardMaterial) {
+            if (!this.imageLayer && meshInstance.material instanceof StandardMaterial) {
                 const mat = meshInstance.material;
-                if (mat.diffuseMap && mat.diffuseMap.minFilter !== FILTER_NEAREST) mat.diffuseMap.anisotropy = maxTileAniso;
-                if (mat.emissiveMap && mat.emissiveMap.minFilter !== FILTER_NEAREST) mat.emissiveMap.anisotropy = maxTileAniso;
+                upgradeTileMap(mat.diffuseMap);
+                upgradeTileMap(mat.emissiveMap);
             }
             if (this.imageLayer) {
                 meshInstance.drawOrder = tile.depth;
