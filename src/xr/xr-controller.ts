@@ -24,7 +24,7 @@ import { XrHandsVisuals } from './xr-hands';
 import { XrHelpPanel } from './xr-help-panel';
 import { XrLookDownMap } from './xr-map';
 import { XrPoiTour } from './xr-poi-tour';
-import { loadXrPrefsCookie, saveXrPrefsCookie } from './xr-prefs-cookie';
+import { loadXrPrefsCookie, loadXrSceneSkyCookie, saveXrPrefsCookie, saveXrSceneSkyCookie } from './xr-prefs-cookie';
 import { XrRulerTool } from './xr-ruler';
 import { XrTeleportHelper, type WalkSurfaceProbeFn } from './xr-teleport';
 import { XrComfortVignette } from './xr-vignette';
@@ -349,6 +349,9 @@ export class XrSessionController {
         };
         this.xrPrefObserverHandle = opts.observer.on('*:set', (path: string) => {
             if (path.startsWith('xr.')) persistPrefs();
+            if (this.active && (path === 'skybox.value' || path === 'skybox.background' || path === 'skybox.blur' || path === 'skybox.exposure')) {
+                saveXrSceneSkyCookie(this.opts.observer);
+            }
             if (path === 'xr.haze' || path === 'skybox.value' || path === 'skybox.background') {
                 this.syncVrHaze();
             }
@@ -452,6 +455,9 @@ export class XrSessionController {
             this.wristMenu.reset();
             this.vignette.reset();
 
+            if (mode === 'vr') {
+                loadXrSceneSkyCookie(this.opts.observer);
+            }
             this.applyModeVisuals(mode);
             // Enable moderate hardware Fixed Foveated Rendering on Quest 3 (saves ~20% peripheral GPU fill-rate).
             try {

@@ -181,3 +181,117 @@ export const saveXrPrefsCookie = (observer: Observer, extra: XrExtraPrefs) => {
         // Cookies unavailable (e.g. sandboxed iframe).
     }
 };
+
+const XR_SKY_COOKIE = 'model-viewer-xr-sky-v1';
+const XR_SKY_MAX_SCENES = 8;
+
+type SerializedSceneSky = {
+    v?: string;
+    bg?: string;
+    bl?: number;
+    ex?: number;
+};
+
+let lastSavedSkyCookie: string | null = null;
+
+/**
+ * Derive a short 8-char deterministic key for the currently opened scene from URL params.
+ *
+ * @returns Compact 8-hex-character scene identifier.
+ */
+const getCurrentSceneKey = (): string => {
+    try {
+        if (typeof window === 'undefined') return 'default';
+        const url = new URL(window.location.href);
+        const target = url.searchParams.get('load') ??
+            url.searchParams.get('url') ??
+            url.searchParams.get('project') ??
+            url.searchParams.get('dataset') ??
+            url.pathname;
+        // FNV-1a 32-bit hash -> 8 hex chars.
+        let hash = 0x811c9dc5;
+        for (let i = 0; i < target.length; i++) {
+            hash ^= target.charCodeAt(i);
+            hash = Math.imul(hash, 0x01000193);
+        }
+        return (hash >>> 0).toString(16).padStart(8, '0');
+    } catch {
+        return 'default';
+    }
+};
+
+const readSkyCookieMap = (): Record<string, SerializedSceneSky> => {
+    try {
+        const raw = readCookie(XR_SKY_COOKIE);
+        if (!raw) return {};
+        const parsed = JSON.parse(decodeURIComponent(raw)) as Record<string, SerializedSceneSky>;
+        return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+        return {};
+    }
+};
+
+/**
+ * Restore saved per-scene HDRI & sky display settings for the current scene from cookie.
+ *
+ * @param observer - Viewer observer instance.
+ * @returns `true` if saved sky settings were found and applied for this scene.
+ */
+export const loadXrSceneSkyCookie = (observer: Observer): boolean => {
+    try {
+        const map = readSkyCookieMap();
+        const key = getCurrentSceneKey();
+        const entry = map[key];
+        if (!entry || typeof entry !== 'object') return false;
+
+        if (typeof entry.v === 'string' && entry.v.length > 0) {
+            observer.set('skybox.value', entry.v);
+        }
+        if (entry.bg === 'Solid Color' || entry.bg === 'Infinite Sphere' || entry.bg === 'Projective Dome') {
+            observer.set('skybox.background', entry.bg);
+        }
+        if (typeof entry.bl === 'number' && Number.isFinite(entry.bl)) {
+            observer.set('skybox.blur', Math.round(clamp(entry.bl, 0, 5)));
+        }
+        if (typeof entry.ex === 'number' && Number.isFinite(entry.ex)) {
+            observer.set('skybox.exposure', Number(clamp(entry.ex, -4, 4).toFixed(1)));
+        }
+        return true;
+    } catch {
+        return false;
+    }
+};
+
+/**
+ * Save the current scene's HDRI map and sky display settings into a compact LRU cookie
+ * (retains up to 8 recent scenes so cookie size stays well below the 4 KB browser limit).
+ *
+ * @param observer - Viewer observer instance.
+ */
+export const saveXrSceneSkyCookie = (observer: Observer) => {
+    try {
+        if (typeof document === 'undefined') return;
+        const key = getCurrentSceneKey();
+        const map = readSkyCookieMap();
+        // Re-insert key at the end to keep LRU order.
+        delete map[key];
+        map[key] = {
+            v: String(observer.get('skybox.value') ?? 'None'),
+            bg: String(observer.get('skybox.background') ?? 'Solid Color'),
+            bl: Math.round(clamp(Number(observer.get('skybox.blur') ?? 1), 0, 5)),
+            ex: Number(clamp(Number(observer.get('skybox.exposure') ?? 0), -4, 4).toFixed(1))
+        };
+        const keys = Object.keys(map);
+        while (keys.length > XR_SKY_MAX_SCENES) {
+            const oldest = keys.shift();
+            if (oldest) delete map[oldest];
+        }
+        const encoded = encodeURIComponent(JSON.stringify(map));
+        if (encoded === lastSavedSkyCookie) return;
+        const secureSuffix = typeof window !== 'undefined' && window.location.protocol === 'https:' ? '; Secure' : '';
+        document.cookie = `${XR_SKY_COOKIE}=${encoded}; Max-Age=${XR_PREFS_COOKIE_MAX_AGE}; Path=/; SameSite=Lax${secureSuffix}`;
+        lastSavedSkyCookie = encoded;
+    } catch {
+        // Cookies unavailable.
+    }
+};
