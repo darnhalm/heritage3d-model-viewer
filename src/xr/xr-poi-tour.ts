@@ -450,6 +450,14 @@ export class XrPoiTour {
 
     private cardMaterial: StandardMaterial | null = null;
 
+    private reticleRoot: Entity | null = null;
+
+    private reticleQuad: Entity | null = null;
+
+    private reticleTexture: Texture | null = null;
+
+    private reticleMaterial: StandardMaterial | null = null;
+
     private pins: PinVisual[] = [];
 
     private lastPoiListRaw = '';
@@ -518,6 +526,7 @@ export class XrPoiTour {
         this.closeCard();
         if (this.rootEntity) this.rootEntity.enabled = false;
         if (this.tooltipRoot) this.tooltipRoot.enabled = false;
+        if (this.reticleRoot) this.reticleRoot.enabled = false;
     }
 
     /**
@@ -624,11 +633,19 @@ export class XrPoiTour {
             tmpDir.copy(rightSource.getDirection()).normalize();
         }
 
+        const maxPinDist = 120 * rigScale;
         for (const pin of this.pins) {
             const worldPos = pin.poi.position;
             const distToCam = Math.max(0.5 * rigScale, camPos.distance(worldPos));
+            const isOpen = this.openPoiId === pin.poi.id;
+            if (!isOpen && distToCam > maxPinDist) {
+                pin.root.enabled = false;
+                continue;
+            }
+            pin.root.enabled = true;
+
             // Keep pin readable at any distance (similar to desktop screen-space pins).
-            const basePinSize = Math.max(0.16 * rigScale, Math.min(2.4 * rigScale, distToCam * 0.048));
+            const basePinSize = Math.max(0.16 * rigScale, Math.min(2.2 * rigScale, distToCam * 0.048));
             const hoverOffsetY = (pin.poi.isTeleport ? 0.14 : 0.35) * rigScale;
             const pinCenterY = worldPos.y + Math.max(hoverOffsetY, basePinSize * 0.65);
 
@@ -636,12 +653,12 @@ export class XrPoiTour {
             this.orientBillboard(pin.root, camPos);
 
             if (!pointing && rightSource) {
-                // Ray-sphere intersection test against the pin's interactive radius.
+                // Generous magnetic ray-sphere intersection so aiming at distant pins feels effortless.
                 tmpVec.set(worldPos.x - tmpOrigin.x, pinCenterY - tmpOrigin.y, worldPos.z - tmpOrigin.z);
                 const proj = tmpVec.dot(tmpDir);
                 if (proj > 0.05 * rigScale && proj < bestDist) {
                     const perpSq = tmpVec.lengthSq() - proj * proj;
-                    const hitRadius = basePinSize * 0.72;
+                    const hitRadius = Math.max(basePinSize * 1.15, distToCam * 0.045);
                     if (perpSq <= hitRadius * hitRadius) {
                         bestDist = proj;
                         bestPin = pin;
@@ -650,7 +667,6 @@ export class XrPoiTour {
             }
 
             const isHovered = this.hoveredPinId === pin.poi.id;
-            const isOpen = this.openPoiId === pin.poi.id;
             const finalSize = basePinSize * (isHovered || isOpen ? 1.24 : 1.0);
             pin.quad.setLocalScale(finalSize, 1, finalSize);
 
@@ -666,6 +682,7 @@ export class XrPoiTour {
 
         if (bestPin && rightSource) {
             pointing = true;
+            if (this.reticleRoot) this.reticleRoot.enabled = false;
             const pinPos = bestPin.root.getPosition();
             const rgb = parseRgb(bestPin.poi.color || accent);
             if (rgb) tmpLaserColor.set(rgb[0], rgb[1], rgb[2]);
@@ -701,6 +718,18 @@ export class XrPoiTour {
             }
         } else {
             this.tooltipRoot.enabled = false;
+            // Show a subtle, unobtrusive aim dot ONLY when POIs exist and trigger is not held for teleport.
+            if (this.reticleRoot && rightSource && !pointing && !triggerHeld) {
+                const reticleDist = 2.4 * rigScale;
+                tmpHit.copy(tmpDir).mulScalar(reticleDist).add(tmpOrigin);
+                this.reticleRoot.enabled = true;
+                this.reticleRoot.setPosition(tmpHit);
+                this.orientBillboard(this.reticleRoot, camPos);
+                const dotSize = 0.048 * rigScale;
+                this.reticleQuad?.setLocalScale(dotSize, 1, dotSize);
+            } else if (this.reticleRoot) {
+                this.reticleRoot.enabled = false;
+            }
         }
 
         return pointing;
@@ -792,9 +821,54 @@ export class XrPoiTour {
         this.cardRoot.addChild(this.cardQuad);
         this.cardRoot.enabled = false;
         this.app.root.addChild(this.cardRoot);
+
+        // Subtle translucent aim reticle dot (only visible when POIs exist and not teleporting).
+        const retCanvas = document.createElement('canvas');
+        retCanvas.width = 64;
+        retCanvas.height = 64;
+        const rCtx = retCanvas.getContext('2d');
+        if (rCtx) {
+            rCtx.clearRect(0, 0, 64, 64);
+            rCtx.beginPath();
+            rCtx.arc(32, 32, 22, 0, Math.PI * 2);
+            rCtx.strokeStyle = 'rgba(255, 255, 255, 0.42)';
+            rCtx.lineWidth = 4;
+            rCtx.stroke();
+            rCtx.beginPath();
+            rCtx.arc(32, 32, 6, 0, Math.PI * 2);
+            rCtx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+            rCtx.fill();
+        }
+        this.reticleTexture = new Texture(this.app.graphicsDevice, {
+            name: 'XrPoiReticleTex',
+            width: 64,
+            height: 64,
+            format: PIXELFORMAT_RGBA8,
+            mipmaps: false,
+            flipY: false,
+            minFilter: FILTER_LINEAR,
+            magFilter: FILTER_LINEAR,
+            addressU: ADDRESS_CLAMP_TO_EDGE,
+            addressV: ADDRESS_CLAMP_TO_EDGE
+        });
+        this.reticleTexture.setSource(retCanvas);
+        this.reticleMaterial = this.createOverlayMaterial('XrPoiReticleMat', this.reticleTexture, false);
+        this.reticleRoot = new Entity('XrPoiReticleRoot');
+        this.reticleQuad = new Entity('XrPoiReticleQuad');
+        this.reticleQuad.addComponent('render', {
+            type: 'plane',
+            material: this.reticleMaterial,
+            castShadows: false,
+            receiveShadows: false,
+            layers: [this.layer.id]
+        });
+        this.reticleQuad.setLocalEulerAngles(90, 0, 0);
+        this.reticleRoot.addChild(this.reticleQuad);
+        this.reticleRoot.enabled = false;
+        this.app.root.addChild(this.reticleRoot);
     }
 
-    private createOverlayMaterial(name: string, texture: Texture): StandardMaterial {
+    private createOverlayMaterial(name: string, texture: Texture, depthTest = false): StandardMaterial {
         const mat = new StandardMaterial();
         mat.name = name;
         mat.useLighting = false;
@@ -808,7 +882,7 @@ export class XrPoiTour {
         mat.opacityMapChannel = 'a';
         mat.opacity = 0.98;
         mat.blendType = BLEND_NORMAL;
-        mat.depthTest = false;
+        mat.depthTest = depthTest;
         mat.depthWrite = false;
         mat.cull = CULLFACE_NONE;
         mat.update();
@@ -875,7 +949,8 @@ export class XrPoiTour {
                     addressV: ADDRESS_CLAMP_TO_EDGE
                 });
                 texture.setSource(canvas);
-                const material = this.createOverlayMaterial(`XrPoiPinMat_${i}`, texture);
+                // 3D POI pins use depthTest = true so buildings/walls/terrain naturally occlude them.
+                const material = this.createOverlayMaterial(`XrPoiPinMat_${i}`, texture, true);
 
                 const root = new Entity(`XrPoiPin_${i}`);
                 const quad = new Entity(`XrPoiPinQuad_${i}`);
@@ -1531,6 +1606,9 @@ export class XrPoiTour {
         this.cardRoot?.destroy();
         this.cardMaterial?.destroy();
         this.cardTexture?.destroy();
+        this.reticleRoot?.destroy();
+        this.reticleMaterial?.destroy();
+        this.reticleTexture?.destroy();
         if (this.layer) {
             const cam = this.cameraEntity.camera;
             if (cam) {

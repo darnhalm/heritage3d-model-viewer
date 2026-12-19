@@ -19,6 +19,7 @@ import {
 } from 'playcanvas';
 
 import { XrHandsVisuals } from './xr-hands';
+import { XrHelpPanel } from './xr-help-panel';
 import { XrLookDownMap } from './xr-map';
 import { XrPoiTour } from './xr-poi-tour';
 import { loadXrPrefsCookie, saveXrPrefsCookie } from './xr-prefs-cookie';
@@ -118,24 +119,108 @@ const isButtonPressed = (source: XrInputSource | null, index: number): boolean =
     return !!btn && (btn.pressed || btn.value > 0.5);
 };
 
+const tmpRingA = new Vec3();
+const tmpRingB = new Vec3();
+const tmpGestureColor = new Color(1, 0.2, 0);
+const GESTURE_BACK_COLOR = new Color(0.96, 0.62, 0.04);
+const GESTURE_READY_COLOR = new Color(0.75, 0.82, 0.92);
+
+const draw3dRing = (app: AppBase, center: Vec3, radius: number, color: Color, segments = 16) => {
+    for (let i = 0; i < segments; i++) {
+        const a0 = (i / segments) * Math.PI * 2;
+        const a1 = ((i + 1) / segments) * Math.PI * 2;
+        tmpRingA.set(center.x + Math.cos(a0) * radius, center.y, center.z + Math.sin(a0) * radius);
+        tmpRingB.set(center.x + Math.cos(a1) * radius, center.y, center.z + Math.sin(a1) * radius);
+        app.drawLine(tmpRingA, tmpRingB, color);
+    }
+};
+
 /**
- * Read left-hand pinch walk gesture in bare hand-tracking mode:
- * - Thumb + Index pinch -> walk forward (-1)
- * - Thumb + Pinky pinch -> walk backward (+1)
- * Ignored if both are pinched (closed fist) or when the left palm faces the eyes
+ * Draw glowing 3D feedback rings and directional chevron around the walking hand
+ * whenever bare-hand pinch gestures are armed or active.
+ *
+ * @param app - PlayCanvas app instance for 3D line drawing.
+ * @param handSource - Off-hand XR input source (left for right-handed, right for left-handed).
+ * @param walkDir - -1 (forward), +1 (backward), or 0 (armed idle).
+ * @param headForward - Horizontal camera forward vector.
+ * @param rigScale - Active XR rig scale.
+ * @param accent - Theme accent color for forward glow.
+ */
+const drawHandGestureGlow = (
+    app: AppBase,
+    handSource: XrInputSource,
+    walkDir: number,
+    headForward: Vec3,
+    rigScale: number,
+    accent: Color
+) => {
+    const hand = handSource.hand;
+    if (!hand || !hand.tracking) return;
+    const thumb = hand.getJointById('thumb-tip')?.getPosition();
+    const index = hand.getJointById('index-finger-tip')?.getPosition();
+    const pinky = hand.getJointById('pinky-finger-tip')?.getPosition();
+    if (!thumb || !index || !pinky) return;
+
+    if (walkDir === 0) {
+        // Subtle armed halos at index and pinky tips to signal gestures are enabled.
+        draw3dRing(app, index, 0.012 * rigScale, GESTURE_READY_COLOR, 10);
+        draw3dRing(app, pinky, 0.011 * rigScale, GESTURE_READY_COLOR, 10);
+        return;
+    }
+
+    const activeTip = walkDir < 0 ? index : pinky;
+    const col = walkDir < 0 ? accent : GESTURE_BACK_COLOR;
+    const mid = tmpProbeOrigin.add2(thumb, activeTip).mulScalar(0.5);
+
+    // Glowing double halo around the pinch point.
+    draw3dRing(app, mid, 0.022 * rigScale, col, 16);
+    draw3dRing(app, mid, 0.034 * rigScale, col, 16);
+
+    // 3D directional chevron pointing forward or backward above the pinch.
+    const fwd = tmpForward.copy(headForward);
+    fwd.y = 0;
+    if (fwd.lengthSq() < 1e-6) fwd.set(0, 0, -1);
+    else fwd.normalize();
+    const right = tmpRight.cross(fwd, Vec3.UP).normalize();
+    const sign = walkDir < 0 ? 1 : -1;
+    const baseY = mid.y + 0.042 * rigScale;
+    const tipPos = tmpRingA.set(
+        mid.x + fwd.x * sign * 0.045 * rigScale,
+        baseY,
+        mid.z + fwd.z * sign * 0.045 * rigScale
+    );
+    const wingL = tmpRingB.set(
+        mid.x - right.x * 0.022 * rigScale,
+        baseY,
+        mid.z - right.z * 0.022 * rigScale
+    );
+    app.drawLine(tipPos, wingL, col);
+    wingL.set(
+        mid.x + right.x * 0.022 * rigScale,
+        baseY,
+        mid.z + right.z * 0.022 * rigScale
+    );
+    app.drawLine(tipPos, wingL, col);
+};
+
+/**
+ * Bare-hand walking gestures on the off-hand (left for right-handed, right for left-handed):
+ * - Thumb + Index tip pinch  -> walk forward (-1)
+ * - Thumb + Pinky tip pinch  -> walk backward (+1)
+ * Ignored if both are pinched (closed fist) or when the palm faces the eyes
  * (which Meta Quest reserves for its system menu).
  *
- * @param leftSource - Left XR input source.
+ * @param handSource - Off-hand XR input source.
  * @param headPos - World-space headset camera position.
  * @param rigScale - Active XR rig scale (scene units per physical meter).
  * @returns -1 (forward), +1 (backward), or 0 (idle).
  */
-const readLeftHandPinchWalk = (
-    leftSource: XrInputSource | null,
+const readHandPinchWalk = (
+    handSource: XrInputSource | null,
     headPos: Vec3,
     rigScale: number
 ): number => {
-    const hand = leftSource?.hand;
+    const hand = handSource?.hand;
     if (!hand || !hand.tracking) return 0;
 
     const thumb = hand.getJointById('thumb-tip')?.getPosition();
@@ -180,6 +265,8 @@ export class XrSessionController {
     private readonly lookDownMap: XrLookDownMap;
 
     private readonly poiTour: XrPoiTour;
+
+    private readonly helpPanel: XrHelpPanel;
 
     private readonly wristMenu: XrWristMenu;
 
@@ -242,6 +329,7 @@ export class XrSessionController {
             opts.camera,
             poi => this.jumpToPoi(poi)
         );
+        this.helpPanel = new XrHelpPanel(opts.app, opts.observer, opts.camera);
         const restoredPrefs = loadXrPrefsCookie(opts.observer);
         this.heightOffsetMeters = restoredPrefs.heightOffset;
         this.lookDownMap.setActive(restoredPrefs.mapEnabled);
@@ -306,6 +394,11 @@ export class XrSessionController {
                     this.opts.vrOrigin.setPosition(pos.x, pos.y + delta * units, pos.z);
                 }
                 persistPrefs();
+            },
+            onOpenHelp: () => {
+                const rigScale = Math.max(1e-4, this.opts.vrOrigin.getLocalScale().x);
+                const anyHand = this.opts.app.xr?.input.inputSources.some(s => !!s.hand) ?? false;
+                this.helpPanel.toggle(rigScale, anyHand ? 'hands' : 'controllers');
             }
         });
         this.vignette = new XrComfortVignette(opts.app, opts.camera);
@@ -344,6 +437,7 @@ export class XrSessionController {
             this.ruler.reset();
             this.lookDownMap.prepare(this.opts.getSceneBounds());
             this.poiTour.closeCard();
+            this.helpPanel.close();
             this.wristMenu.reset();
             this.vignette.reset();
 
@@ -379,6 +473,7 @@ export class XrSessionController {
             this.ruler.reset();
             this.lookDownMap.reset();
             this.poiTour.hide();
+            this.helpPanel.close();
             this.wristMenu.reset();
             this.vignette.reset();
             this.restoreVisuals();
@@ -684,21 +779,25 @@ export class XrSessionController {
         }
         this.wasExitButtonHeld = exitHeld;
 
-        const rightStick = readStickAxes(rightSource);
-        const leftStick = readStickAxes(leftSource);
+        const dominantHand = this.opts.observer.get('xr.dominantHand') === 'left' ? 'left' : 'right';
+        const dominantSource = dominantHand === 'left' ? leftSource : rightSource;
+        const offHandSource = dominantHand === 'left' ? rightSource : leftSource;
+
+        const aimStick = readStickAxes(dominantSource);
+        const moveStick = readStickAxes(offHandSource);
 
         let angularRateDegPerSec = 0;
         let walkAmount = 0;
 
         if (isMrTabletop) {
             // MR Tabletop Object View («Предметный вид»):
-            // Right stick X rotates diorama around its center, Right stick Y scales it,
-            // Left stick X/Y pans the diorama across the room.
-            if (Math.abs(rightStick.x) > 0) {
-                this.rotateRigAroundPoint(this.tabletopAnchor, rightStick.x * 95 * stepDt);
+            // Dominant stick X rotates diorama around its center, Y scales it,
+            // Off-hand stick X/Y pans the diorama across the room.
+            if (Math.abs(aimStick.x) > 0) {
+                this.rotateRigAroundPoint(this.tabletopAnchor, aimStick.x * 95 * stepDt);
             }
-            if (Math.abs(rightStick.y) > 0) {
-                const factor = Math.exp(rightStick.y * 1.15 * stepDt);
+            if (Math.abs(aimStick.y) > 0) {
+                const factor = Math.exp(aimStick.y * 1.15 * stepDt);
                 const nextScale = Math.max(units * 0.08, Math.min(units * 2500, this.tabletopScale * factor));
                 const ratio = nextScale / Math.max(1e-6, this.tabletopScale);
                 this.tabletopScale = nextScale;
@@ -706,19 +805,19 @@ export class XrSessionController {
                 this.opts.vrOrigin.setPosition(tmpOriginPos);
                 this.opts.vrOrigin.setLocalScale(nextScale, nextScale, nextScale);
             }
-            if (Math.hypot(leftStick.x, leftStick.y) > 0) {
+            if (Math.hypot(moveStick.x, moveStick.y) > 0) {
                 tmpForward.copy(this.opts.camera.forward);
                 tmpForward.y = 0;
                 if (tmpForward.lengthSq() < 1e-6) tmpForward.set(0, 0, -1);
                 else tmpForward.normalize();
                 tmpRight.cross(tmpForward, Vec3.UP).normalize();
                 const panDist = 0.9 * this.tabletopScale * stepDt;
-                tmpMove.copy(tmpForward).mulScalar(leftStick.y * panDist).add(tmpRight.clone().mulScalar(-leftStick.x * panDist));
+                tmpMove.copy(tmpForward).mulScalar(moveStick.y * panDist).add(tmpRight.clone().mulScalar(-moveStick.x * panDist));
                 tmpOriginPos.copy(this.opts.vrOrigin.getPosition()).add(tmpMove);
                 this.opts.vrOrigin.setPosition(tmpOriginPos);
             }
         } else {
-            // 1. Turning (Right thumbstick X) + comfort vignette rate tracking.
+            // 1. Turning (Dominant thumbstick X) + comfort vignette rate tracking.
             const turnMode = this.opts.observer.get('xr.turnMode') === 'snap' ? 'snap' : 'smooth';
             const turnSpeed = Math.max(20, Math.min(220, Number(this.opts.observer.get('xr.turnSpeed')) || 90));
             const snapAngle = Math.max(15, Math.min(90, Number(this.opts.observer.get('xr.snapAngle')) || 45));
@@ -726,14 +825,14 @@ export class XrSessionController {
             let yawDeltaDeg = 0;
 
             if (turnMode === 'smooth') {
-                if (Math.abs(rightStick.x) > 0) {
-                    angularRateDegPerSec = -rightStick.x * turnSpeed;
+                if (Math.abs(aimStick.x) > 0) {
+                    angularRateDegPerSec = -aimStick.x * turnSpeed;
                     yawDeltaDeg = angularRateDegPerSec * stepDt;
                 }
             } else {
-                const absX = Math.abs(rightStick.x);
+                const absX = Math.abs(aimStick.x);
                 if (this.snapReady && absX >= SNAP_HIGH_THRESHOLD) {
-                    yawDeltaDeg = -Math.sign(rightStick.x) * snapAngle;
+                    yawDeltaDeg = -Math.sign(aimStick.x) * snapAngle;
                     this.snapReady = false;
                     this.vignette.pulse(0.8);
                 } else if (!this.snapReady && absX <= SNAP_LOW_THRESHOLD) {
@@ -745,17 +844,19 @@ export class XrSessionController {
                 this.rotateRigAroundHead(yawDeltaDeg);
             }
 
-            // 2. Walking (Left thumbstick X/Y, or bare-hand left pinch: thumb+index forward, thumb+pinky backward).
-            // Pressing (clicking) the left thumbstick (buttons[3]) sprints like Shift on keyboard.
+            // 2. Walking (Off-hand thumbstick X/Y, or bare-hand pinch: thumb+index forward, thumb+pinky backward).
+            // Pressing (clicking) the walking thumbstick (buttons[3]) sprints like Shift on keyboard.
             const baseSpeed = Math.max(0.4, Math.min(6, Number(this.opts.observer.get('xr.moveSpeed')) || 1.8));
-            const sprinting = isButtonPressed(leftSource, 3);
+            const sprinting = isButtonPressed(offHandSource, 3);
             const moveSpeed = sprinting ? baseSpeed * 2.2 : baseSpeed;
-            const stickMag = Math.hypot(leftStick.x, leftStick.y);
+            const stickMag = Math.hypot(moveStick.x, moveStick.y);
             if (stickMag > 0) {
                 walkAmount = Math.min(1, stickMag * (sprinting ? 1.15 : 1));
-                this.applyWalkStep(leftStick.x, leftStick.y, moveSpeed * units * stepDt, units);
-            } else if (leftSource?.hand && this.opts.observer.get('xr.handGestures') === true) {
-                const handWalkY = readLeftHandPinchWalk(leftSource, this.opts.camera.getPosition(), rigScale);
+                this.applyWalkStep(moveStick.x, moveStick.y, moveSpeed * units * stepDt, units);
+            } else if (offHandSource?.hand && this.opts.observer.get('xr.handGestures') === true) {
+                const handWalkY = readHandPinchWalk(offHandSource, this.opts.camera.getPosition(), rigScale);
+                readThemeAccentColor(this.opts.observer.get('theme.primaryColor'), tmpGestureColor);
+                drawHandGestureGlow(this.opts.app, offHandSource, handWalkY, this.opts.camera.forward, rigScale, tmpGestureColor);
                 if (handWalkY !== 0) {
                     walkAmount = 0.85;
                     this.applyWalkStep(0, handWalkY, baseSpeed * units * stepDt, units);
@@ -763,15 +864,18 @@ export class XrSessionController {
             }
         }
 
-        // 2b. PCUI 2D wrist / floating menu (left wrist or pinned in space; toggled by left X).
-        const pointingAtMenu = this.wristMenu.update(this.activeMode!, leftSource, rightSource, rigScale);
+        // 2b. PCUI 2D wrist / floating menu (off-hand wrist or pinned in space; toggled by X/A).
+        const pointingAtMenu = this.wristMenu.update(this.activeMode!, offHandSource, dominantSource, rigScale);
+
+        // 2b2. Floating IKEA-style Help Panel (if open).
+        const pointingAtHelp = this.helpPanel.update(dominantSource, rigScale);
 
         // 2c. 3D VR/MR Ruler tool (places point-to-point measurements with floating distance badge).
         const bounds = this.opts.getSceneBounds();
         const maxRulerDist = Math.max(120 * units, bounds.halfExtents.length() * 5);
         const rulerActive = this.ruler.update(
-            rightSource,
-            pointingAtMenu,
+            dominantSource,
+            pointingAtMenu || pointingAtHelp,
             metersPerSceneUnit,
             rigScale,
             maxRulerDist,
@@ -780,8 +884,8 @@ export class XrSessionController {
 
         // 2d. Indiana Jones-style look-down field map in VR (interactive POI teleport).
         const pointingAtMap = this.lookDownMap.update(
-            this.activeMode === 'vr' && !pointingAtMenu,
-            rightSource,
+            this.activeMode === 'vr' && !pointingAtMenu && !pointingAtHelp,
+            dominantSource,
             metersPerSceneUnit,
             rigScale,
             this.opts.probeWalkSurface
@@ -790,22 +894,22 @@ export class XrSessionController {
         // 2e. 3D VR POI Tour markers (purple = teleport, other colors = Markdown info card).
         const showPois = this.opts.observer.get('xr.showPois') !== false;
         const pointingAtPoi = this.poiTour.update(
-            this.activeMode === 'vr' && showPois && !pointingAtMenu && !pointingAtMap && !rulerActive && !isMrTabletop,
-            rightSource,
+            this.activeMode === 'vr' && showPois && !pointingAtMenu && !pointingAtHelp && !pointingAtMap && !rulerActive && !isMrTabletop,
+            dominantSource,
             rigScale
         );
 
-        // 3. Teleport (hold Right Trigger to aim, release on valid floor to jump).
-        // Suppressed while aiming at the 2D menu, look-down map, POI tour, using the 3D ruler, or in MR tabletop mode.
-        if (pointingAtMenu || pointingAtMap || pointingAtPoi || rulerActive || isMrTabletop) {
+        // 3. Teleport (hold Dominant Trigger to aim, release on valid floor to jump).
+        // Suppressed while aiming at any 2D panel, look-down map, POI tour, using the 3D ruler, or in MR tabletop mode.
+        if (pointingAtMenu || pointingAtHelp || pointingAtMap || pointingAtPoi || rulerActive || isMrTabletop) {
             this.teleport.clear();
             this.teleportCandidate = null;
             this.wasTriggerHeld = false;
         } else {
-            const triggerHeld = isButtonPressed(rightSource, 0);
-            if (triggerHeld && rightSource) {
-                tmpRayOrigin.copy(rightSource.getOrigin());
-                tmpRayDir.copy(rightSource.getDirection()).normalize();
+            const triggerHeld = isButtonPressed(dominantSource, 0);
+            if (triggerHeld && dominantSource) {
+                tmpRayOrigin.copy(dominantSource.getOrigin());
+                tmpRayDir.copy(dominantSource.getDirection()).normalize();
                 readThemeAccentColor(this.opts.observer.get('theme.primaryColor'), tmpAccentColor);
                 this.teleportCandidate = this.teleport.aim(
                     tmpRayOrigin,
@@ -826,7 +930,7 @@ export class XrSessionController {
         }
 
         // 4. Controller & hand-tracking visuals (official WebXR Input Profiles + fallback).
-        this.hands.update(pointingAtMenu || pointingAtMap || pointingAtPoi || rulerActive || this.wasTriggerHeld, rigScale);
+        this.hands.update(pointingAtMenu || pointingAtHelp || pointingAtMap || pointingAtPoi || rulerActive || this.wasTriggerHeld, rigScale);
 
         // 5. Comfort vignette driven by both turning and walking (disabled in MR tabletop passthrough).
         const vignetteEnabled = !isMrTabletop && this.opts.observer.get('xr.comfortVignette') !== false;
@@ -965,6 +1069,7 @@ export class XrSessionController {
         this.ruler.destroy();
         this.lookDownMap.destroy();
         this.poiTour.destroy();
+        this.helpPanel.destroy();
         this.teleport.destroy();
         this.wristMenu.destroy();
         this.vignette.destroy();

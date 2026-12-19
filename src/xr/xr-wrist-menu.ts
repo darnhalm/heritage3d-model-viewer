@@ -20,7 +20,7 @@ import {
 
 import { lodColorCss, lodContrastTextColor } from '../lod-palette';
 import type { XrSessionMode } from './xr-controller';
-import { nextXrLang, normalizeXrLang, xrLangBadge, xrText, type XrLang } from './xr-prefs-cookie';
+import { nextXrLang, normalizeXrLang, xrLangBadge, xrText, type XrDominantHand, type XrLang } from './xr-prefs-cookie';
 
 export type XrPoiTarget = {
     id: string;
@@ -48,6 +48,7 @@ type XrWristMenuOptions = {
     onSetMrTabletop: (tabletop: boolean) => void;
     getHeightOffset: () => number;
     onSetHeightOffset: (offsetMeters: number) => void;
+    onOpenHelp: () => void;
 };
 
 type MenuHitbox = {
@@ -81,6 +82,7 @@ type MenuStateSnapshot = {
     tileLodLevel: number;
     tilesetMaxDepth: number;
     heightOffset: number;
+    dominantHand: XrDominantHand;
     handGestures: boolean;
     comfortVignette: boolean;
     vignetteStrength: number;
@@ -799,17 +801,28 @@ export class XrWristMenu {
             tmpMenuPos.copy(wPos);
             tmpWristRot.copy(wRot);
 
-            tmpWristOffset.set(-0.03 * rigScale, 0.055 * rigScale, 0.025 * rigScale);
+            const isRightWrist = leftSource.handedness === 'right';
+            tmpWristOffset.set((isRightWrist ? 0.03 : -0.03) * rigScale, 0.055 * rigScale, 0.025 * rigScale);
             tmpWristRot.transformVector(tmpWristOffset, tmpWristOffset);
             tmpMenuPos.add(tmpWristOffset);
 
-            // Orthonormal basis mapping menu (+X, +Y, +Z) -> wrist (-Z, -X, +Y), det = +1.
-            tmpMat.set([
-                0, 0, -1, 0,
-                -1, 0, 0, 0,
-                0, 1, 0, 0,
-                0, 0, 0, 1
-            ]);
+            // Orthonormal basis mapping menu (+X, +Y, +Z) -> wrist (-Z, -X, +Y) for left wrist,
+            // or (+Z, +X, +Y) for right wrist (both det = +1, watch-dial orientation).
+            if (isRightWrist) {
+                tmpMat.set([
+                    0, 0, 1, 0,
+                    1, 0, 0, 0,
+                    0, 1, 0, 0,
+                    0, 0, 0, 1
+                ]);
+            } else {
+                tmpMat.set([
+                    0, 0, -1, 0,
+                    -1, 0, 0, 0,
+                    0, 1, 0, 0,
+                    0, 0, 0, 1
+                ]);
+            }
             tmpTiltQuat.setFromMat4(tmpMat);
             tmpWristRot.mul(tmpTiltQuat);
 
@@ -1074,6 +1087,7 @@ export class XrWristMenu {
             tileLodLevel: Math.max(0, Math.round(Number(obs.get('debug.tileLodLevel') ?? 0))),
             tilesetMaxDepth: Math.max(0, Math.round(Number(obs.get('scene.tilesetMaxDepth') ?? 0))),
             heightOffset: this.opts.getHeightOffset(),
+            dominantHand: obs.get('xr.dominantHand') === 'left' ? 'left' : 'right',
             handGestures: obs.get('xr.handGestures') === true,
             comfortVignette: obs.get('xr.comfortVignette') !== false,
             vignetteStrength: Number(obs.get('xr.vignetteStrength') ?? 0.75),
@@ -1147,7 +1161,17 @@ export class XrWristMenu {
         ctx.textAlign = 'center';
         ctx.fillText(s.mode === 'mr' ? 'MR' : 'VR', 222, 38);
 
-        // Language switcher (synced with main player's ui.language: EN / RU / 中文) + Pin + Close.
+        // Help (?) + Language switcher (EN / RU / 中文) + Pin + Close.
+        this.drawChipButton(ctx, 'help', CANVAS_W - 346, 17, 44, 40, '?', false, s.accent, null, 20);
+        this.hitboxes.push({
+            id: 'help',
+            x: CANVAS_W - 346,
+            y: 17,
+            w: 44,
+            h: 40,
+            onClick: () => this.opts.onOpenHelp()
+        });
+
         this.drawChipButton(ctx, 'lang', CANVAS_W - 294, 17, 60, 40, xrLangBadge(s.lang), false, s.accent, null, 15);
         this.hitboxes.push({
             id: 'lang',
@@ -1382,6 +1406,24 @@ export class XrWristMenu {
                 s.accent,
                 () => this.opts.onSetHeightOffset(Number(clamp(s.heightOffset - 0.1, -0.8, 2.0).toFixed(1))),
                 () => this.opts.onSetHeightOffset(Number(clamp(s.heightOffset + 0.1, -0.8, 2.0).toFixed(1)))
+            );
+            y += rowH + gap;
+
+            this.drawSegmentedRow(
+                ctx,
+                'dominant-hand',
+                padX,
+                y,
+                rowW,
+                rowH,
+                'hand',
+                tr('Ведущая рука', 'Dominant Hand', '惯用手'),
+                tr('Правша', 'Right', '右手'),
+                tr('Левша', 'Left', '左手'),
+                s.dominantHand === 'right',
+                s.accent,
+                () => obs.set('xr.dominantHand', 'right'),
+                () => obs.set('xr.dominantHand', 'left')
             );
             y += rowH + gap;
         }

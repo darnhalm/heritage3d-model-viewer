@@ -1,6 +1,7 @@
 import type { Observer } from '@playcanvas/observer';
 
 export type XrLang = 'en' | 'ru' | 'zh';
+export type XrDominantHand = 'right' | 'left';
 
 const XR_PREFS_COOKIE = 'model-viewer-xr-prefs-v1';
 const XR_PREFS_COOKIE_MAX_AGE = 60 * 60 * 24 * 365;
@@ -20,6 +21,7 @@ type SerializedXrPrefs = {
     lf?: number;
     mp?: number;
     sp?: number;
+    dh?: string;
 };
 
 let lastSavedCookieValue: string | null = null;
@@ -126,6 +128,9 @@ export const loadXrPrefsCookie = (observer: Observer): XrExtraPrefs => {
         if (parsed.sp === 0 || parsed.sp === 1) {
             observer.set('xr.showPois', parsed.sp === 1);
         }
+        if (parsed.dh === 'left' || parsed.dh === 'right') {
+            observer.set('xr.dominantHand', parsed.dh);
+        }
         if (typeof parsed.ho === 'number' && Number.isFinite(parsed.ho)) {
             defaults.heightOffset = Number(clamp(parsed.ho, -0.8, 2.0).toFixed(1));
         }
@@ -157,7 +162,8 @@ export const saveXrPrefsCookie = (observer: Observer, extra: XrExtraPrefs) => {
             hg: observer.get('xr.handGestures') === true ? 1 : 0,
             lf: observer.get('xr.lodFade') !== false ? 1 : 0,
             mp: extra.mapEnabled ? 1 : 0,
-            sp: observer.get('xr.showPois') !== false ? 1 : 0
+            sp: observer.get('xr.showPois') !== false ? 1 : 0,
+            dh: observer.get('xr.dominantHand') === 'left' ? 'left' : 'right'
         };
         const encoded = encodeURIComponent(JSON.stringify(payload));
         if (encoded === lastSavedCookieValue) return;
