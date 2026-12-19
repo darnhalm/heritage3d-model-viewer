@@ -2321,7 +2321,11 @@ export class TileManager {
      * @returns Порог в пикселях: базовый, загрублённый под нехватку памяти.
      */
     private errorTarget(): number {
-        return this.options.errorTarget * this.errorTargetScale;
+        // In stereo WebXR (2 eyes at 72-90 Hz on standalone Quest GPU), relax the SSE
+        // threshold so draw calls stay within the 72+ FPS budget and ASW reprojection
+        // does not kick in. Desktop (xrFrustums.length === 0) is untouched.
+        const xrScale = this.xrFrustums.length > 0 ? 1.75 : 1;
+        return this.options.errorTarget * this.errorTargetScale * xrScale;
     }
 
     /**

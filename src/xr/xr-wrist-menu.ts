@@ -1080,7 +1080,7 @@ export class XrWristMenu {
             tileStats,
             tileLodColor: Boolean(obs.get('debug.tileLodColor')),
             tileDebug: Boolean(obs.get('debug.tileDebug')),
-            tileLodFade: obs.get('xr.lodFade') === true,
+            tileLodFade: obs.get('xr.lodFade') !== false,
             tileDebugMode: obs.get('debug.tileDebugMode') === 'resolution' ?
                 'resolution' :
                 (obs.get('debug.tileDebugMode') === 'quality' ? 'quality' : 'lod'),
