@@ -215,18 +215,22 @@ const drawHandGestureGlow = (
  * @param handSource - Off-hand XR input source.
  * @param headPos - World-space headset camera position.
  * @param rigScale - Active XR rig scale (scene units per physical meter).
+ * @param prevDir - Previous frame's walk direction for release hysteresis.
  * @returns -1 (forward), +1 (backward), or 0 (idle).
  */
 const readHandPinchWalk = (
     handSource: XrInputSource | null,
     headPos: Vec3,
-    rigScale: number
+    rigScale: number,
+    prevDir: number
 ): number => {
     const hand = handSource?.hand;
     if (!hand || !hand.tracking) return 0;
 
     const thumb = hand.getJointById('thumb-tip')?.getPosition();
     const index = hand.getJointById('index-finger-tip')?.getPosition();
+    const middle = hand.getJointById('middle-finger-tip')?.getPosition();
+    const ring = hand.getJointById('ring-finger-tip')?.getPosition();
     const pinky = hand.getJointById('pinky-finger-tip')?.getPosition();
     const wrist = hand.getJointById('wrist');
     if (!thumb || !index || !pinky || !wrist) return 0;
@@ -245,8 +249,19 @@ const readHandPinchWalk = (
     }
 
     const invScale = 1 / Math.max(1e-4, rigScale);
-    const indexPinched = thumb.distance(index) * invScale < 0.026;
-    const pinkyPinched = thumb.distance(pinky) * invScale < 0.032;
+    const indexDist = thumb.distance(index) * invScale;
+    const pinkyDist = thumb.distance(pinky) * invScale;
+    const middleClose = !!middle && thumb.distance(middle) * invScale < 0.022;
+    const ringClose = !!ring && thumb.distance(ring) * invScale < 0.022;
+
+    // Reject relaxed/curled fists where middle or ring finger also touches the thumb.
+    if (middleClose && ringClose) return 0;
+
+    // Tight physical-contact engage thresholds with hysteresis on release to prevent jitter.
+    const indexThreshold = prevDir < 0 ? 0.022 : 0.016;
+    const pinkyThreshold = prevDir > 0 ? 0.025 : 0.019;
+    const indexPinched = indexDist < indexThreshold && !ringClose;
+    const pinkyPinched = pinkyDist < pinkyThreshold && !middleClose;
 
     if (indexPinched && !pinkyPinched) return -1;
     if (pinkyPinched && !indexPinched) return 1;
@@ -297,6 +312,8 @@ export class XrSessionController {
     private pendingMode: XrSessionMode | null = null;
 
     private snapReady = true;
+
+    private lastHandWalkDir = 0;
 
     private wasTriggerHeld = false;
 
@@ -913,13 +930,16 @@ export class XrSessionController {
                 walkAmount = Math.min(1, stickMag * (sprinting ? 1.15 : 1));
                 this.applyWalkStep(moveStick.x, moveStick.y, moveSpeed * units * stepDt, units);
             } else if (offHandSource?.hand && this.opts.observer.get('xr.handGestures') === true) {
-                const handWalkY = readHandPinchWalk(offHandSource, this.opts.camera.getPosition(), rigScale);
+                const handWalkY = readHandPinchWalk(offHandSource, this.opts.camera.getPosition(), rigScale, this.lastHandWalkDir);
+                this.lastHandWalkDir = handWalkY;
                 readThemeAccentColor(this.opts.observer.get('theme.primaryColor'), tmpGestureColor);
                 drawHandGestureGlow(this.opts.app, offHandSource, handWalkY, this.opts.camera.forward, rigScale, tmpGestureColor);
                 if (handWalkY !== 0) {
                     walkAmount = 0.85;
                     this.applyWalkStep(0, handWalkY, baseSpeed * units * stepDt, units);
                 }
+            } else {
+                this.lastHandWalkDir = 0;
             }
         }
 
