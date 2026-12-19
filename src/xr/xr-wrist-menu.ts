@@ -83,6 +83,7 @@ type MenuStateSnapshot = {
     tilesetMaxDepth: number;
     heightOffset: number;
     dominantHand: XrDominantHand;
+    haze: boolean;
     handGestures: boolean;
     comfortVignette: boolean;
     vignetteStrength: number;
@@ -1088,6 +1089,7 @@ export class XrWristMenu {
             tilesetMaxDepth: Math.max(0, Math.round(Number(obs.get('scene.tilesetMaxDepth') ?? 0))),
             heightOffset: this.opts.getHeightOffset(),
             dominantHand: obs.get('xr.dominantHand') === 'left' ? 'left' : 'right',
+            haze: obs.get('xr.haze') === true,
             handGestures: obs.get('xr.handGestures') === true,
             comfortVignette: obs.get('xr.comfortVignette') !== false,
             vignetteStrength: Number(obs.get('xr.vignetteStrength') ?? 0.75),
@@ -1451,6 +1453,23 @@ export class XrWristMenu {
 
         // Section 2: Scene & Sky.
         y = this.drawSectionLabel(ctx, padX, y, tr('СЦЕНА И НЕБО', 'SCENE & SKY', '场景与天空'));
+
+        if (s.mode === 'vr') {
+            this.drawSwitchRow(
+                ctx,
+                'vr-haze',
+                padX,
+                y,
+                rowW,
+                rowH,
+                'blur',
+                tr('Атмосферная дымка', 'Atmospheric Haze', '大气薄雾'),
+                s.haze,
+                s.accent,
+                () => obs.set('xr.haze', !s.haze)
+            );
+            y += rowH + gap;
+        }
 
         if (!s.hasGsplat) {
             this.drawSegmentedRow(

@@ -22,6 +22,7 @@ type SerializedXrPrefs = {
     mp?: number;
     sp?: number;
     dh?: string;
+    hz?: number;
 };
 
 let lastSavedCookieValue: string | null = null;
@@ -131,6 +132,9 @@ export const loadXrPrefsCookie = (observer: Observer): XrExtraPrefs => {
         if (parsed.dh === 'left' || parsed.dh === 'right') {
             observer.set('xr.dominantHand', parsed.dh);
         }
+        if (parsed.hz === 0 || parsed.hz === 1) {
+            observer.set('xr.haze', parsed.hz === 1);
+        }
         if (typeof parsed.ho === 'number' && Number.isFinite(parsed.ho)) {
             defaults.heightOffset = Number(clamp(parsed.ho, -0.8, 2.0).toFixed(1));
         }
@@ -163,7 +167,8 @@ export const saveXrPrefsCookie = (observer: Observer, extra: XrExtraPrefs) => {
             lf: observer.get('xr.lodFade') !== false ? 1 : 0,
             mp: extra.mapEnabled ? 1 : 0,
             sp: observer.get('xr.showPois') !== false ? 1 : 0,
-            dh: observer.get('xr.dominantHand') === 'left' ? 'left' : 'right'
+            dh: observer.get('xr.dominantHand') === 'left' ? 'left' : 'right',
+            hz: observer.get('xr.haze') === true ? 1 : 0
         };
         const encoded = encodeURIComponent(JSON.stringify(payload));
         if (encoded === lastSavedCookieValue) return;

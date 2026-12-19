@@ -1,6 +1,8 @@
 import type { Observer } from '@playcanvas/observer';
 import {
     DEVICETYPE_WEBGL2,
+    FOG_EXP2,
+    FOG_NONE,
     LAYERID_SKYBOX,
     XRHAND_LEFT,
     XRHAND_RIGHT,
@@ -308,6 +310,12 @@ export class XrSessionController {
 
     private savedWrapperBg = '';
 
+    private savedFogType: string = FOG_NONE;
+
+    private savedFogDensity = 0;
+
+    private savedFogColor = new Color(0, 0, 0);
+
     private disposed = false;
 
     private readonly xrPrefObserverHandle: { unbind: () => void } | null = null;
@@ -341,6 +349,9 @@ export class XrSessionController {
         };
         this.xrPrefObserverHandle = opts.observer.on('*:set', (path: string) => {
             if (path.startsWith('xr.')) persistPrefs();
+            if (path === 'xr.haze' || path === 'skybox.value' || path === 'skybox.background') {
+                this.syncVrHaze();
+            }
         });
         // Create wrist menu before vignette so the menu layer renders above scene walls
         // while the comfort vignette still overlays everything during turns.
@@ -603,6 +614,11 @@ export class XrSessionController {
         const wrapper = document.getElementById('canvas-wrapper');
         this.savedWrapperBg = wrapper?.style.backgroundColor ?? '';
 
+        const fog = this.opts.app.scene.fog;
+        this.savedFogType = fog.type;
+        this.savedFogDensity = fog.density;
+        this.savedFogColor.copy(fog.color);
+
         if (mode === 'mr') {
             if (skyboxLayer) skyboxLayer.enabled = false;
             if (cam) cam.clearColor = new Color(0, 0, 0, 0);
@@ -611,7 +627,36 @@ export class XrSessionController {
             this.syncVrSkyClearColor();
         }
 
+        this.syncVrHaze();
         this.syncXrClipPlanes();
+    }
+
+    private syncVrHaze() {
+        const fog = this.opts.app.scene.fog;
+        if (this.activeMode !== 'vr' || this.opts.observer.get('xr.haze') !== true) {
+            fog.type = this.savedFogType;
+            fog.density = this.savedFogDensity;
+            fog.color.copy(this.savedFogColor);
+            return;
+        }
+        const units = 1 / Math.max(1e-6, this.opts.getMetersPerSceneUnit());
+        fog.type = FOG_EXP2;
+        fog.density = 0.0045 / units;
+
+        const skyboxBg = String(this.opts.observer.get('skybox.background') ?? 'Solid Color');
+        const skyboxVal = String(this.opts.observer.get('skybox.value') ?? '').toLowerCase();
+        if (skyboxBg === 'Solid Color' || skyboxVal === 'none' || !skyboxVal) {
+            const bg = this.opts.observer.get('skybox.backgroundColor') as { r?: number; g?: number; b?: number } | undefined;
+            fog.color.set(
+                Number.isFinite(bg?.r) ? Number(bg!.r) : 0.65,
+                Number.isFinite(bg?.g) ? Number(bg!.g) : 0.65,
+                Number.isFinite(bg?.b) ? Number(bg!.b) : 0.65
+            );
+        } else if (skyboxVal.includes('palmyra')) {
+            fog.color.set(0.78, 0.72, 0.63);
+        } else {
+            fog.color.set(0.73, 0.77, 0.82);
+        }
     }
 
     private syncVrSkyClearColor() {
@@ -641,6 +686,10 @@ export class XrSessionController {
         if (wrapper) {
             wrapper.style.backgroundColor = this.savedWrapperBg;
         }
+        const fog = this.opts.app.scene.fog;
+        fog.type = this.savedFogType;
+        fog.density = this.savedFogDensity;
+        fog.color.copy(this.savedFogColor);
     }
 
     private resetRigTransform() {
