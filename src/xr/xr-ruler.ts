@@ -18,6 +18,7 @@ import {
     type XrInputSource
 } from 'playcanvas';
 
+import { normalizeXrLang, xrText, type XrLang } from './xr-prefs-cookie';
 import type { WalkSurfaceProbeFn } from './xr-teleport';
 
 const LABEL_W = 320;
@@ -59,14 +60,14 @@ const parseCssToColor = (css: string, out: Color) => {
     out.set(1, 0.2, 0, 1);
 };
 
-const formatDistance = (meters: number, ru: boolean): string => {
+const formatDistance = (meters: number, lang: XrLang): string => {
     if (meters < 1) {
-        return `${(meters * 100).toFixed(1)} ${ru ? 'см' : 'cm'}`;
+        return `${(meters * 100).toFixed(1)} ${xrText(lang, 'см', 'cm', '厘米')}`;
     }
     if (meters < 100) {
-        return `${meters.toFixed(2)} ${ru ? 'м' : 'm'}`;
+        return `${meters.toFixed(2)} ${xrText(lang, 'м', 'm', '米')}`;
     }
-    return `${meters.toFixed(1)} ${ru ? 'м' : 'm'}`;
+    return `${meters.toFixed(1)} ${xrText(lang, 'м', 'm', '米')}`;
 };
 
 /**
@@ -351,9 +352,9 @@ export class XrRulerTool {
     }
 
     private updateLabel(a: Vec3, b: Vec3, distMeters: number, rigScale: number) {
-        const ru = this.observer.get('ui.language') !== 'en';
+        const lang = normalizeXrLang(this.observer.get('ui.language'));
         const accent = parseAccent(this.observer.get('theme.primaryColor'));
-        const text = formatDistance(distMeters, ru);
+        const text = formatDistance(distMeters, lang);
         const key = `${text}|${accent}`;
         if (key !== this.lastLabelKey) {
             this.lastLabelKey = key;

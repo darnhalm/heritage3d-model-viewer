@@ -24,6 +24,7 @@ import {
     type XrInputSource
 } from 'playcanvas';
 
+import { normalizeXrLang, xrText } from './xr-prefs-cookie';
 import type { WalkSurfaceProbeFn } from './xr-teleport';
 import type { XrPoiTarget } from './xr-wrist-menu';
 
@@ -764,7 +765,7 @@ export class XrLookDownMap {
         flatFwd: Vec3,
         metersPerSceneUnit: number
     ) {
-        const ru = this.observer.get('ui.language') !== 'en';
+        const lang = normalizeXrLang(this.observer.get('ui.language'));
         const accent = parseAccent(this.observer.get('theme.primaryColor'));
         const hasPhoto = this.captureState === 'done';
 
@@ -786,13 +787,13 @@ export class XrLookDownMap {
         ctx.fillStyle = PCUI_TEXT_PRIMARY;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
-        ctx.fillText(ru ? 'КАРТА МЕСТНОСТИ' : 'FIELD MAP', 38, 34);
+        ctx.fillText(xrText(lang, 'КАРТА МЕСТНОСТИ', 'FIELD MAP', '地形地图'), 38, 34);
 
         const spanMeters = (this.mapMaxX - this.mapMinX) * metersPerSceneUnit;
         ctx.font = '600 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
         ctx.fillStyle = PCUI_TEXT_SECONDARY;
         ctx.textAlign = 'right';
-        ctx.fillText(`${spanMeters.toFixed(0)} ${ru ? 'м' : 'm'}`, MAP_CANVAS_SIZE - 24, 34);
+        ctx.fillText(`${spanMeters.toFixed(0)} ${xrText(lang, 'м', 'm', '米')}`, MAP_CANVAS_SIZE - 24, 34);
 
         if (hasPhoto) {
             ctx.clearRect(MAP_PLOT_LEFT, MAP_PLOT_TOP, MAP_PLOT_INNER, MAP_PLOT_INNER);
@@ -915,7 +916,7 @@ export class XrLookDownMap {
 
                     if ((showTitles || isHovered) && title) {
                         const shortTitle = title.length > 18 ? `${title.slice(0, 17)}…` : title;
-                        const labelText = isHovered ? `${shortTitle} · ${ru ? 'Телепорт' : 'Go'}` : shortTitle;
+                        const labelText = isHovered ? `${shortTitle} · ${xrText(lang, 'Телепорт', 'Go', '传送')}` : shortTitle;
                         ctx.font = `${isHovered ? '700' : '600'} 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
                         const tw = ctx.measureText(labelText).width + 12;
                         const tx = Math.min(MAP_PLOT_LEFT + MAP_PLOT_INNER - tw - 4, pt.x + radius + 5);

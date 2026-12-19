@@ -20,6 +20,7 @@ import {
 
 import { XrHandsVisuals } from './xr-hands';
 import { XrLookDownMap } from './xr-map';
+import { loadXrPrefsCookie, saveXrPrefsCookie } from './xr-prefs-cookie';
 import { XrRulerTool } from './xr-ruler';
 import { XrTeleportHelper, type WalkSurfaceProbeFn } from './xr-teleport';
 import { XrComfortVignette } from './xr-vignette';
@@ -219,6 +220,8 @@ export class XrSessionController {
 
     private disposed = false;
 
+    private readonly xrPrefObserverHandle: { unbind: () => void } | null = null;
+
     constructor(opts: XrControllerOptions) {
         this.opts = opts;
         this.hands = new XrHandsVisuals(opts.app, opts.camera);
@@ -230,6 +233,18 @@ export class XrSessionController {
             opts.getCoarsestTileEntities,
             poi => this.jumpToPoi(poi)
         );
+        const restoredPrefs = loadXrPrefsCookie(opts.observer);
+        this.heightOffsetMeters = restoredPrefs.heightOffset;
+        this.lookDownMap.setActive(restoredPrefs.mapEnabled);
+        const persistPrefs = () => {
+            saveXrPrefsCookie(this.opts.observer, {
+                heightOffset: this.heightOffsetMeters,
+                mapEnabled: this.lookDownMap.active
+            });
+        };
+        this.xrPrefObserverHandle = opts.observer.on('*:set', (path: string) => {
+            if (path.startsWith('xr.')) persistPrefs();
+        });
         // Create wrist menu before vignette so the menu layer renders above scene walls
         // while the comfort vignette still overlays everything during turns.
         this.wristMenu = new XrWristMenu({
@@ -253,7 +268,10 @@ export class XrSessionController {
             onToggleRuler: () => this.ruler.setActive(!this.ruler.active),
             onClearRuler: () => this.ruler.clearMeasurement(),
             isMapEnabled: () => this.lookDownMap.active,
-            onToggleMap: () => this.lookDownMap.setActive(!this.lookDownMap.active),
+            onToggleMap: () => {
+                this.lookDownMap.setActive(!this.lookDownMap.active);
+                persistPrefs();
+            },
             isMrTabletop: () => this.mrTabletop,
             onSetMrTabletop: (tabletop: boolean) => {
                 if (this.mrTabletop === tabletop) return;
@@ -278,6 +296,7 @@ export class XrSessionController {
                     const pos = this.opts.vrOrigin.getPosition();
                     this.opts.vrOrigin.setPosition(pos.x, pos.y + delta * units, pos.z);
                 }
+                persistPrefs();
             }
         });
         this.vignette = new XrComfortVignette(opts.app, opts.camera);
@@ -922,6 +941,7 @@ export class XrSessionController {
             this.end();
         }
         this.disposed = true;
+        this.xrPrefObserverHandle?.unbind();
         this.hands.destroy();
         this.ruler.destroy();
         this.lookDownMap.destroy();

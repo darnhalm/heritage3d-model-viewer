@@ -1,0 +1,165 @@
+import type { Observer } from '@playcanvas/observer';
+
+export type XrLang = 'en' | 'ru' | 'zh';
+
+const XR_PREFS_COOKIE = 'model-viewer-xr-prefs-v1';
+const XR_PREFS_COOKIE_MAX_AGE = 60 * 60 * 24 * 365;
+
+export type XrExtraPrefs = {
+    heightOffset: number;
+    mapEnabled: boolean;
+};
+
+type SerializedXrPrefs = {
+    v?: number;
+    vs?: number;
+    tm?: string;
+    ms?: number;
+    ho?: number;
+    hg?: number;
+    lf?: number;
+    mp?: number;
+};
+
+let lastSavedCookieValue: string | null = null;
+
+const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
+
+/**
+ * Normalize the viewer's `ui.language` value to one of the supported XR languages.
+ *
+ * @param raw - Raw language code from `observer.get('ui.language')`.
+ * @returns Normalized `'en' | 'ru' | 'zh'` language code.
+ */
+export const normalizeXrLang = (raw: unknown): XrLang => {
+    if (raw === 'en' || raw === 'ru' || raw === 'zh') return raw;
+    return 'en';
+};
+
+/**
+ * Return the next language in the viewer's language cycle (`en -> ru -> zh -> en`).
+ *
+ * @param current - Active language code.
+ * @returns Next language code.
+ */
+export const nextXrLang = (current: XrLang): XrLang => {
+    if (current === 'en') return 'ru';
+    if (current === 'ru') return 'zh';
+    return 'en';
+};
+
+/**
+ * Short display badge for the XR header language switcher.
+ *
+ * @param lang - Active language code.
+ * @returns Compact button label.
+ */
+export const xrLangBadge = (lang: XrLang): string => {
+    if (lang === 'ru') return 'RU';
+    if (lang === 'zh') return '中文';
+    return 'EN';
+};
+
+/**
+ * Pick localized text for the active XR language.
+ *
+ * @param lang - Active language code.
+ * @param ru - Russian label.
+ * @param en - English label.
+ * @param zh - Chinese label.
+ * @returns Localized string.
+ */
+export const xrText = (lang: XrLang, ru: string, en: string, zh: string): string => {
+    if (lang === 'ru') return ru;
+    if (lang === 'zh') return zh;
+    return en;
+};
+
+const readCookie = (name: string): string | undefined => {
+    if (typeof document === 'undefined' || !document.cookie) return undefined;
+    const prefix = `${name}=`;
+    return document.cookie
+    .split(';')
+    .map(part => part.trim())
+    .find(part => part.startsWith(prefix))
+    ?.slice(prefix.length);
+};
+
+/**
+ * Load persisted headset XR preferences from browser cookies into the observer
+ * and return controller-owned fields (`heightOffset`, `mapEnabled`).
+ *
+ * @param observer - Viewer observer instance.
+ * @returns Restored controller-owned XR preferences.
+ */
+export const loadXrPrefsCookie = (observer: Observer): XrExtraPrefs => {
+    const defaults: XrExtraPrefs = {
+        heightOffset: 0,
+        mapEnabled: true
+    };
+    try {
+        const raw = readCookie(XR_PREFS_COOKIE);
+        if (!raw) return defaults;
+        lastSavedCookieValue = raw;
+        const parsed = JSON.parse(decodeURIComponent(raw)) as SerializedXrPrefs;
+        if (!parsed || typeof parsed !== 'object') return defaults;
+
+        if (parsed.v === 0 || parsed.v === 1) {
+            observer.set('xr.comfortVignette', parsed.v === 1);
+        }
+        if (typeof parsed.vs === 'number' && Number.isFinite(parsed.vs)) {
+            observer.set('xr.vignetteStrength', Number(clamp(parsed.vs, 0.2, 1.0).toFixed(2)));
+        }
+        if (parsed.tm === 'smooth' || parsed.tm === 'snap') {
+            observer.set('xr.turnMode', parsed.tm);
+        }
+        if (typeof parsed.ms === 'number' && Number.isFinite(parsed.ms)) {
+            observer.set('xr.moveSpeed', Number(clamp(parsed.ms, 0.6, 5.0).toFixed(1)));
+        }
+        if (parsed.hg === 0 || parsed.hg === 1) {
+            observer.set('xr.handGestures', parsed.hg === 1);
+        }
+        if (parsed.lf === 0 || parsed.lf === 1) {
+            observer.set('xr.lodFade', parsed.lf === 1);
+        }
+        if (typeof parsed.ho === 'number' && Number.isFinite(parsed.ho)) {
+            defaults.heightOffset = Number(clamp(parsed.ho, -0.8, 2.0).toFixed(1));
+        }
+        if (parsed.mp === 0 || parsed.mp === 1) {
+            defaults.mapEnabled = parsed.mp === 1;
+        }
+    } catch {
+        // Ignore malformed or unavailable cookies.
+    }
+    return defaults;
+};
+
+/**
+ * Persist user XR preferences in a compact, versioned browser cookie on the headset.
+ * Deduplicates identical values to avoid redundant cookie writes.
+ *
+ * @param observer - Viewer observer instance.
+ * @param extra - Controller-owned preferences (`heightOffset`, `mapEnabled`).
+ */
+export const saveXrPrefsCookie = (observer: Observer, extra: XrExtraPrefs) => {
+    try {
+        if (typeof document === 'undefined') return;
+        const payload: SerializedXrPrefs = {
+            v: observer.get('xr.comfortVignette') !== false ? 1 : 0,
+            vs: Number(clamp(Number(observer.get('xr.vignetteStrength') ?? 0.75), 0.2, 1.0).toFixed(2)),
+            tm: observer.get('xr.turnMode') === 'snap' ? 'snap' : 'smooth',
+            ms: Number(clamp(Number(observer.get('xr.moveSpeed') ?? 1.8), 0.6, 5.0).toFixed(1)),
+            ho: Number(clamp(extra.heightOffset, -0.8, 2.0).toFixed(1)),
+            hg: observer.get('xr.handGestures') === true ? 1 : 0,
+            lf: observer.get('xr.lodFade') !== false ? 1 : 0,
+            mp: extra.mapEnabled ? 1 : 0
+        };
+        const encoded = encodeURIComponent(JSON.stringify(payload));
+        if (encoded === lastSavedCookieValue) return;
+        const secureSuffix = typeof window !== 'undefined' && window.location.protocol === 'https:' ? '; Secure' : '';
+        document.cookie = `${XR_PREFS_COOKIE}=${encoded}; Max-Age=${XR_PREFS_COOKIE_MAX_AGE}; Path=/; SameSite=Lax${secureSuffix}`;
+        lastSavedCookieValue = encoded;
+    } catch {
+        // Cookies unavailable (e.g. sandboxed iframe).
+    }
+};

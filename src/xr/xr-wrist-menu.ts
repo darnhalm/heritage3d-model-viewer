@@ -20,6 +20,7 @@ import {
 
 import { lodColorCss, lodContrastTextColor } from '../lod-palette';
 import type { XrSessionMode } from './xr-controller';
+import { nextXrLang, normalizeXrLang, xrLangBadge, xrText, type XrLang } from './xr-prefs-cookie';
 
 export type XrPoiTarget = {
     id: string;
@@ -59,7 +60,7 @@ type MenuHitbox = {
 };
 
 type MenuStateSnapshot = {
-    lang: 'ru' | 'en';
+    lang: XrLang;
     accent: string;
     mode: XrSessionMode;
     pinned: boolean;
@@ -963,7 +964,7 @@ export class XrWristMenu {
 
     private readSnapshot(mode: XrSessionMode): MenuStateSnapshot {
         const obs = this.opts.observer;
-        const lang = obs.get('ui.language') === 'en' ? 'en' : 'ru';
+        const lang = normalizeXrLang(obs.get('ui.language'));
         const accent = parseAccentColor(obs.get('theme.primaryColor'));
 
         let representations: Array<{ id: string; label: string }> = [];
@@ -1102,7 +1103,7 @@ export class XrWristMenu {
 
     private renderMenu(s: MenuStateSnapshot) {
         const ctx = this.ctx;
-        const ru = s.lang === 'ru';
+        const tr = (ru: string, en: string, zh: string) => xrText(s.lang, ru, en, zh);
         const obs = this.opts.observer;
         const rigScale = this.lastRigScale;
 
@@ -1144,8 +1145,18 @@ export class XrWristMenu {
         ctx.textAlign = 'center';
         ctx.fillText(s.mode === 'mr' ? 'MR' : 'VR', 222, 38);
 
-        // Pin / Wrist button + Close icon button.
-        const pinLabel = s.pinned ? (ru ? 'На руку' : 'Wrist') : (ru ? 'Закрепить' : 'Pin 2D');
+        // Language switcher (synced with main player's ui.language: EN / RU / 中文) + Pin + Close.
+        this.drawChipButton(ctx, 'lang', CANVAS_W - 294, 17, 60, 40, xrLangBadge(s.lang), false, s.accent, null, 15);
+        this.hitboxes.push({
+            id: 'lang',
+            x: CANVAS_W - 294,
+            y: 17,
+            w: 60,
+            h: 40,
+            onClick: () => obs.set('ui.language', nextXrLang(s.lang))
+        });
+
+        const pinLabel = s.pinned ? tr('На руку', 'Wrist', '手腕') : tr('Закрепить', 'Pin 2D', '固定');
         this.drawChipButton(ctx, 'pin', CANVAS_W - 226, 17, 148, 40, pinLabel, s.pinned, s.accent, 'pin', 16);
         this.hitboxes.push({
             id: 'pin',
@@ -1199,7 +1210,7 @@ export class XrWristMenu {
             tileW,
             tileH,
             'straighten',
-            s.hasRulerMeasurement && !s.rulerActive ? (ru ? 'Сброс м' : 'Clear m') : (ru ? 'Линейка' : 'Ruler'),
+            s.hasRulerMeasurement && !s.rulerActive ? tr('Сброс м', 'Clear m', '清除测量') : tr('Линейка', 'Ruler', '标尺'),
             s.rulerActive,
             s.accent,
             () => {
@@ -1219,7 +1230,7 @@ export class XrWristMenu {
             tileW,
             tileH,
             'map',
-            ru ? 'Карта' : 'Map',
+            tr('Карта', 'Map', '地图'),
             s.mapEnabled,
             s.accent,
             () => this.opts.onToggleMap()
@@ -1233,7 +1244,7 @@ export class XrWristMenu {
             tileW,
             tileH,
             'vignette',
-            ru ? 'Затемнение' : 'Vignette',
+            tr('Затемнение', 'Vignette', '防晕暗角'),
             s.comfortVignette,
             s.accent,
             () => obs.set('xr.comfortVignette', !s.comfortVignette)
@@ -1247,7 +1258,7 @@ export class XrWristMenu {
             tileW,
             tileH,
             'sky',
-            isHdriSky ? 'HDRI' : (ru ? 'Цвет' : 'Color'),
+            isHdriSky ? 'HDRI' : tr('Цвет', 'Color', '纯色'),
             isHdriSky,
             s.accent,
             () => {
@@ -1273,7 +1284,7 @@ export class XrWristMenu {
             tileW,
             tileH,
             'hand',
-            ru ? 'Жесты' : 'Gestures',
+            tr('Жесты', 'Gestures', '手势'),
             s.handGestures,
             s.accent,
             () => obs.set('xr.handGestures', !s.handGestures)
@@ -1282,7 +1293,7 @@ export class XrWristMenu {
         y += tileH + 14;
 
         // Section 1: Movement & Comfort.
-        y = this.drawSectionLabel(ctx, padX, y, ru ? 'ПЕРЕДВИЖЕНИЕ И КОМФОРТ' : 'MOVEMENT & COMFORT');
+        y = this.drawSectionLabel(ctx, padX, y, tr('ПЕРЕДВИЖЕНИЕ И КОМФОРТ', 'MOVEMENT & COMFORT', '移动与舒适度'));
 
         if (s.mode === 'mr') {
             this.drawSegmentedRow(
@@ -1293,8 +1304,8 @@ export class XrWristMenu {
                 rowW,
                 rowH,
                 'cube',
-                ru ? 'Режим MR' : 'MR View',
-                ru ? 'Макет' : 'Tabletop',
+                tr('Режим MR', 'MR View', 'MR 模式'),
+                tr('Макет', 'Tabletop', '桌面模型'),
                 '1:1',
                 s.mrTabletop,
                 s.accent,
@@ -1313,7 +1324,7 @@ export class XrWristMenu {
                 rowW,
                 rowH,
                 'vignette',
-                ru ? 'Сила затемнения' : 'Vignette Strength',
+                tr('Сила затемнения', 'Vignette Strength', '暗角强度'),
                 `${Math.round(s.vignetteStrength * 100)}%`,
                 s.accent,
                 () => obs.set('xr.vignetteStrength', Number(clamp(s.vignetteStrength - 0.15, 0.2, 1.0).toFixed(2))),
@@ -1329,9 +1340,9 @@ export class XrWristMenu {
                 rowW,
                 rowH,
                 'turn',
-                ru ? 'Поворот' : 'Turn Mode',
-                ru ? 'Плавный' : 'Smooth',
-                ru ? 'Шаг' : 'Snap',
+                tr('Поворот', 'Turn Mode', '转向方式'),
+                tr('Плавный', 'Smooth', '平滑'),
+                tr('Шаг', 'Snap', '分段'),
                 s.turnMode === 'smooth',
                 s.accent,
                 () => obs.set('xr.turnMode', 'smooth'),
@@ -1347,15 +1358,15 @@ export class XrWristMenu {
                 rowW,
                 rowH,
                 'walk',
-                ru ? 'Скорость ходьбы' : 'Walk Speed',
-                `${s.moveSpeed.toFixed(1)} ${ru ? 'м/с' : 'm/s'}`,
+                tr('Скорость ходьбы', 'Walk Speed', '移动速度'),
+                `${s.moveSpeed.toFixed(1)} ${tr('м/с', 'm/s', '米/秒')}`,
                 s.accent,
                 () => obs.set('xr.moveSpeed', Number(clamp(s.moveSpeed - 0.4, 0.6, 5.0).toFixed(1))),
                 () => obs.set('xr.moveSpeed', Number(clamp(s.moveSpeed + 0.4, 0.6, 5.0).toFixed(1)))
             );
             y += rowH + gap;
 
-            const heightStr = `${s.heightOffset >= 0 ? '+' : ''}${s.heightOffset.toFixed(1)} ${ru ? 'м' : 'm'}`;
+            const heightStr = `${s.heightOffset >= 0 ? '+' : ''}${s.heightOffset.toFixed(1)} ${tr('м', 'm', '米')}`;
             this.drawStepperRow(
                 ctx,
                 'height-offset',
@@ -1364,7 +1375,7 @@ export class XrWristMenu {
                 rowW,
                 rowH,
                 'height',
-                ru ? 'Рост (смещение)' : 'Height Offset',
+                tr('Рост (смещение)', 'Height Offset', '身高偏移'),
                 heightStr,
                 s.accent,
                 () => this.opts.onSetHeightOffset(Number(clamp(s.heightOffset - 0.1, -0.8, 2.0).toFixed(1))),
@@ -1382,7 +1393,7 @@ export class XrWristMenu {
                 rowW,
                 rowH,
                 'tiles',
-                ru ? 'Отладка тайлов' : 'Tiles Debug',
+                tr('Отладка тайлов', 'Tiles Debug', '瓦片调试'),
                 s.showLodStrip,
                 s.accent,
                 () => {
@@ -1395,7 +1406,7 @@ export class XrWristMenu {
         }
 
         // Section 2: Scene & Sky.
-        y = this.drawSectionLabel(ctx, padX, y, ru ? 'СЦЕНА И НЕБО' : 'SCENE & SKY');
+        y = this.drawSectionLabel(ctx, padX, y, tr('СЦЕНА И НЕБО', 'SCENE & SKY', '场景与天空'));
 
         if (!s.hasGsplat) {
             this.drawSegmentedRow(
@@ -1406,9 +1417,9 @@ export class XrWristMenu {
                 rowW,
                 rowH,
                 'clay',
-                ru ? 'Рендер' : 'Shading',
-                ru ? 'Финал' : 'Final',
-                ru ? 'Глина' : 'Clay',
+                tr('Рендер', 'Shading', '着色模式'),
+                tr('Финал', 'Final', '最终'),
+                tr('Глина', 'Clay', '白模'),
                 s.renderMode !== 'clay',
                 s.accent,
                 () => obs.set('debug.renderMode', 'default'),
@@ -1426,7 +1437,7 @@ export class XrWristMenu {
                 rowW,
                 rowH,
                 'light',
-                ru ? 'Направленный свет' : 'Scene Light',
+                tr('Направленный свет', 'Scene Light', '场景灯光'),
                 s.lightEnabled,
                 s.accent,
                 () => obs.set('light.enabled', !s.lightEnabled)
@@ -1442,7 +1453,7 @@ export class XrWristMenu {
                     rowW,
                     rowH,
                     'light',
-                    ru ? 'Яркость света' : 'Light Intensity',
+                    tr('Яркость света', 'Light Intensity', '光照强度'),
                     s.lightIntensity.toFixed(2),
                     s.accent,
                     () => obs.set('light.intensity', Number(clamp(s.lightIntensity - 0.25, 0, 5).toFixed(2))),
@@ -1471,7 +1482,7 @@ export class XrWristMenu {
                 rowW,
                 rowH,
                 'sky',
-                ru ? 'Карта HDRI' : 'HDRI Map',
+                tr('Карта HDRI', 'HDRI Map', 'HDRI 天空'),
                 currentSky.t,
                 s.accent,
                 () => selectSky(idx - 1),
@@ -1490,7 +1501,7 @@ export class XrWristMenu {
                     rowW,
                     rowH,
                     'blur',
-                    ru ? 'Размытие неба' : 'Sky Blur',
+                    tr('Размытие неба', 'Sky Blur', '天空模糊'),
                     `${s.skyboxBlur}`,
                     s.accent,
                     () => obs.set('skybox.blur', clamp(s.skyboxBlur - 1, 0, 5)),
@@ -1508,7 +1519,7 @@ export class XrWristMenu {
                     rowW,
                     rowH,
                     'exposure',
-                    ru ? 'Окружение (EV)' : 'Environment (EV)',
+                    tr('Окружение (EV)', 'Environment (EV)', '环境曝光 (EV)'),
                     `${s.skyboxExposure >= 0 ? '+' : ''}${s.skyboxExposure.toFixed(1)}`,
                     s.accent,
                     () => obs.set('skybox.exposure', Number(clamp(s.skyboxExposure - 0.5, -4, 4).toFixed(1))),
@@ -1525,7 +1536,7 @@ export class XrWristMenu {
 
         if ((hasReps || hasVariants || hasPois) && y < CANVAS_H - 155) {
             y += 6;
-            y = this.drawSectionLabel(ctx, padX, y, ru ? 'ТОЧКИ И МОДЕЛЬ' : 'MODEL & POI');
+            y = this.drawSectionLabel(ctx, padX, y, tr('ТОЧКИ И МОДЕЛЬ', 'MODEL & POI', '兴趣点与模型'));
 
             if (hasPois && y < CANVAS_H - 142) {
                 const idx = Math.max(0, s.pois.findIndex(p => p.id === s.activePoiId));
@@ -1566,7 +1577,7 @@ export class XrWristMenu {
                     rowW,
                     rowH,
                     'layers',
-                    ru ? 'Модель' : 'Model',
+                    tr('Модель', 'Model', '模型'),
                     current.label,
                     s.accent,
                     () => {
@@ -1584,7 +1595,7 @@ export class XrWristMenu {
             if (hasVariants && y < CANVAS_H - 142) {
                 const allVariants = ['', ...s.variants];
                 const idx = Math.max(0, allVariants.indexOf(s.selectedVariant));
-                const label = allVariants[idx] || (ru ? 'Оригинал' : 'Original');
+                const label = allVariants[idx] || tr('Оригинал', 'Original', '原始');
                 this.drawCycleRow(
                     ctx,
                     'variant',
@@ -1593,7 +1604,7 @@ export class XrWristMenu {
                     rowW,
                     rowH,
                     'palette',
-                    ru ? 'Слой' : 'Layer',
+                    tr('Слой', 'Layer', '图层'),
                     label,
                     s.accent,
                     () => obs.set('scene.variant.selected', allVariants[(idx - 1 + allVariants.length) % allVariants.length]),
@@ -1605,8 +1616,8 @@ export class XrWristMenu {
         // Footer bar: Reset Pose + Exit VR + control hint.
         const footerY = CANVAS_H - 86;
         const halfBtnW = (rowW - 12) * 0.5;
-        this.drawChipButton(ctx, 'reset', padX, footerY, halfBtnW, 48, ru ? 'В начало' : 'Reset Pose', false, s.accent, 'reset', 18);
-        this.drawChipButton(ctx, 'exit', padX + halfBtnW + 12, footerY, halfBtnW, 48, ru ? 'Выйти из VR' : 'Exit VR', true, s.accent, 'exit', 18);
+        this.drawChipButton(ctx, 'reset', padX, footerY, halfBtnW, 48, tr('В начало', 'Reset Pose', '重置位置'), false, s.accent, 'reset', 18);
+        this.drawChipButton(ctx, 'exit', padX + halfBtnW + 12, footerY, halfBtnW, 48, tr('Выйти из VR', 'Exit VR', '退出 VR'), true, s.accent, 'exit', 18);
 
         this.hitboxes.push({
             id: 'reset',
@@ -1630,7 +1641,11 @@ export class XrWristMenu {
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(
-            ru ? 'Левый X — меню  ·  Клик левого стика — бег  ·  Правый триггер — выбор / телепорт' : 'Left X — menu  ·  Left stick click — sprint  ·  Right trigger — click / teleport',
+            tr(
+                'Левый X — меню  ·  Клик левого стика — бег  ·  Правый триггер — выбор / телепорт',
+                'Left X — menu  ·  Left stick click — sprint  ·  Right trigger — click / teleport',
+                '左手 X 菜单 · 按下左摇杆加速 · 右扳机选择 / 传送'
+            ),
             CANVAS_W * 0.5,
             CANVAS_H - 20
         );
@@ -1649,7 +1664,7 @@ export class XrWristMenu {
     private renderLodDock(s: MenuStateSnapshot) {
         const ctx = this.lodCtx;
         const obs = this.opts.observer;
-        const ru = s.lang === 'ru';
+        const tr = (ru: string, en: string, zh: string) => xrText(s.lang, ru, en, zh);
         this.lodHitboxes = [];
 
         ctx.clearRect(0, 0, LOD_DOCK_W, LOD_DOCK_H);
@@ -1675,7 +1690,7 @@ export class XrWristMenu {
             s.tileStats,
             s.tileDebugMode,
             s.tilesetMaxDepth,
-            ru,
+            s.lang,
             s.accent
         );
 
@@ -1683,47 +1698,47 @@ export class XrWristMenu {
         const yPrio = 66;
         const btnH = 48;
         const thirdW = (rowW - gap * 2) / 3;
-        this.drawDockButton(ctx, 'dock-prio-default', padX, yPrio, thirdW, btnH, ru ? 'Грубые' : 'Coarsest', s.tilePriority === 'default', s.accent, null, () => {
+        this.drawDockButton(ctx, 'dock-prio-default', padX, yPrio, thirdW, btnH, tr('Грубые', 'Coarsest', '粗模优先'), s.tilePriority === 'default', s.accent, null, () => {
             obs.set('camera.tilePriority', 'default');
         });
-        this.drawDockButton(ctx, 'dock-prio-foveated', padX + thirdW + gap, yPrio, thirdW, btnH, ru ? 'Взгляд' : 'Foveated', s.tilePriority === 'foveated', s.accent, null, () => {
+        this.drawDockButton(ctx, 'dock-prio-foveated', padX + thirdW + gap, yPrio, thirdW, btnH, tr('Взгляд', 'Foveated', '注视优先'), s.tilePriority === 'foveated', s.accent, null, () => {
             obs.set('camera.tilePriority', 'foveated');
         });
-        this.drawDockButton(ctx, 'dock-prio-walk', padX + (thirdW + gap) * 2, yPrio, thirdW, btnH, ru ? 'Интерьер' : 'Interior', s.tilePriority === 'walk', s.accent, null, () => {
+        this.drawDockButton(ctx, 'dock-prio-walk', padX + (thirdW + gap) * 2, yPrio, thirdW, btnH, tr('Интерьер', 'Interior', '室内360°'), s.tilePriority === 'walk', s.accent, null, () => {
             obs.set('camera.tilePriority', 'walk');
         });
 
         // Row 3: Main debug toggles — Color Model | Tile Bounds (OBB) | Smooth LOD Fade.
         const y2 = yPrio + btnH + gap;
-        this.drawDockButton(ctx, 'dock-lod-color', padX, y2, thirdW, btnH, ru ? 'Цвет блоков' : 'Color Model', s.tileLodColor, s.accent, 'palette', () => {
+        this.drawDockButton(ctx, 'dock-lod-color', padX, y2, thirdW, btnH, tr('Цвет блоков', 'Color Model', '瓦片着色'), s.tileLodColor, s.accent, 'palette', () => {
             obs.set('debug.tileLodColor', !s.tileLodColor);
         });
-        this.drawDockButton(ctx, 'dock-tile-bounds', padX + thirdW + gap, y2, thirdW, btnH, ru ? 'Границы' : 'Bounds', s.tileDebug, s.accent, 'cube', () => {
+        this.drawDockButton(ctx, 'dock-tile-bounds', padX + thirdW + gap, y2, thirdW, btnH, tr('Границы', 'Bounds', '包围盒'), s.tileDebug, s.accent, 'cube', () => {
             obs.set('debug.tileDebug', !s.tileDebug);
         });
-        this.drawDockButton(ctx, 'dock-lod-fade', padX + (thirdW + gap) * 2, y2, thirdW, btnH, ru ? 'Плавный LOD' : 'LOD Fade', s.tileLodFade, s.accent, 'blur', () => {
+        this.drawDockButton(ctx, 'dock-lod-fade', padX + (thirdW + gap) * 2, y2, thirdW, btnH, tr('Плавный LOD', 'LOD Fade', '平滑过渡'), s.tileLodFade, s.accent, 'blur', () => {
             obs.set('xr.lodFade', !s.tileLodFade);
         });
 
         // Row 4: Color scheme — By LOD | By Resolution | Tile Quality.
         const y3 = y2 + btnH + gap;
-        this.drawDockButton(ctx, 'dock-mode-lod', padX, y3, thirdW, btnH, ru ? 'По LOD' : 'By LOD', s.tileDebugMode === 'lod', s.accent, null, () => {
+        this.drawDockButton(ctx, 'dock-mode-lod', padX, y3, thirdW, btnH, tr('По LOD', 'By LOD', '按 LOD'), s.tileDebugMode === 'lod', s.accent, null, () => {
             obs.set('debug.tileDebugMode', 'lod');
         });
-        this.drawDockButton(ctx, 'dock-mode-res', padX + thirdW + gap, y3, thirdW, btnH, ru ? 'Разрешение' : 'Resolution', s.tileDebugMode === 'resolution', s.accent, null, () => {
+        this.drawDockButton(ctx, 'dock-mode-res', padX + thirdW + gap, y3, thirdW, btnH, tr('Разрешение', 'Resolution', '分辨率'), s.tileDebugMode === 'resolution', s.accent, null, () => {
             obs.set('debug.tileDebugMode', 'resolution');
         });
-        this.drawDockButton(ctx, 'dock-mode-qual', padX + (thirdW + gap) * 2, y3, thirdW, btnH, ru ? 'Качество' : 'Quality', s.tileDebugMode === 'quality', s.accent, null, () => {
+        this.drawDockButton(ctx, 'dock-mode-qual', padX + (thirdW + gap) * 2, y3, thirdW, btnH, tr('Качество', 'Quality', '质量'), s.tileDebugMode === 'quality', s.accent, null, () => {
             obs.set('debug.tileDebugMode', 'quality');
         });
 
         // Row 5: Freeze | Pause | Isolate LOD (- / value / +).
         const y4 = y3 + btnH + gap;
         const actionW = 166;
-        this.drawDockButton(ctx, 'dock-freeze', padX, y4, actionW, btnH, ru ? 'Заморозка' : 'Freeze', s.tileFreeze, s.accent, 'freeze', () => {
+        this.drawDockButton(ctx, 'dock-freeze', padX, y4, actionW, btnH, tr('Заморозка', 'Freeze', '冻结'), s.tileFreeze, s.accent, 'freeze', () => {
             obs.set('debug.tileFreeze', !s.tileFreeze);
         });
-        this.drawDockButton(ctx, 'dock-pause', padX + actionW + gap, y4, actionW, btnH, ru ? 'Пауза' : 'Pause', s.tilePaused, s.accent, 'pause', () => {
+        this.drawDockButton(ctx, 'dock-pause', padX + actionW + gap, y4, actionW, btnH, tr('Пауза', 'Pause', '暂停'), s.tilePaused, s.accent, 'pause', () => {
             obs.set('debug.tilePaused', !s.tilePaused);
         });
 
@@ -1748,7 +1763,7 @@ export class XrWristMenu {
         ctx.fillStyle = s.tileLodLock ? s.accent : TEXT_PRIMARY;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        const isoText = s.tileLodLock ? `LOD ${currentIso}` : (ru ? 'LOD: Все' : 'LOD: All');
+        const isoText = s.tileLodLock ? `LOD ${currentIso}` : tr('LOD: Все', 'LOD: All', 'LOD: 全部');
         ctx.fillText(isoText, isoX + isoW * 0.5, y4 + btnH * 0.5 + 1);
 
         if (this.lodCursorX >= 0 && this.lodCursorY >= 0) {
@@ -1813,7 +1828,7 @@ export class XrWristMenu {
         stats: { loading: number; queued: number; failed: number; depthCounts: number[] },
         debugMode: 'lod' | 'resolution' | 'quality',
         maxDepth: number,
-        ru: boolean,
+        lang: XrLang,
         accent: string
     ) {
         const streaming = stats.loading > 0 || stats.queued > 0;
@@ -1870,8 +1885,8 @@ export class XrWristMenu {
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
         const statusText = streaming ?
-            `${ru ? 'Груз.' : 'Load'} · ${stats.loading + stats.queued}` :
-            (ru ? 'Готово' : 'Ready');
+            `${xrText(lang, 'Груз.', 'Load', '加载')} · ${stats.loading + stats.queued}` :
+            xrText(lang, 'Готово', 'Ready', '就绪');
         ctx.fillText(statusText, x + 32, y + h * 0.5 + 1);
 
         ctx.save();
