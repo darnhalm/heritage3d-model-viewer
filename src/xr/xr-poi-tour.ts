@@ -634,18 +634,20 @@ export class XrPoiTour {
         }
 
         const maxPinDist = 120 * rigScale;
+        const minPinDist = 0.45 * rigScale;
         for (const pin of this.pins) {
             const worldPos = pin.poi.position;
-            const distToCam = Math.max(0.5 * rigScale, camPos.distance(worldPos));
+            const distToCam = camPos.distance(worldPos);
             const isOpen = this.openPoiId === pin.poi.id;
-            if (!isOpen && distToCam > maxPinDist) {
+            if (!isOpen && (distToCam > maxPinDist || distToCam < minPinDist)) {
                 pin.root.enabled = false;
                 continue;
             }
             pin.root.enabled = true;
 
             // Keep pin readable at any distance (similar to desktop screen-space pins).
-            const basePinSize = Math.max(0.16 * rigScale, Math.min(2.2 * rigScale, distToCam * 0.048));
+            const clampedDist = Math.max(0.5 * rigScale, distToCam);
+            const basePinSize = Math.max(0.16 * rigScale, Math.min(2.2 * rigScale, clampedDist * 0.048));
             const hoverOffsetY = (pin.poi.isTeleport ? 0.14 : 0.35) * rigScale;
             const pinCenterY = worldPos.y + Math.max(hoverOffsetY, basePinSize * 0.65);
 

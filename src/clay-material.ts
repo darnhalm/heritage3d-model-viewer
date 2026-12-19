@@ -23,11 +23,11 @@ export function createClayMaterial(original: StandardMaterial): StandardMaterial
     clay.useLighting = true;
     clay.useSkybox = true;
     clay.diffuse.set(0.82, 0.82, 0.82);
-    clay.specular.set(0.18, 0.18, 0.18);
+    clay.specular.set(0.06, 0.06, 0.06);
     clay.emissive.set(0, 0, 0);
     clay.useMetalness = true;
     clay.metalness = 0;
-    clay.gloss = 0.35;
+    clay.gloss = 0.12;
     clay.opacity = 1;
     clay.update();
     return clay;

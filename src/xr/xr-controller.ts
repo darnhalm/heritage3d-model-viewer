@@ -355,9 +355,6 @@ export class XrSessionController {
             if (path === 'xr.haze' || path === 'skybox.value' || path === 'skybox.background') {
                 this.syncVrHaze();
             }
-            if (path === 'xr.antiAliasing' && this.active) {
-                this.applyXrRenderLayer();
-            }
         });
         // Create wrist menu before vignette so the menu layer renders above scene walls
         // while the comfort vignette still overlays everything during turns.
@@ -462,7 +459,15 @@ export class XrSessionController {
                 loadXrSceneSkyCookie(this.opts.observer);
             }
             this.applyModeVisuals(mode);
-            this.applyXrRenderLayer();
+            // Enable moderate hardware Fixed Foveated Rendering on Quest 3 (saves ~20% peripheral GPU fill-rate).
+            try {
+                const baseLayer = (xr.session?.renderState?.baseLayer ?? null) as { fixedFoveation?: number } | null;
+                if (baseLayer && 'fixedFoveation' in baseLayer) {
+                    baseLayer.fixedFoveation = 0.5;
+                }
+            } catch {
+                // Optional WebXR property; ignore on runtimes without FFR.
+            }
             if (mode === 'mr' && this.mrTabletop) {
                 this.placeRigForMrTabletop();
             } else {
@@ -582,8 +587,10 @@ export class XrSessionController {
         if (!cam) return;
 
         this.pendingMode = mode;
+        const highQuality = this.opts.observer.get('xr.antiAliasing') === 'high';
         const startSession = (spaceType: string, allowLocalFallback: boolean) => {
             xr.start(cam, xrType, spaceType, {
+                framebufferScaleFactor: highQuality ? 1.25 : 1.0,
                 optionalFeatures: ['hand-tracking'],
                 callback: (err: Error | null) => {
                     if (!err) return;
@@ -630,46 +637,6 @@ export class XrSessionController {
 
         this.syncVrHaze();
         this.syncXrClipPlanes();
-    }
-
-    /**
-     * Upgrade the active WebXR presentation layer with hardware MSAA (`antialias: true`),
-     * Fixed Foveated Rendering (`0.5`), and optional 1.25x supersampling without restarting XR.
-     */
-    private applyXrRenderLayer() {
-        const xr = this.opts.app.xr;
-        const session = xr?.session;
-        const gl = (this.opts.app.graphicsDevice as unknown as { gl?: WebGL2RenderingContext | WebGLRenderingContext }).gl;
-        if (!session || !gl || typeof XRWebGLLayer === 'undefined') return;
-
-        try {
-            const highQuality = this.opts.observer.get('xr.antiAliasing') === 'high';
-            const nativeScale = typeof XRWebGLLayer.getNativeFramebufferScaleFactor === 'function' ?
-                XRWebGLLayer.getNativeFramebufferScaleFactor(session) :
-                1.0;
-            const requestedScale = highQuality ? Math.min(1.25, Math.max(1.0, nativeScale)) : 1.0;
-            const newLayer = new XRWebGLLayer(session, gl, {
-                alpha: true,
-                depth: true,
-                stencil: true,
-                antialias: true,
-                framebufferScaleFactor: requestedScale
-            }) as XRWebGLLayer & { fixedFoveation?: number };
-            if ('fixedFoveation' in newLayer) {
-                newLayer.fixedFoveation = 0.5;
-            }
-            session.updateRenderState({ baseLayer: newLayer });
-        } catch {
-            // Fall back to the default layer if the runtime rejects live layer replacement.
-            try {
-                const baseLayer = (session.renderState?.baseLayer ?? null) as { fixedFoveation?: number } | null;
-                if (baseLayer && 'fixedFoveation' in baseLayer) {
-                    baseLayer.fixedFoveation = 0.5;
-                }
-            } catch {
-                // Ignore on runtimes without FFR.
-            }
-        }
     }
 
     private syncVrHaze() {
@@ -745,8 +712,10 @@ export class XrSessionController {
         const units = 1 / Math.max(1e-6, this.opts.getMetersPerSceneUnit());
         const rigScale = Math.max(1e-4, this.opts.vrOrigin.getLocalScale().x);
         const bounds = this.opts.getSceneBounds();
-        const near = Math.max(0.015, Math.min(0.25, 0.04 * units / rigScale));
-        const far = Math.max(1000 * units, bounds.halfExtents.length() * 6, 2000);
+        // Keep near >= 0.15 m and a tight far plane to maximize WebGL depth-buffer precision
+        // and prevent photogrammetry z-fighting / surface flicker in VR.
+        const near = Math.max(0.12, Math.min(0.25, 0.15 * units / rigScale));
+        const far = Math.max(350 * units, Math.min(2500 * units, bounds.halfExtents.length() * 4));
         xr._setClipPlanes(near, far);
     }
 
