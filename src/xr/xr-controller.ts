@@ -633,7 +633,7 @@ export class XrSessionController {
 
     private syncVrHaze() {
         const fog = this.opts.app.scene.fog;
-        if (this.activeMode !== 'vr' || this.opts.observer.get('xr.haze') !== true) {
+        if (this.activeMode !== 'vr' || this.opts.observer.get('xr.haze') === false) {
             fog.type = this.savedFogType;
             fog.density = this.savedFogDensity;
             fog.color.copy(this.savedFogColor);

@@ -690,7 +690,7 @@ export class XrWristMenu {
 
                 const accent = parseAccentColor(this.opts.observer.get('theme.primaryColor'));
                 parseAccentToColor(accent, tmpLaserColor);
-                this.opts.app.drawLine(rayOrigin, hit.worldPoint, tmpLaserColor);
+                this.opts.app.drawLine(rayOrigin, hit.worldPoint, tmpLaserColor, false, this.layer);
             }
         }
 
@@ -1078,7 +1078,7 @@ export class XrWristMenu {
             tileStats,
             tileLodColor: Boolean(obs.get('debug.tileLodColor')),
             tileDebug: Boolean(obs.get('debug.tileDebug')),
-            tileLodFade: obs.get('xr.lodFade') !== false,
+            tileLodFade: obs.get('xr.lodFade') === true,
             tileDebugMode: obs.get('debug.tileDebugMode') === 'resolution' ?
                 'resolution' :
                 (obs.get('debug.tileDebugMode') === 'quality' ? 'quality' : 'lod'),
@@ -1089,7 +1089,7 @@ export class XrWristMenu {
             tilesetMaxDepth: Math.max(0, Math.round(Number(obs.get('scene.tilesetMaxDepth') ?? 0))),
             heightOffset: this.opts.getHeightOffset(),
             dominantHand: obs.get('xr.dominantHand') === 'left' ? 'left' : 'right',
-            haze: obs.get('xr.haze') === true,
+            haze: obs.get('xr.haze') !== false,
             handGestures: obs.get('xr.handGestures') === true,
             comfortVignette: obs.get('xr.comfortVignette') !== false,
             vignetteStrength: Number(obs.get('xr.vignetteStrength') ?? 0.75),

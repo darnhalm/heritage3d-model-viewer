@@ -654,7 +654,7 @@ export class XrLookDownMap {
                 const hitPoi = this.findPoiAt(hit.canvasX, hit.canvasY);
                 this.hoveredPoiId = hitPoi?.poi.id ?? null;
                 parseCssToColor(parseAccent(this.observer.get('theme.primaryColor')), tmpLaserColor);
-                this.app.drawLine(rightSource.getOrigin(), hit.worldPoint, tmpLaserColor);
+                this.app.drawLine(rightSource.getOrigin(), hit.worldPoint, tmpLaserColor, false, this.layer ?? undefined);
             }
         }
 

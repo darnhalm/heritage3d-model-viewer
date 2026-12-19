@@ -154,8 +154,15 @@ export class TileLodFade {
         const validEntering = entering.filter(t => !!t.entity);
         if (!validExiting.length || !validEntering.length) return;
 
+        // Keep exiting parent tiles 100% opaque (no discard holes -> zero blue-sky bleed under Quest 3 FFR),
+        // while entering detailed tiles dissolve smoothly in over them.
         for (const tile of validExiting) {
-            this.startFade(tile, -1);
+            this.entries.set(tile, {
+                progress: 0,
+                direction: -1,
+                materials: [],
+                param: new Float32Array([1, 0])
+            });
         }
         for (const tile of validEntering) {
             this.startFade(tile, 1);

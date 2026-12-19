@@ -599,7 +599,7 @@ export class XrPoiTour {
                     this.cardHoveredId = this.findCardHitbox(hit.canvasX, hit.canvasY);
                     const rgb = parseRgb(accent);
                     if (rgb) tmpLaserColor.set(rgb[0], rgb[1], rgb[2]);
-                    this.app.drawLine(tmpOrigin, hit.worldPoint, tmpLaserColor);
+                    this.app.drawLine(tmpOrigin, hit.worldPoint, tmpLaserColor, false, this.layer ?? undefined);
 
                     if (clickedNow && this.cardHoveredId) {
                         const target = this.cardHitboxes.find(b => b.id === this.cardHoveredId);
@@ -686,7 +686,7 @@ export class XrPoiTour {
             const pinPos = bestPin.root.getPosition();
             const rgb = parseRgb(bestPin.poi.color || accent);
             if (rgb) tmpLaserColor.set(rgb[0], rgb[1], rgb[2]);
-            this.app.drawLine(tmpOrigin, pinPos, tmpLaserColor);
+            this.app.drawLine(tmpOrigin, pinPos, tmpLaserColor, false, this.layer ?? undefined);
 
             // Show compact 1-line tooltip above the hovered pin.
             const distToCam = Math.max(0.5 * rigScale, camPos.distance(pinPos));

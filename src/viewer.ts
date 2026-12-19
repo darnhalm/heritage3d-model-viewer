@@ -10886,7 +10886,7 @@ class Viewer {
         // решение «нужен ли кадр» принимает сам менеджер — по изменению набора видимых
         // тайлов (у приложения `autoRender === false`).
         const interior = this.observer.get('camera.tilePriority') === 'walk';
-        this.tileManager?.setLodFadeEnabled(xrActive && this.observer.get('xr.lodFade') !== false);
+        this.tileManager?.setLodFadeEnabled(xrActive && this.observer.get('xr.lodFade') === true);
         this.tileManager?.update(interior ? {
             metersPerSceneUnit: Number(this.observer.get('measure.unitScale')) || 1,
             eyeHeight: this.cameraControls.walkEyeHeight,

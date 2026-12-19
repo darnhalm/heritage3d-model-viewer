@@ -511,7 +511,7 @@ export class XrHelpPanel {
                 this.hoveredId = this.findHitbox(hit.canvasX, hit.canvasY);
                 const rgb = parseRgb(accent);
                 if (rgb) tmpLaserColor.set(rgb[0], rgb[1], rgb[2]);
-                this.app.drawLine(tmpOrigin, hit.worldPoint, tmpLaserColor);
+                this.app.drawLine(tmpOrigin, hit.worldPoint, tmpLaserColor, false, this.layer ?? undefined);
             }
         }
 
