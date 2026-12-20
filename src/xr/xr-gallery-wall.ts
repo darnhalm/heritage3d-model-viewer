@@ -185,6 +185,41 @@ export class XrGalleryWall {
         this.saveAndActivateMuseumSky();
     }
 
+    /**
+     * Refresh the artwork geometry & frame when switching between 2D layers (representations)
+     * inside VR without resetting the viewer's standing position if the new layer is co-aligned.
+     *
+     * @param info - New world-space plane geometry from `OrthoCanvas`.
+     */
+    updateArtworkInPlace(info: GalleryWallInfo) {
+        if (!this.active || !this.info) {
+            this.activate(info);
+            return;
+        }
+        const sameSpot = this.info.origin.distance(info.origin) < Math.max(this.info.width, this.info.height) * 0.25 &&
+            Math.abs(this.info.normal.dot(info.normal.clone().normalize())) > 0.98;
+        if (!sameSpot) {
+            this.activate(info);
+            return;
+        }
+        const prevWidth = this.info.width;
+        const prevHeight = this.info.height;
+        this.info = {
+            origin: info.origin.clone(),
+            right: info.right.clone().normalize(),
+            up: info.up.clone().normalize(),
+            normal: info.normal.clone().normalize(),
+            width: Math.max(1e-4, info.width),
+            height: Math.max(1e-4, info.height)
+        };
+        if (Math.abs(prevWidth - this.info.width) > 1e-3 || Math.abs(prevHeight - this.info.height) > 1e-3) {
+            this.dispWidthM = this.info.width / Math.max(1e-6, this.rigScale);
+            this.dispHeightM = this.info.height / Math.max(1e-6, this.rigScale);
+            this.buildMuseumFrame();
+        }
+        this.syncSkyDome();
+    }
+
     /** Restore the user back to the center of the gallery floor facing the painting. */
     resetRigToDefaultPose() {
         if (!this.active || !this.info) return;

@@ -45,6 +45,7 @@ type XrWristMenuOptions = {
     isMapEnabled: () => boolean;
     onToggleMap: () => void;
     isMrTabletop: () => boolean;
+    isGalleryWall?: () => boolean;
     onSetMrTabletop: (tabletop: boolean) => void;
     getHeightOffset: () => number;
     onSetHeightOffset: (offsetMeters: number) => void;
@@ -104,8 +105,10 @@ type MenuStateSnapshot = {
     skyboxBlur: number;
     representations: Array<{ id: string; label: string }>;
     selectedRepId: string;
+    loadingRepId: string;
     variants: string[];
     selectedVariant: string;
+    loadingVariant: string;
     pois: XrPoiTarget[];
     activePoiId: string;
     showPois: boolean;
@@ -162,7 +165,7 @@ const getIconPath = (name: IconName): Path2D => {
 };
 
 const CANVAS_W = 720;
-const CANVAS_H = 990;
+const CANVAS_H = 1120;
 const LOD_DOCK_W = 720;
 const LOD_DOCK_H = 312;
 const WRIST_WIDTH_M = 0.205;
@@ -1114,8 +1117,10 @@ export class XrWristMenu {
             skyboxBlur: Math.round(Number(obs.get('skybox.blur') ?? 1)),
             representations,
             selectedRepId: String(obs.get('scene.representations.selected') ?? obs.get('representations.selected') ?? ''),
+            loadingRepId: String(obs.get('scene.representations.loading') ?? ''),
             variants,
             selectedVariant: String(obs.get('scene.variant.selected') ?? ''),
+            loadingVariant: String(obs.get('scene.variants.loading') ?? ''),
             pois,
             activePoiId: String(obs.get('poi.activeId') ?? ''),
             showPois: obs.get('xr.showPois') !== false
@@ -1222,8 +1227,8 @@ export class XrWristMenu {
 
         const padX = 22;
         const rowW = CANVAS_W - padX * 2;
-        const gap = 7;
-        const rowH = 46;
+        const gap = 6;
+        const rowH = 44;
         let y = 84;
 
         // Top Quick Action Bar: 5 finger-friendly Material tiles:
@@ -1301,7 +1306,7 @@ export class XrWristMenu {
                         const firstHdri = s.skyboxOptions.find(o => o.v !== 'None');
                         if (firstHdri) obs.set('skybox.value', firstHdri.v);
                     }
-                    obs.set('skybox.background', 'Infinite Sphere');
+                    obs.set('skybox.background', this.opts.isGalleryWall?.() ? 'Projective Dome' : 'Infinite Sphere');
                     this.opts.onSkyBackgroundChanged();
                 }
             }
@@ -1321,7 +1326,69 @@ export class XrWristMenu {
             () => obs.set('xr.handGestures', !s.handGestures)
         );
 
-        y += tileH + 14;
+        y += tileH + 12;
+
+        // Priority Section: Layers / Model Representations & Texture Variants (both 3D & 2D GeoTIFFs).
+        const hasReps = s.representations.length > 1 && !!this.opts.onSwitchRepresentation;
+        const hasVariants = s.variants.length > 0;
+        if (hasReps || hasVariants) {
+            y = this.drawSectionLabel(ctx, padX, y, tr('СЛОИ И МОДЕЛИ', 'LAYERS & MODELS', '图层与模型'));
+
+            if (hasReps) {
+                const activeId = s.loadingRepId || s.selectedRepId;
+                const idx = Math.max(0, s.representations.findIndex(r => r.id === activeId));
+                const current = s.representations[idx] ?? s.representations[0];
+                const repLabel = s.loadingRepId ?
+                    `${tr('Загрузка…', 'Loading…', '加载中…')}` :
+                    current.label;
+                this.drawCycleRow(
+                    ctx,
+                    'rep',
+                    padX,
+                    y,
+                    rowW,
+                    rowH,
+                    'layers',
+                    `${tr('Слой', 'Layer', '图层')} (${idx + 1}/${s.representations.length})`,
+                    repLabel,
+                    s.accent,
+                    () => {
+                        const prev = s.representations[(idx - 1 + s.representations.length) % s.representations.length];
+                        this.opts.onSwitchRepresentation?.(prev.id);
+                    },
+                    () => {
+                        const next = s.representations[(idx + 1) % s.representations.length];
+                        this.opts.onSwitchRepresentation?.(next.id);
+                    }
+                );
+                y += rowH + gap;
+            }
+
+            if (hasVariants) {
+                const allVariants = ['', ...s.variants];
+                const activeVar = s.loadingVariant || s.selectedVariant;
+                const idx = Math.max(0, allVariants.indexOf(activeVar));
+                const varLabel = s.loadingVariant ?
+                    tr('Загрузка…', 'Loading…', '加载中…') :
+                    (allVariants[idx] || tr('Оригинал', 'Original', '原始'));
+                this.drawCycleRow(
+                    ctx,
+                    'variant',
+                    padX,
+                    y,
+                    rowW,
+                    rowH,
+                    'palette',
+                    `${tr('Текстура', 'Texture', '材质层')} (${idx + 1}/${allVariants.length})`,
+                    varLabel,
+                    s.accent,
+                    () => obs.set('scene.variant.selected', allVariants[(idx - 1 + allVariants.length) % allVariants.length]),
+                    () => obs.set('scene.variant.selected', allVariants[(idx + 1) % allVariants.length])
+                );
+                y += rowH + gap;
+            }
+            y += 4;
+        }
 
         // Section 1: Movement & Comfort.
         y = this.drawSectionLabel(ctx, padX, y, tr('ПЕРЕДВИЖЕНИЕ И КОМФОРТ', 'MOVEMENT & COMFORT', '移动与舒适度'));
@@ -1613,16 +1680,14 @@ export class XrWristMenu {
             }
         }
 
-        // Section 3: Dynamic Model Content (Representations / Variants / POI).
-        const hasReps = s.representations.length > 1 && !!this.opts.onSwitchRepresentation;
-        const hasVariants = s.variants.length > 0;
+        // Section 3: 3D Tour Points of Interest.
         const hasPois = s.pois.length > 0;
 
-        if ((hasReps || hasVariants || hasPois) && y < CANVAS_H - 155) {
-            y += 6;
-            y = this.drawSectionLabel(ctx, padX, y, tr('ТОЧКИ И МОДЕЛЬ', 'MODEL & POI', '兴趣点与模型'));
+        if (hasPois && y < CANVAS_H - 150) {
+            y += 4;
+            y = this.drawSectionLabel(ctx, padX, y, tr('ТОЧКИ ТУРА', 'TOUR POI', '导览兴趣点'));
 
-            if (hasPois && y < CANVAS_H - 142) {
+            if (y < CANVAS_H - 138) {
                 this.drawSwitchRow(
                     ctx,
                     'show-pois',
@@ -1639,7 +1704,7 @@ export class XrWristMenu {
                 y += rowH + gap;
             }
 
-            if (hasPois && y < CANVAS_H - 142) {
+            if (y < CANVAS_H - 138) {
                 const idx = Math.max(0, s.pois.findIndex(p => p.id === s.activePoiId));
                 const current = s.pois[idx] ?? s.pois[0];
                 this.drawCycleRow(
@@ -1665,52 +1730,6 @@ export class XrWristMenu {
                     }
                 );
                 y += rowH + gap;
-            }
-
-            if (hasReps && y < CANVAS_H - 142) {
-                const idx = Math.max(0, s.representations.findIndex(r => r.id === s.selectedRepId));
-                const current = s.representations[idx] ?? s.representations[0];
-                this.drawCycleRow(
-                    ctx,
-                    'rep',
-                    padX,
-                    y,
-                    rowW,
-                    rowH,
-                    'layers',
-                    tr('Модель', 'Model', '模型'),
-                    current.label,
-                    s.accent,
-                    () => {
-                        const prev = s.representations[(idx - 1 + s.representations.length) % s.representations.length];
-                        this.opts.onSwitchRepresentation?.(prev.id);
-                    },
-                    () => {
-                        const next = s.representations[(idx + 1) % s.representations.length];
-                        this.opts.onSwitchRepresentation?.(next.id);
-                    }
-                );
-                y += rowH + gap;
-            }
-
-            if (hasVariants && y < CANVAS_H - 142) {
-                const allVariants = ['', ...s.variants];
-                const idx = Math.max(0, allVariants.indexOf(s.selectedVariant));
-                const label = allVariants[idx] || tr('Оригинал', 'Original', '原始');
-                this.drawCycleRow(
-                    ctx,
-                    'variant',
-                    padX,
-                    y,
-                    rowW,
-                    rowH,
-                    'palette',
-                    tr('Слой', 'Layer', '图层'),
-                    label,
-                    s.accent,
-                    () => obs.set('scene.variant.selected', allVariants[(idx - 1 + allVariants.length) % allVariants.length]),
-                    () => obs.set('scene.variant.selected', allVariants[(idx + 1) % allVariants.length])
-                );
             }
         }
 

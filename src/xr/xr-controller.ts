@@ -408,6 +408,7 @@ export class XrSessionController {
                 persistPrefs();
             },
             isMrTabletop: () => this.mrTabletop,
+            isGalleryWall: () => this.galleryWall.isActive,
             onSetMrTabletop: (tabletop: boolean) => {
                 if (this.mrTabletop === tabletop) return;
                 this.mrTabletop = tabletop;
@@ -642,6 +643,35 @@ export class XrSessionController {
 
     end() {
         this.opts.app.xr?.end();
+    }
+
+    /**
+     * Synchronize VR mode when the user switches model representations / layers during an active XR session
+     * (handles 2D ↔ 2D layer swaps in-place, 3D ↔ 3D swaps, and seamless 2D ↔ 3D transitions).
+     */
+    onRepresentationSwitched() {
+        if (!this.active || this.activeMode !== 'vr') return;
+        const galleryInfo = this.opts.getGalleryWallInfo?.() ?? null;
+        if (galleryInfo) {
+            if (this.galleryWall.isActive) {
+                this.galleryWall.updateArtworkInPlace(galleryInfo);
+            } else {
+                this.lookDownMap.reset();
+                this.galleryWall.activate(galleryInfo);
+            }
+            this.syncVrHaze();
+            this.syncXrClipPlanes();
+        } else if (this.galleryWall.isActive) {
+            this.galleryWall.deactivate();
+            this.opts.vrOrigin.setLocalScale(1, 1, 1);
+            this.placeRigAtStart();
+            this.lookDownMap.prepare(this.opts.getSceneBounds());
+            this.syncVrHaze();
+            this.syncXrClipPlanes();
+        } else {
+            this.lookDownMap.prepare(this.opts.getSceneBounds());
+            this.syncXrClipPlanes();
+        }
     }
 
     private applyModeVisuals(mode: XrSessionMode) {

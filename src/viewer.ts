@@ -8698,11 +8698,17 @@ class Viewer {
             const hadCanvas = !!this.orthoCanvas;
             const prev2dCamera = this.orthoCanvas?.getCameraState() ?? null;
             this.syncOrthoCanvas(manager);
-            if (prev2dCamera && this.orthoCanvas) {
+            if (prev2dCamera && this.orthoCanvas && !this.xrController?.active) {
                 this.orthoCanvas.restoreCameraState(prev2dCamera);
             }
+            if (this.xrController?.active) {
+                if (this.orthoCanvas) {
+                    this.camera.camera.projection = PROJECTION_PERSPECTIVE;
+                }
+                this.xrController.onRepresentationSwitched();
+            }
             this.syncTileHdrOutput();
-            if (hadCanvas && !this.orthoCanvas) this.focus(false);
+            if (hadCanvas && !this.orthoCanvas && !this.xrController?.active) this.focus(false);
             this.fitCameraClipPlanes();
             this.updateViewCubeVisibility();
             if (geoscan) this.importGeoscanTour(file.url, manager, request.signal, !!file.geoscanLocalCoordinates);
