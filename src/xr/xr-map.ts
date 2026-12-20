@@ -221,6 +221,8 @@ export class XrLookDownMap {
 
     private tempEnabledRestore: Array<{ entity: Entity; wasEnabled: boolean }> = [];
 
+    private captureHooksBound = false;
+
     private trail: Array<{ x: number; z: number }> = [];
 
     private poiHitboxes: MapPoiHitbox[] = [];
@@ -470,6 +472,7 @@ export class XrLookDownMap {
     }
 
     reset() {
+        this.unbindCaptureHooks();
         this.restoreTempTileVisibility();
         this.shown = false;
         if (this.rootEntity) this.rootEntity.enabled = false;
@@ -483,6 +486,44 @@ export class XrLookDownMap {
         this.cursorY = -1;
         this.wasTriggerHeld = false;
         this.wasFingerPoking = false;
+    }
+
+    private readonly onCapturePreRender = () => {
+        if (this.disposed || this.captureState !== 'capturing' || !this.orthoCamEntity) return;
+        // Enable coarsest loaded tiles AFTER TileManager.update() finishes and BEFORE
+        // orthoCamEntity renders, so frustum culling never turns them back off mid-frame.
+        const coarse = this.getCoarsestTileEntities?.() ?? [];
+        this.tempEnabledRestore = coarse.map(entity => ({
+            entity,
+            wasEnabled: entity.enabled
+        }));
+        for (const item of this.tempEnabledRestore) {
+            item.entity.enabled = true;
+        }
+        this.orthoCamEntity.enabled = true;
+    };
+
+    private readonly onCapturePostRender = () => {
+        if (this.captureState !== 'capturing') return;
+        if (this.orthoCamEntity) this.orthoCamEntity.enabled = false;
+        this.restoreTempTileVisibility();
+        if (this.photoQuad && !this.disposed) this.photoQuad.enabled = true;
+        this.captureState = 'done';
+        this.unbindCaptureHooks();
+    };
+
+    private bindCaptureHooks() {
+        if (this.captureHooksBound) return;
+        this.captureHooksBound = true;
+        this.app.on('prerender', this.onCapturePreRender);
+        this.app.on('postrender', this.onCapturePostRender);
+    }
+
+    private unbindCaptureHooks() {
+        if (!this.captureHooksBound) return;
+        this.captureHooksBound = false;
+        this.app.off('prerender', this.onCapturePreRender);
+        this.app.off('postrender', this.onCapturePostRender);
     }
 
     private restoreTempTileVisibility() {
@@ -515,27 +556,15 @@ export class XrLookDownMap {
         if (this.disposed || !this.initialized || !this.rootEntity || !this.photoQuad || !this.hudQuad) return false;
 
         // 1-frame offscreen orthographic snapshot with all coarsest loaded tiles temporarily visible
-        // so areas behind the player's back never appear as missing holes on the map.
+        // during prerender -> postrender (after TileManager.update() finishes) so areas behind
+        // the player's back never appear as missing holes or Bayer-dither checkerboards on the map.
         if (this.captureState === 'waiting') {
             if (this.captureWaitFrames > 0) {
                 this.captureWaitFrames--;
             } else if (this.orthoCamEntity) {
-                const coarse = this.getCoarsestTileEntities?.() ?? [];
-                this.tempEnabledRestore = coarse.map(entity => ({
-                    entity,
-                    wasEnabled: entity.enabled
-                }));
-                for (const item of this.tempEnabledRestore) {
-                    item.entity.enabled = true;
-                }
-                this.orthoCamEntity.enabled = true;
                 this.captureState = 'capturing';
+                this.bindCaptureHooks();
             }
-        } else if (this.captureState === 'capturing') {
-            if (this.orthoCamEntity) this.orthoCamEntity.enabled = false;
-            this.restoreTempTileVisibility();
-            this.photoQuad.enabled = true;
-            this.captureState = 'done';
         }
 
         // Record player breadcrumb trail every ~0.6 m walked.
@@ -998,6 +1027,7 @@ export class XrLookDownMap {
     destroy() {
         if (this.disposed) return;
         this.disposed = true;
+        this.unbindCaptureHooks();
         this.restoreTempTileVisibility();
         if (!this.initialized) return;
 
