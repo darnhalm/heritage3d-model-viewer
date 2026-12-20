@@ -1402,8 +1402,11 @@ class ViewPanel extends React.Component <{
         url.searchParams.set('share', this.state.share ? '1' : '0');
         url.searchParams.set('cameraMode', this.state.cameraMode ? '1' : '0');
         url.searchParams.set('animControls', this.state.animControls ? '1' : '0');
+        const is2dImage = this.props.cameraData?.mode === '2d' || !!this.props.sceneData.image2d;
         url.searchParams.set('fullscreen', this.state.allowFullscreen ? '1' : '0');
-        url.searchParams.set('vr', this.state.vr ? '1' : '0');
+        if (!is2dImage) {
+            url.searchParams.set('vr', this.state.vr ? '1' : '0');
+        }
         url.searchParams.set('fit', this.state.fit ? '1' : '0');
         url.searchParams.set('reset', this.state.reset ? '1' : '0');
         url.searchParams.set('models', this.state.models ? '1' : '0');
@@ -1427,9 +1430,10 @@ class ViewPanel extends React.Component <{
 
     get embedCode() {
         const allowAttrs: string[] = [];
+        const is2dImage = this.props.cameraData?.mode === '2d' || !!this.props.sceneData.image2d;
         if (this.state.autoplay) allowAttrs.push('autoplay');
         if (this.state.allowFullscreen) allowAttrs.push('fullscreen');
-        if (this.state.vr) allowAttrs.push('xr-spatial-tracking');
+        if (this.state.vr && !is2dImage) allowAttrs.push('xr-spatial-tracking');
         if (this.state.share) allowAttrs.push('web-share');
         const allowAttribute = allowAttrs.length > 0 ? `allow="${allowAttrs.join('; ')}"` : '';
         if (this.state.embedType === 'responsive') {
@@ -1609,7 +1613,9 @@ class ViewPanel extends React.Component <{
                     <div className='share-flags-grid'>
                         <ShareFlagButton flagKey='panel' label={t('Left panel', lang)} on={this.state.panel} lang={lang} onToggle={() => this.setState({ panel: !this.state.panel, copied: false })} />
                         <ShareFlagButton flagKey='allowFullscreen' label={t('Fullscreen', lang)} on={this.state.allowFullscreen} lang={lang} onToggle={() => this.setState({ allowFullscreen: !this.state.allowFullscreen, copied: false })} />
-                        <ShareFlagButton flagKey='vr' label={t('VR mode', lang)} on={this.state.vr} lang={lang} onToggle={() => this.setState({ vr: !this.state.vr, copied: false })} />
+                        {!(this.props.cameraData?.mode === '2d' || !!this.props.sceneData.image2d) && (
+                            <ShareFlagButton flagKey='vr' label={t('VR mode', lang)} on={this.state.vr} lang={lang} onToggle={() => this.setState({ vr: !this.state.vr, copied: false })} />
+                        )}
                         <ShareFlagButton flagKey='poi' label={t('Points & tour', lang)} on={this.state.poi || this.state.tour} lang={lang} onToggle={() => {
                             const next = !(this.state.poi || this.state.tour);
                             this.setState({ poi: next, tour: next, copied: false });
