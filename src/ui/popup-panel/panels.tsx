@@ -701,6 +701,7 @@ type EmbedGeneratorState = {
     panel: boolean,
     autoplay: boolean,
     allowFullscreen: boolean,
+    vr: boolean,
     poi: boolean,
     tour: boolean,
     measure: boolean,
@@ -728,6 +729,7 @@ type EmbedGeneratorState = {
 const SHARE_FLAG_ICONS: Record<string, string> = {
     panel: 'static/icons/left-panel-icon.svg',
     allowFullscreen: 'static/icons/fullscreen-icon.svg',
+    vr: 'static/icons/vr-icon.svg',
     poi: 'static/icons/tab-poi-icon.svg',
     tour: 'static/icons/tour-icon.svg',
     measure: 'static/icons/ruler-icon.svg',
@@ -1313,13 +1315,14 @@ class ViewPanel extends React.Component <{
         cameraMode: boolean,
         animControls: boolean,
         allowFullscreen: boolean,
+        vr: boolean,
         fit: boolean,
         reset: boolean
     }> = {
-            full: { panel: true, poi: true, tour: true, measure: true, info: true, fragment: true, controls: true, hd: true, hdr: true, minimap: true, share: true, cameraMode: true, animControls: true, allowFullscreen: true, fit: true, reset: true },
-            compact: { panel: false, poi: true, tour: true, measure: false, info: true, fragment: false, controls: true, hd: false, hdr: true, minimap: true, share: false, cameraMode: false, animControls: true, allowFullscreen: true, fit: true, reset: true },
-            minimal: { panel: false, poi: true, tour: true, measure: false, info: false, fragment: false, controls: false, hd: false, hdr: false, minimap: false, share: false, cameraMode: false, animControls: false, allowFullscreen: true, fit: false, reset: true },
-            none: { panel: false, poi: false, tour: false, measure: false, info: false, fragment: false, controls: false, hd: false, hdr: false, minimap: false, share: false, cameraMode: false, animControls: false, allowFullscreen: false, fit: false, reset: false }
+            full: { panel: true, poi: true, tour: true, measure: true, info: true, fragment: true, controls: true, hd: true, hdr: true, minimap: true, share: true, cameraMode: true, animControls: true, allowFullscreen: true, vr: true, fit: true, reset: true },
+            compact: { panel: false, poi: true, tour: true, measure: false, info: true, fragment: false, controls: true, hd: false, hdr: true, minimap: true, share: false, cameraMode: false, animControls: true, allowFullscreen: true, vr: true, fit: true, reset: true },
+            minimal: { panel: false, poi: true, tour: true, measure: false, info: false, fragment: false, controls: false, hd: false, hdr: false, minimap: false, share: false, cameraMode: false, animControls: false, allowFullscreen: true, vr: true, fit: false, reset: true },
+            none: { panel: false, poi: false, tour: false, measure: false, info: false, fragment: false, controls: false, hd: false, hdr: false, minimap: false, share: false, cameraMode: false, animControls: false, allowFullscreen: false, vr: false, fit: false, reset: false }
         };
 
     private buildBaseShareUrl(): URL {
@@ -1400,6 +1403,7 @@ class ViewPanel extends React.Component <{
         url.searchParams.set('cameraMode', this.state.cameraMode ? '1' : '0');
         url.searchParams.set('animControls', this.state.animControls ? '1' : '0');
         url.searchParams.set('fullscreen', this.state.allowFullscreen ? '1' : '0');
+        url.searchParams.set('vr', this.state.vr ? '1' : '0');
         url.searchParams.set('fit', this.state.fit ? '1' : '0');
         url.searchParams.set('reset', this.state.reset ? '1' : '0');
         url.searchParams.set('models', this.state.models ? '1' : '0');
@@ -1425,6 +1429,7 @@ class ViewPanel extends React.Component <{
         const allowAttrs: string[] = [];
         if (this.state.autoplay) allowAttrs.push('autoplay');
         if (this.state.allowFullscreen) allowAttrs.push('fullscreen');
+        if (this.state.vr) allowAttrs.push('xr-spatial-tracking');
         if (this.state.share) allowAttrs.push('web-share');
         const allowAttribute = allowAttrs.length > 0 ? `allow="${allowAttrs.join('; ')}"` : '';
         if (this.state.embedType === 'responsive') {
@@ -1478,6 +1483,7 @@ class ViewPanel extends React.Component <{
             panel: embed?.panel ?? defaults.panel,
             autoplay: embed?.autoplay ?? true,
             allowFullscreen: embed?.fullscreen ?? defaults.allowFullscreen,
+            vr: embed?.vr ?? defaults.vr,
             poi: embed?.poi ?? defaults.poi,
             tour: embed?.tour ?? defaults.tour,
             measure: embed?.measure ?? defaults.measure,
@@ -1556,6 +1562,7 @@ class ViewPanel extends React.Component <{
             cameraMode: defaults.cameraMode,
             animControls: defaults.animControls,
             allowFullscreen: defaults.allowFullscreen,
+            vr: defaults.vr,
             fit: defaults.fit,
             reset: defaults.reset,
             copied: false
@@ -1602,6 +1609,7 @@ class ViewPanel extends React.Component <{
                     <div className='share-flags-grid'>
                         <ShareFlagButton flagKey='panel' label={t('Left panel', lang)} on={this.state.panel} lang={lang} onToggle={() => this.setState({ panel: !this.state.panel, copied: false })} />
                         <ShareFlagButton flagKey='allowFullscreen' label={t('Fullscreen', lang)} on={this.state.allowFullscreen} lang={lang} onToggle={() => this.setState({ allowFullscreen: !this.state.allowFullscreen, copied: false })} />
+                        <ShareFlagButton flagKey='vr' label={t('VR mode', lang)} on={this.state.vr} lang={lang} onToggle={() => this.setState({ vr: !this.state.vr, copied: false })} />
                         <ShareFlagButton flagKey='poi' label={t('Points & tour', lang)} on={this.state.poi || this.state.tour} lang={lang} onToggle={() => {
                             const next = !(this.state.poi || this.state.tour);
                             this.setState({ poi: next, tour: next, copied: false });

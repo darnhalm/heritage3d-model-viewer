@@ -83,6 +83,7 @@ export interface ObserverData {
             share: boolean,
             cameraMode: boolean,
             fullscreen: boolean,
+            vr?: boolean,
             fit: boolean,
             reset: boolean
         }
