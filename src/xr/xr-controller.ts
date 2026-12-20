@@ -20,7 +20,7 @@ import {
     type XrInputSource
 } from 'playcanvas';
 
-import { XrGalleryWall, type GalleryWallInfo } from './xr-gallery-wall';
+import { GALLERY_DARK_STUDIO_CLEAR_COLOR, XrGalleryWall, type GalleryWallInfo } from './xr-gallery-wall';
 import { XrHandsVisuals } from './xr-hands';
 import { XrHelpPanel } from './xr-help-panel';
 import { XrLookDownMap } from './xr-map';
@@ -500,6 +500,7 @@ export class XrSessionController {
             }
             if (galleryInfo) {
                 this.galleryWall.activate(galleryInfo);
+                this.syncVrSkyClearColor();
                 this.syncVrHaze();
             } else if (mode === 'mr' && this.mrTabletop) {
                 this.placeRigForMrTabletop();
@@ -660,6 +661,7 @@ export class XrSessionController {
                 this.lookDownMap.reset();
                 this.galleryWall.activate(galleryInfo);
             }
+            this.syncVrSkyClearColor();
             this.syncVrHaze();
             this.syncXrClipPlanes();
         } else if (this.galleryWall.isActive) {
@@ -667,6 +669,7 @@ export class XrSessionController {
             this.opts.vrOrigin.setLocalScale(1, 1, 1);
             this.placeRigAtStart();
             this.lookDownMap.prepare(this.opts.getSceneBounds());
+            this.syncVrSkyClearColor();
             this.syncVrHaze();
             this.syncXrClipPlanes();
         } else {
@@ -736,6 +739,10 @@ export class XrSessionController {
         const cam = this.opts.camera.camera;
         const skyboxLayer = this.opts.app.scene.layers.getLayerById(LAYERID_SKYBOX);
         if (!cam || (skyboxLayer && skyboxLayer.enabled)) return;
+        if (this.galleryWall.isActive) {
+            cam.clearColor = GALLERY_DARK_STUDIO_CLEAR_COLOR.clone();
+            return;
+        }
         // In desktop Solid Color mode, cam.clearColor is (0,0,0,0) over CSS background.
         // In VR there is no CSS backdrop, so fill the clearColor instead of rendering pitch black.
         const bg = this.opts.observer.get('skybox.backgroundColor') as { r?: number; g?: number; b?: number } | undefined;
@@ -781,7 +788,7 @@ export class XrSessionController {
         // and eliminates photogrammetry z-fighting / surface flicker in VR.
         const near = this.galleryWall.isActive ? 0.08 : 0.15;
         const worldFar = Math.max(350 * units, Math.min(2500 * units, bounds.halfExtents.length() * 4));
-        const far = this.galleryWall.isActive ? 40 : Math.max(25, Math.min(2500, worldFar / rigScale));
+        const far = this.galleryWall.isActive ? 80 : Math.max(25, Math.min(2500, worldFar / rigScale));
         if (cam) {
             cam.nearClip = near;
             cam.farClip = far;

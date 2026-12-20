@@ -1,13 +1,18 @@
 import type { Observer } from '@playcanvas/observer';
 import {
     AppBase,
+    BLEND_NORMAL,
+    CULLFACE_NONE,
     Color,
     Entity,
     LAYERID_SKYBOX,
     LAYERID_WORLD,
     Mat4,
     Quat,
+    SEMANTIC_POSITION,
     SKYTYPE_BOX,
+    SKYTYPE_INFINITE,
+    ShaderMaterial,
     StandardMaterial,
     Vec3
 } from 'playcanvas';
@@ -40,8 +45,142 @@ const WALL_BEHIND_FRAME_M = 0.14;
 const ROOM_WALL_MARGIN_M = 0.55;
 const MIN_WALL_APPROACH_M = 0.25;
 const MAX_BACK_DIST_M = ROOM_DEPTH_M - WALL_BEHIND_FRAME_M - ROOM_WALL_MARGIN_M;
+// Unconstrained studio floor bounds (used in Dark Millimeter Grid & non-room HDRIs).
+const GRID_FLOOR_SIZE_M = 56.0;
+const GRID_FLOOR_OFFSET_Z_M = 3.0;
+const STUDIO_MAX_SIDE_M = 18.0;
+const STUDIO_MAX_BACK_M = 18.0;
 const MIN_ELEVATION_M = -0.55;
-const MAX_ELEVATION_M = 1.35;
+const MAX_ELEVATION_M = 1.65;
+
+export const GALLERY_DARK_STUDIO_CLEAR_COLOR = new Color(0.028, 0.032, 0.04, 1);
+
+const gridVertexGLSL = /* glsl */`
+attribute vec3 vertex_position;
+
+varying vec2 vMeters;
+
+uniform mat4 matrix_model;
+uniform mat4 matrix_viewProjection;
+uniform float uGridSizeM;
+uniform float uGridOffsetZ;
+
+void main(void) {
+    vMeters = vec2(vertex_position.x * uGridSizeM, vertex_position.z * uGridSizeM + uGridOffsetZ);
+    gl_Position = matrix_viewProjection * matrix_model * vec4(vertex_position, 1.0);
+}
+`;
+
+const gridFragmentGLSL = /* glsl */`
+precision highp float;
+
+varying vec2 vMeters;
+
+float gridTier(vec2 coord, float stepM, float widthPx) {
+    vec2 p = coord / stepM;
+    vec2 deriv = max(fwidth(p), vec2(1e-4));
+    vec2 dist = abs(fract(p - 0.5) - 0.5) / deriv;
+    float line = 1.0 - clamp(min(dist.x, dist.y) / widthPx, 0.0, 1.0);
+    float aaFade = smoothstep(0.95, 0.22, max(deriv.x, deriv.y));
+    return line * aaFade;
+}
+
+void main(void) {
+    float r = length(vMeters - vec2(0.0, 2.5));
+    float radialFade = 1.0 - smoothstep(7.0, 25.0, r);
+    if (radialFade <= 0.001) discard;
+
+    // 10 cm millimeter-style fine sub-grid (close-up precision), 1 m metric grid, 5 m major lines.
+    float fineFade = 1.0 - smoothstep(2.5, 9.0, r);
+    float fine = gridTier(vMeters, 0.1, 1.05) * 0.22 * fineFade;
+    float mid = gridTier(vMeters, 1.0, 1.25) * 0.46;
+    float major = gridTier(vMeters, 5.0, 1.5) * 0.72;
+
+    // Subtle centerline (X = 0 toward artwork center) and wall baseline (Z = 0).
+    vec2 axisDeriv = max(fwidth(vMeters), vec2(1e-4));
+    float axisX = (1.0 - clamp(abs(vMeters.x) / (axisDeriv.x * 1.6), 0.0, 1.0)) * smoothstep(0.8, 0.15, axisDeriv.x) * 0.55;
+    float axisZ = (1.0 - clamp(abs(vMeters.y) / (axisDeriv.y * 1.6), 0.0, 1.0)) * smoothstep(0.8, 0.15, axisDeriv.y) * 0.45;
+
+    vec3 col = vec3(0.0);
+    col = mix(col, vec3(0.24, 0.29, 0.37), fine);
+    col = mix(col, vec3(0.36, 0.44, 0.56), mid);
+    col = mix(col, vec3(0.55, 0.65, 0.78), major);
+    col = mix(col, vec3(0.45, 0.64, 0.88), max(axisX, axisZ));
+
+    float alpha = clamp(max(max(fine, mid), max(major, max(axisX, axisZ))) * radialFade, 0.0, 0.92);
+    if (alpha <= 0.002) discard;
+
+    gl_FragColor = vec4(col, alpha);
+}
+`;
+
+const gridVertexWGSL = /* wgsl */`
+attribute vertex_position: vec3f;
+
+varying vMeters: vec2f;
+
+uniform matrix_model: mat4x4f;
+uniform matrix_viewProjection: mat4x4f;
+uniform uGridSizeM: f32;
+uniform uGridOffsetZ: f32;
+
+@vertex
+fn vertexMain(input: VertexInput) -> VertexOutput {
+    var output: VertexOutput;
+    output.vMeters = vec2f(
+        vertex_position.x * uniform.uGridSizeM,
+        vertex_position.z * uniform.uGridSizeM + uniform.uGridOffsetZ
+    );
+    output.position = uniform.matrix_viewProjection * uniform.matrix_model * vec4f(vertex_position, 1.0);
+    return output;
+}
+`;
+
+const gridFragmentWGSL = /* wgsl */`
+varying vMeters: vec2f;
+
+fn gridTier(coord: vec2f, stepM: f32, widthPx: f32) -> f32 {
+    let p = coord / stepM;
+    let deriv = max(fwidth(p), vec2f(1e-4));
+    let dist = abs(fract(p - 0.5) - 0.5) / deriv;
+    let line = 1.0 - clamp(min(dist.x, dist.y) / widthPx, 0.0, 1.0);
+    let aaFade = smoothstep(0.95, 0.22, max(deriv.x, deriv.y));
+    return line * aaFade;
+}
+
+@fragment
+fn fragmentMain(input: FragmentInput) -> FragmentOutput {
+    var output: FragmentOutput;
+    let r = length(input.vMeters - vec2f(0.0, 2.5));
+    let radialFade = 1.0 - smoothstep(7.0, 25.0, r);
+    if (radialFade <= 0.001) {
+        discard;
+    }
+
+    let fineFade = 1.0 - smoothstep(2.5, 9.0, r);
+    let fine = gridTier(input.vMeters, 0.1, 1.05) * 0.22 * fineFade;
+    let mid = gridTier(input.vMeters, 1.0, 1.25) * 0.46;
+    let major = gridTier(input.vMeters, 5.0, 1.5) * 0.72;
+
+    let axisDeriv = max(fwidth(input.vMeters), vec2f(1e-4));
+    let axisX = (1.0 - clamp(abs(input.vMeters.x) / (axisDeriv.x * 1.6), 0.0, 1.0)) * smoothstep(0.8, 0.15, axisDeriv.x) * 0.55;
+    let axisZ = (1.0 - clamp(abs(input.vMeters.y) / (axisDeriv.y * 1.6), 0.0, 1.0)) * smoothstep(0.8, 0.15, axisDeriv.y) * 0.45;
+
+    var col = vec3f(0.0);
+    col = mix(col, vec3f(0.24, 0.29, 0.37), fine);
+    col = mix(col, vec3f(0.36, 0.44, 0.56), mid);
+    col = mix(col, vec3f(0.55, 0.65, 0.78), major);
+    col = mix(col, vec3f(0.45, 0.64, 0.88), max(axisX, axisZ));
+
+    let alpha = clamp(max(max(fine, mid), max(major, max(axisX, axisZ))) * radialFade, 0.0, 0.92);
+    if (alpha <= 0.002) {
+        discard;
+    }
+
+    output.color = vec4f(col, alpha);
+    return output;
+}
+`;
 
 const tmpMat = new Mat4();
 const tmpVec = new Vec3();
@@ -92,6 +231,10 @@ export class XrGalleryWall {
     private frameRoot: Entity | null = null;
 
     private frameMaterials: StandardMaterial[] = [];
+
+    private gridFloorEntity: Entity | null = null;
+
+    private gridFloorMaterial: ShaderMaterial | null = null;
 
     // Saved desktop skybox state restored cleanly on VR session end.
     private savedSkyboxValue = 'None';
@@ -189,11 +332,13 @@ export class XrGalleryWall {
         // Place vrOrigin on the gallery floor facing the painting (-Z looks straight at -normal).
         this.resetRigToDefaultPose();
 
-        // Build subtle physical museum frame & backing behind the artwork.
+        // Build subtle physical museum frame & backing behind the artwork + procedural dark millimeter grid floor.
         this.buildMuseumFrame();
+        this.buildGridFloor();
 
-        // Save desktop skybox settings and activate rectangular Museum Gallery SKYTYPE_BOX.
-        this.saveAndActivateMuseumSky();
+        // Save desktop skybox settings and default 2D VR to the unconstrained Dark Millimeter Grid studio.
+        // Users can switch to Museum Gallery or any other HDRI anytime from the standard VR HDRI selector.
+        this.saveAndActivateDefaultStudio();
     }
 
     /**
@@ -242,38 +387,64 @@ export class XrGalleryWall {
     }
 
     /**
-     * Keep rectangular museum room box transform synced (in case skybox finishes loading asynchronously
-     * or user changes HDRI inside VR menu).
+     * Check whether the closed rectangular Museum Gallery HDRI room is currently active.
+     *
+     * @returns True when `Museum Gallery` HDRI room is active.
+     */
+    private isMuseumRoomActive(): boolean {
+        const bg = String(this.observer.get('skybox.background') ?? 'Solid Color');
+        const val = String(this.observer.get('skybox.value') ?? 'None');
+        return bg !== 'Solid Color' && val === MUSEUM_SKYBOX_LABEL;
+    }
+
+    /**
+     * Keep the 2D VR environment synced with the standard HDRI selector:
+     * - Solid Color / None -> Matte dark studio + procedural millimeter grid floor (unconstrained walking).
+     * - Museum Gallery HDRI -> Rectangular `SKYTYPE_BOX` museum room (grid hidden, room-clamped walking).
+     * - Any other HDRI -> Standard `SKYTYPE_INFINITE` skybox (grid hidden, unconstrained walking).
      */
     syncSkyDome() {
         if (!this.active) return;
         const scene = this.app.scene;
         const sky = scene.sky;
-        const bg = String(this.observer.get('skybox.background') ?? 'Projective Box');
+        const bg = String(this.observer.get('skybox.background') ?? 'Solid Color');
+        const val = String(this.observer.get('skybox.value') ?? 'None');
+        const useDarkGrid = bg === 'Solid Color' || val === 'None' || !val;
+
         const skyLayer = scene.layers.getLayerById(LAYERID_SKYBOX);
         if (skyLayer) {
-            skyLayer.enabled = bg !== 'Solid Color';
+            skyLayer.enabled = !useDarkGrid;
         }
-        if (bg === 'Solid Color') return;
-
-        // Project the museum panorama onto a rectangular room box (flat walls, corners, ceiling, and floor
-        // anchored at local Y = 0) so straight architectural lines stay undistorted.
-        if (sky.type !== SKYTYPE_BOX) {
-            sky.type = SKYTYPE_BOX;
+        if (this.gridFloorEntity) {
+            this.gridFloorEntity.enabled = useDarkGrid;
         }
-        sky.node.setPosition(this.domeCenterWorld);
-        sky.node.setRotation(this.galleryRot);
-        sky.node.setLocalScale(
-            ROOM_WIDTH_M * this.rigScale,
-            ROOM_HEIGHT_M * this.rigScale,
-            ROOM_DEPTH_M * this.rigScale
-        );
-        sky.center = new Vec3(0, ROOM_TRIPOD_HEIGHT_M / ROOM_HEIGHT_M, 0);
+        if (useDarkGrid) return;
 
-        // PlayCanvas equirectangular azimuth 0° (+Z) faces the blank spotlighted wall of Museum Gallery;
-        // rotating 180° around local Y puts that wall straight ahead (-Z) behind the artwork.
-        tmpSkyRot.copy(this.galleryRot).mul(tmpRot180);
-        scene.skyboxRotation = tmpSkyRot;
+        if (val === MUSEUM_SKYBOX_LABEL) {
+            // Project the museum panorama onto a rectangular room box (flat walls, corners, ceiling, and floor
+            // anchored at local Y = 0) so straight architectural lines stay undistorted.
+            if (sky.type !== SKYTYPE_BOX) {
+                sky.type = SKYTYPE_BOX;
+            }
+            sky.node.setPosition(this.domeCenterWorld);
+            sky.node.setRotation(this.galleryRot);
+            sky.node.setLocalScale(
+                ROOM_WIDTH_M * this.rigScale,
+                ROOM_HEIGHT_M * this.rigScale,
+                ROOM_DEPTH_M * this.rigScale
+            );
+            sky.center = new Vec3(0, ROOM_TRIPOD_HEIGHT_M / ROOM_HEIGHT_M, 0);
+
+            // PlayCanvas equirectangular azimuth 0° (+Z) faces the blank spotlighted wall of Museum Gallery;
+            // rotating 180° around local Y puts that wall straight ahead (-Z) behind the artwork.
+            tmpSkyRot.copy(this.galleryRot).mul(tmpRot180);
+            scene.skyboxRotation = tmpSkyRot;
+        } else {
+            if (sky.type !== SKYTYPE_INFINITE) {
+                sky.type = SKYTYPE_INFINITE;
+            }
+            scene.skyboxRotation = this.galleryRot.clone();
+        }
     }
 
     /**
@@ -293,10 +464,12 @@ export class XrGalleryWall {
         this.galleryInvRot.transformVector(tmpVec, tmpLocal);
         tmpLocal.mulScalar(1 / Math.max(1e-6, this.rigScale));
 
-        const maxSideM = ROOM_WIDTH_M * 0.5 - ROOM_WALL_MARGIN_M;
+        const inRoom = this.isMuseumRoomActive();
+        const maxSideM = inRoom ? (ROOM_WIDTH_M * 0.5 - ROOM_WALL_MARGIN_M) : Math.max(STUDIO_MAX_SIDE_M, this.dispWidthM * 0.65 + 4.0);
+        const maxBackM = inRoom ? MAX_BACK_DIST_M : STUDIO_MAX_BACK_M;
         tmpLocal.x = Math.max(-maxSideM, Math.min(maxSideM, tmpLocal.x));
         tmpLocal.y = this.elevationM;
-        tmpLocal.z = Math.max(MIN_WALL_APPROACH_M, Math.min(MAX_BACK_DIST_M, tmpLocal.z));
+        tmpLocal.z = Math.max(MIN_WALL_APPROACH_M, Math.min(maxBackM, tmpLocal.z));
 
         tmpLocal.mulScalar(this.rigScale);
         this.galleryRot.transformVector(tmpLocal, tmpVec);
@@ -357,8 +530,10 @@ export class XrGalleryWall {
         this.galleryInvRot.transformVector(tmpVec, tmpLocal);
         tmpLocal.mulScalar(1 / Math.max(1e-6, this.rigScale));
 
-        const maxSideM = ROOM_WIDTH_M * 0.5 - ROOM_WALL_MARGIN_M;
-        if (Math.abs(tmpLocal.x) > maxSideM || tmpLocal.z < MIN_WALL_APPROACH_M || tmpLocal.z > MAX_BACK_DIST_M) {
+        const inRoom = this.isMuseumRoomActive();
+        const maxSideM = inRoom ? (ROOM_WIDTH_M * 0.5 - ROOM_WALL_MARGIN_M) : Math.max(STUDIO_MAX_SIDE_M, this.dispWidthM * 0.65 + 4.0);
+        const maxBackM = inRoom ? MAX_BACK_DIST_M : STUDIO_MAX_BACK_M;
+        if (Math.abs(tmpLocal.x) > maxSideM || tmpLocal.z < MIN_WALL_APPROACH_M || tmpLocal.z > maxBackM) {
             return null;
         }
         return {
@@ -404,6 +579,7 @@ export class XrGalleryWall {
         this.active = false;
         this.info = null;
         this.destroyMuseumFrame();
+        this.destroyGridFloor();
         this.restoreDesktopSky();
     }
 
@@ -411,7 +587,7 @@ export class XrGalleryWall {
         this.deactivate();
     }
 
-    private saveAndActivateMuseumSky() {
+    private saveAndActivateDefaultStudio() {
         const scene = this.app.scene;
         const sky = scene.sky;
         const skyLayer = scene.layers.getLayerById(LAYERID_SKYBOX);
@@ -427,9 +603,8 @@ export class XrGalleryWall {
         this.savedSkyScale.copy(sky.node.getLocalScale());
         this.savedSkyboxLayerEnabled = skyLayer?.enabled ?? false;
 
-        this.observer.set('skybox.background', 'Projective Box');
-        this.observer.set('skybox.exposure', 0);
-        this.observer.set('skybox.value', MUSEUM_SKYBOX_LABEL);
+        this.observer.set('skybox.background', 'Solid Color');
+        this.observer.set('skybox.value', 'None');
         this.syncSkyDome();
     }
 
@@ -556,5 +731,62 @@ export class XrGalleryWall {
             mat.destroy();
         }
         this.frameMaterials = [];
+    }
+
+    private buildGridFloor() {
+        this.destroyGridFloor();
+        if (!this.info) return;
+
+        const mat = new ShaderMaterial({
+            uniqueName: 'XrGalleryDarkMillimeterGrid',
+            attributes: {
+                vertex_position: SEMANTIC_POSITION
+            },
+            vertexGLSL: gridVertexGLSL,
+            fragmentGLSL: gridFragmentGLSL,
+            vertexWGSL: gridVertexWGSL,
+            fragmentWGSL: gridFragmentWGSL
+        });
+        mat.blendType = BLEND_NORMAL;
+        mat.depthWrite = false;
+        mat.depthTest = true;
+        mat.cull = CULLFACE_NONE;
+        mat.setParameter('uGridSizeM', GRID_FLOOR_SIZE_M);
+        mat.setParameter('uGridOffsetZ', GRID_FLOOR_OFFSET_Z_M);
+        mat.update();
+        this.gridFloorMaterial = mat;
+
+        const floor = new Entity('XrGalleryGridFloor');
+        floor.addComponent('render', {
+            type: 'plane',
+            material: mat,
+            layers: [LAYERID_WORLD],
+            castShadows: false,
+            receiveShadows: false
+        });
+        const centerWorld = tmpWorld.copy(this.wallFloorCenter).addScaled(
+            this.info.normal,
+            GRID_FLOOR_OFFSET_Z_M * this.rigScale
+        );
+        floor.setPosition(centerWorld);
+        floor.setRotation(this.galleryRot);
+        const span = GRID_FLOOR_SIZE_M * this.rigScale;
+        floor.setLocalScale(span, 1, span);
+        for (const mi of floor.render?.meshInstances ?? []) {
+            mi.cull = false;
+        }
+        this.app.root.addChild(floor);
+        this.gridFloorEntity = floor;
+    }
+
+    private destroyGridFloor() {
+        if (this.gridFloorEntity) {
+            this.gridFloorEntity.destroy();
+            this.gridFloorEntity = null;
+        }
+        if (this.gridFloorMaterial) {
+            this.gridFloorMaterial.destroy();
+            this.gridFloorMaterial = null;
+        }
     }
 }

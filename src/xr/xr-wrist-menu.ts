@@ -1290,6 +1290,7 @@ export class XrWristMenu {
             () => obs.set('xr.comfortVignette', !s.comfortVignette)
         );
 
+        const isGallery = !!this.opts.isGalleryWall?.();
         this.drawQuickTile(
             ctx,
             'qt-sky',
@@ -1298,19 +1299,26 @@ export class XrWristMenu {
             tileW,
             tileH,
             'sky',
-            isHdriSky ? 'HDRI' : tr('Цвет', 'Color', '纯色'),
+            isHdriSky ? 'HDRI' : (isGallery ? tr('Сетка', 'Grid', '网格') : tr('Цвет', 'Color', '纯色')),
             isHdriSky,
             s.accent,
             () => {
                 if (isHdriSky) {
                     obs.set('skybox.background', 'Solid Color');
+                    if (isGallery) obs.set('skybox.value', 'None');
                     this.opts.onSkyBackgroundChanged();
                 } else {
-                    if (!s.skyboxAvailable) {
-                        const firstHdri = s.skyboxOptions.find(o => o.v !== 'None');
-                        if (firstHdri) obs.set('skybox.value', firstHdri.v);
+                    let targetVal = s.skyboxValue;
+                    if (!s.skyboxAvailable || targetVal === 'None') {
+                        const preferred = isGallery ?
+                            (s.skyboxOptions.find(o => o.v === 'Museum Gallery') ?? s.skyboxOptions.find(o => o.v !== 'None')) :
+                            s.skyboxOptions.find(o => o.v !== 'None');
+                        if (preferred) {
+                            targetVal = preferred.v;
+                            obs.set('skybox.value', targetVal);
+                        }
                     }
-                    obs.set('skybox.background', this.opts.isGalleryWall?.() ? 'Projective Box' : 'Infinite Sphere');
+                    obs.set('skybox.background', (isGallery && targetVal === 'Museum Gallery') ? 'Projective Box' : 'Infinite Sphere');
                     this.opts.onSkyBackgroundChanged();
                 }
             }
@@ -1621,11 +1629,18 @@ export class XrWristMenu {
         if (!s.hasGsplat && s.skyboxOptions.length > 0 && y < CANVAS_H - 180) {
             const idx = Math.max(0, s.skyboxOptions.findIndex(o => o.v === s.skyboxValue));
             const currentSky = s.skyboxOptions[idx] ?? s.skyboxOptions[0];
+            const skyLabel = (isGallery && (currentSky.v === 'None' || !isHdriSky)) ?
+                tr('Чёрная сетка', 'Dark Grid', '黑色网格') :
+                currentSky.t;
             const selectSky = (nextIdx: number) => {
                 const chosen = s.skyboxOptions[(nextIdx + s.skyboxOptions.length) % s.skyboxOptions.length];
                 obs.set('skybox.value', chosen.v);
-                if (s.mode === 'vr' && chosen.v === 'None') {
-                    obs.set('skybox.background', 'Solid Color');
+                if (s.mode === 'vr') {
+                    if (chosen.v === 'None') {
+                        obs.set('skybox.background', 'Solid Color');
+                    } else {
+                        obs.set('skybox.background', (isGallery && chosen.v === 'Museum Gallery') ? 'Projective Box' : 'Infinite Sphere');
+                    }
                     this.opts.onSkyBackgroundChanged();
                 }
             };
@@ -1638,7 +1653,7 @@ export class XrWristMenu {
                 rowH,
                 'sky',
                 tr('Карта HDRI', 'HDRI Map', 'HDRI 天空'),
-                currentSky.t,
+                skyLabel,
                 s.accent,
                 () => selectSky(idx - 1),
                 () => selectSky(idx + 1)
