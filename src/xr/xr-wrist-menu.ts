@@ -87,6 +87,7 @@ type MenuStateSnapshot = {
     dominantHand: XrDominantHand;
     haze: boolean;
     antiAliasing: 'standard' | 'high';
+    farPanorama: boolean;
     handGestures: boolean;
     comfortVignette: boolean;
     vignetteStrength: number;
@@ -166,7 +167,7 @@ const getIconPath = (name: IconName): Path2D => {
 };
 
 const CANVAS_W = 720;
-const CANVAS_H = 1120;
+const CANVAS_H = 1170;
 const LOD_DOCK_W = 720;
 const LOD_DOCK_H = 312;
 const WRIST_WIDTH_M = 0.205;
@@ -1100,6 +1101,7 @@ export class XrWristMenu {
             dominantHand: obs.get('xr.dominantHand') === 'left' ? 'left' : 'right',
             haze: obs.get('xr.haze') !== false,
             antiAliasing: obs.get('xr.antiAliasing') === 'high' ? 'high' : 'standard',
+            farPanorama: obs.get('xr.farPanorama') === true,
             handGestures: obs.get('xr.handGestures') === true,
             comfortVignette: obs.get('xr.comfortVignette') !== false,
             vignetteStrength: Number(obs.get('xr.vignetteStrength') ?? 0.75),
@@ -1569,6 +1571,23 @@ export class XrWristMenu {
                 () => obs.set('xr.antiAliasing', 'high')
             );
             y += rowH + gap;
+
+            if (s.isTileset && !isGallery && y < CANVAS_H - 180) {
+                this.drawSwitchRow(
+                    ctx,
+                    'vr-far-panorama',
+                    padX,
+                    y,
+                    rowW,
+                    rowH,
+                    'sky',
+                    tr('Панорама дали (β)', 'Far Panorama (β)', '远景全景 (β)'),
+                    s.farPanorama,
+                    s.accent,
+                    () => obs.set('xr.farPanorama', !s.farPanorama)
+                );
+                y += rowH + gap;
+            }
         }
 
         if (!s.hasGsplat) {

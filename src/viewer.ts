@@ -2377,6 +2377,8 @@ class Viewer {
             },
             isWalkMode: () => this.cameraControls.mode === 'walk',
             getCoarsestTileEntities: () => this.tileManager?.getCoarsestLoadedEntities() ?? [],
+            getHorizonTileEntities: () => this.tileManager?.getHorizonLoadedEntities(2) ?? [],
+            setXrFarCullDistance: (distance: number | null) => this.tileManager?.setXrFarCullDistance(distance),
             getGalleryWallInfo: () => this.orthoCanvas?.getGalleryInfo() ?? null,
             switchRepresentation: (id: string) => {
                 this.switchRepresentation(id).catch(() => {});
