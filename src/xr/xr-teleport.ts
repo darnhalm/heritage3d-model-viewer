@@ -1,4 +1,4 @@
-import { Color, Entity, StandardMaterial, Vec3, type AppBase } from 'playcanvas';
+import { Color, Entity, Quat, StandardMaterial, Vec3, type AppBase } from 'playcanvas';
 
 import type { WalkSurfaceHit } from '../camera-controls';
 
@@ -14,6 +14,8 @@ const segStart = new Vec3();
 const segEnd = new Vec3();
 const segDir = new Vec3();
 const vel = new Vec3();
+const tmpUp = new Vec3();
+const tmpRingRot = new Quat();
 
 export type WalkSurfaceProbeFn = (origin: Vec3, direction: Vec3, maxDistance: number) => WalkSurfaceHit | null;
 
@@ -68,6 +70,7 @@ export class XrTeleportHelper {
      * @param metersPerSceneUnit - Scene calibration scale (`measure.unitScale`).
      * @param probeWalkSurface - Surface raycast probe from Viewer.
      * @param accentColor - Optional live theme accent color for valid arc and landing ring.
+     * @param upAxis - Optional local vertical axis (defaults to world `+Y`; pass gallery wall up in 2D museum mode).
      * @returns Cloned landing point if walkable, otherwise `null`.
      */
     aim(
@@ -75,7 +78,8 @@ export class XrTeleportHelper {
         direction: Vec3,
         metersPerSceneUnit: number,
         probeWalkSurface: WalkSurfaceProbeFn,
-        accentColor?: Color
+        accentColor?: Color,
+        upAxis: Vec3 = Vec3.UP
     ): Vec3 | null {
         if (accentColor) {
             const changed = Math.abs(this.validColor.r - accentColor.r) > 1e-3 ||
@@ -87,6 +91,9 @@ export class XrTeleportHelper {
                 this.ringMaterial.setParameter('material_emissive', [accentColor.r, accentColor.g, accentColor.b]);
             }
         }
+        tmpUp.copy(upAxis);
+        if (tmpUp.lengthSq() < 1e-6) tmpUp.copy(Vec3.UP);
+        else tmpUp.normalize();
         const units = 1 / Math.max(1e-6, metersPerSceneUnit);
         const speed = TELEPORT_SPEED_METERS * units;
         const gravity = TELEPORT_GRAVITY * units;
@@ -103,12 +110,13 @@ export class XrTeleportHelper {
 
         for (let i = 0; i < ARC_STEPS; i++) {
             const t = stepDt;
+            const gHalf = 0.5 * gravity * t * t;
             segEnd.set(
-                segStart.x + vel.x * t,
-                segStart.y + vel.y * t - 0.5 * gravity * t * t,
-                segStart.z + vel.z * t
+                segStart.x + vel.x * t - tmpUp.x * gHalf,
+                segStart.y + vel.y * t - tmpUp.y * gHalf,
+                segStart.z + vel.z * t - tmpUp.z * gHalf
             );
-            vel.y -= gravity * t;
+            vel.addScaled(tmpUp, -gravity * t);
 
             segDir.sub2(segEnd, segStart);
             const segLen = segDir.length();
@@ -116,7 +124,7 @@ export class XrTeleportHelper {
                 segDir.mulScalar(1 / segLen);
                 const hit = probeWalkSurface(segStart, segDir, segLen);
                 if (hit) {
-                    const walkable = Math.abs(hit.normal.y) >= MIN_WALKABLE_NORMAL_Y;
+                    const walkable = Math.abs(hit.normal.dot(tmpUp)) >= MIN_WALKABLE_NORMAL_Y;
                     this.linePoints.push(segStart.clone(), hit.point.clone());
                     const col = walkable ? this.validColor : INVALID_COLOR;
                     this.lineColors.push(col, col);
@@ -137,7 +145,13 @@ export class XrTeleportHelper {
                 this.lineColors[i] = this.validColor;
             }
             const radius = 0.28 * units;
-            this.ringEntity.setLocalPosition(hitPoint.x, hitPoint.y + 0.015 * units, hitPoint.z);
+            this.ringEntity.setLocalPosition(
+                hitPoint.x + tmpUp.x * 0.015 * units,
+                hitPoint.y + tmpUp.y * 0.015 * units,
+                hitPoint.z + tmpUp.z * 0.015 * units
+            );
+            tmpRingRot.setFromDirections(Vec3.UP, tmpUp);
+            this.ringEntity.setLocalRotation(tmpRingRot);
             this.ringEntity.setLocalScale(radius * 2, 0.012 * units, radius * 2);
             this.ringEntity.enabled = true;
             this.lastValidPoint = hitPoint;

@@ -19,6 +19,7 @@ import {
 } from 'playcanvas';
 
 import { normalizeXrLang, xrText, type XrLang } from './xr-prefs-cookie';
+import { getScaledRayOrigin } from './xr-ray-utils';
 import type { WalkSurfaceProbeFn } from './xr-teleport';
 
 const LABEL_W = 320;
@@ -286,7 +287,7 @@ export class XrRulerTool {
         let liveHit: Vec3 | null = null;
 
         if (this.enabled && !pointingAtMenu && rightSource) {
-            tmpRayOrigin.copy(rightSource.getOrigin());
+            getScaledRayOrigin(rightSource, this.cameraEntity, tmpRayOrigin);
             tmpRayDir.copy(rightSource.getDirection()).normalize();
             const hit = probeSurface(tmpRayOrigin, tmpRayDir, maxDistance);
             if (hit) {

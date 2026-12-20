@@ -26,6 +26,7 @@ import { XrHelpPanel } from './xr-help-panel';
 import { XrLookDownMap } from './xr-map';
 import { XrPoiTour } from './xr-poi-tour';
 import { loadXrPrefsCookie, loadXrSceneSkyCookie, saveXrPrefsCookie, saveXrSceneSkyCookie } from './xr-prefs-cookie';
+import { getScaledRayOrigin } from './xr-ray-utils';
 import { XrRulerTool } from './xr-ruler';
 import { XrTeleportHelper, type WalkSurfaceProbeFn } from './xr-teleport';
 import { XrComfortVignette } from './xr-vignette';
@@ -1066,27 +1067,36 @@ export class XrSessionController {
         );
 
         // 3. Teleport (hold Dominant Trigger to aim, release on valid floor to jump).
-        // Suppressed while aiming at any 2D panel, look-down map, POI tour, using the 3D ruler, in MR tabletop, or Gallery Wall mode.
-        if (pointingAtMenu || pointingAtHelp || pointingAtMap || pointingAtPoi || rulerActive || isMrTabletop || isGalleryWall) {
+        // Suppressed while aiming at any 2D panel, look-down map, POI tour, using the 3D ruler, or in MR tabletop.
+        if (pointingAtMenu || pointingAtHelp || pointingAtMap || pointingAtPoi || rulerActive || isMrTabletop) {
             this.teleport.clear();
             this.teleportCandidate = null;
             this.wasTriggerHeld = false;
         } else {
             const triggerHeld = isButtonPressed(dominantSource, 0);
             if (triggerHeld && dominantSource) {
-                tmpRayOrigin.copy(dominantSource.getOrigin());
+                getScaledRayOrigin(dominantSource, this.opts.camera, tmpRayOrigin);
                 tmpRayDir.copy(dominantSource.getDirection()).normalize();
                 readThemeAccentColor(this.opts.observer.get('theme.primaryColor'), tmpAccentColor);
+                const teleportMetersPerUnit = isGalleryWall ? (1 / rigScale) : metersPerSceneUnit;
+                const teleportProbe: WalkSurfaceProbeFn = isGalleryWall ?
+                    (o, d, m) => this.galleryWall.probeFloorSurface(o, d, m) :
+                    this.opts.probeWalkSurface;
                 this.teleportCandidate = this.teleport.aim(
                     tmpRayOrigin,
                     tmpRayDir,
-                    metersPerSceneUnit,
-                    this.opts.probeWalkSurface,
-                    tmpAccentColor
+                    teleportMetersPerUnit,
+                    teleportProbe,
+                    tmpAccentColor,
+                    isGalleryWall ? this.galleryWall.wallUp : Vec3.UP
                 );
             } else {
                 if (this.wasTriggerHeld && this.teleportCandidate) {
-                    this.teleportHeadToFloor(this.teleportCandidate);
+                    if (isGalleryWall) {
+                        this.galleryWall.teleportToFloorPoint(this.opts.camera.getPosition(), this.teleportCandidate);
+                    } else {
+                        this.teleportHeadToFloor(this.teleportCandidate);
+                    }
                     this.vignette.pulse(0.75);
                 }
                 this.teleport.clear();
@@ -1096,7 +1106,11 @@ export class XrSessionController {
         }
 
         // 4. Controller & hand-tracking visuals (official WebXR Input Profiles + fallback).
-        this.hands.update(pointingAtMenu || pointingAtHelp || pointingAtMap || pointingAtPoi || rulerActive || this.wasTriggerHeld, rigScale);
+        this.hands.update(
+            pointingAtMenu || pointingAtHelp || pointingAtMap || pointingAtPoi || rulerActive || this.wasTriggerHeld,
+            rigScale,
+            dominantHand
+        );
 
         // 5. Comfort vignette driven by both turning and walking (disabled in MR tabletop passthrough).
         const vignetteEnabled = !isMrTabletop && this.opts.observer.get('xr.comfortVignette') !== false;

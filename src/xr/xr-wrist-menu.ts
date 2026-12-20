@@ -21,6 +21,7 @@ import {
 import { lodColorCss, lodContrastTextColor } from '../lod-palette';
 import type { XrSessionMode } from './xr-controller';
 import { nextXrLang, normalizeXrLang, xrLangBadge, xrText, type XrDominantHand, type XrLang } from './xr-prefs-cookie';
+import { getRigUp, getScaledRayOrigin } from './xr-ray-utils';
 
 export type XrPoiTarget = {
     id: string;
@@ -198,6 +199,8 @@ const tmpWristOffset = new Vec3();
 const tmpWristRot = new Quat();
 const tmpTiltQuat = new Quat();
 const tmpMat = new Mat4();
+const tmpRayOrigin = new Vec3();
+const tmpRigUp = new Vec3();
 
 const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
 
@@ -669,7 +672,7 @@ export class XrWristMenu {
 
         // 2. Ray-plane intersection with right controller / far hand ray.
         if (!poke && rightSource) {
-            const rayOrigin = rightSource.getOrigin();
+            const rayOrigin = getScaledRayOrigin(rightSource, this.opts.camera, tmpRayOrigin);
             const rayDir = rightSource.getDirection();
             const hit = this.intersectMenuPlane(
                 rayOrigin,
@@ -761,20 +764,20 @@ export class XrWristMenu {
 
     private pinInFrontOfHead(units: number) {
         tmpHeadPos.copy(this.opts.camera.getPosition());
+        getRigUp(this.opts.camera, tmpRigUp);
         tmpForward.copy(this.opts.camera.forward);
-        tmpForward.y = 0;
+        tmpForward.addScaled(tmpRigUp, -tmpForward.dot(tmpRigUp));
         if (tmpForward.lengthSq() < 1e-6) {
-            tmpForward.set(0, 0, -1);
+            tmpForward.copy(this.opts.camera.forward).normalize();
         } else {
             tmpForward.normalize();
         }
 
         const distance = 0.92 * units;
-        this.pinnedPos.copy(tmpHeadPos).add(tmpForward.clone().mulScalar(distance));
-        this.pinnedPos.y = tmpHeadPos.y - 0.08 * units;
+        this.pinnedPos.copy(tmpHeadPos).addScaled(tmpForward, distance).addScaled(tmpRigUp, -0.08 * units);
 
         tmpToHead.copy(tmpHeadPos).sub(this.pinnedPos).normalize();
-        tmpRight.cross(Vec3.UP, tmpToHead);
+        tmpRight.cross(tmpRigUp, tmpToHead);
         if (tmpRight.lengthSq() < 1e-6) {
             tmpRight.set(1, 0, 0);
         } else {
@@ -1306,7 +1309,7 @@ export class XrWristMenu {
                         const firstHdri = s.skyboxOptions.find(o => o.v !== 'None');
                         if (firstHdri) obs.set('skybox.value', firstHdri.v);
                     }
-                    obs.set('skybox.background', this.opts.isGalleryWall?.() ? 'Projective Dome' : 'Infinite Sphere');
+                    obs.set('skybox.background', this.opts.isGalleryWall?.() ? 'Projective Box' : 'Infinite Sphere');
                     this.opts.onSkyBackgroundChanged();
                 }
             }

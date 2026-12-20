@@ -19,6 +19,7 @@ import {
 } from 'playcanvas';
 
 import { normalizeXrLang, xrText, type XrDominantHand, type XrLang } from './xr-prefs-cookie';
+import { getRigUp, getScaledRayOrigin } from './xr-ray-utils';
 
 const HELP_W = 1024;
 const HELP_H = 740;
@@ -501,7 +502,7 @@ export class XrHelpPanel {
         let pointing = false;
 
         if (dominantSource) {
-            tmpOrigin.copy(dominantSource.getOrigin());
+            getScaledRayOrigin(dominantSource, this.cameraEntity, tmpOrigin);
             tmpDir.copy(dominantSource.getDirection()).normalize();
             const hit = this.intersectPlane(tmpOrigin, tmpDir, w, h);
             if (hit) {
@@ -606,20 +607,21 @@ export class XrHelpPanel {
     private placeInFrontOfUser(rigScale: number) {
         if (!this.rootEntity) return;
         const camPos = this.cameraEntity.getPosition();
+        const rigUp = getRigUp(this.cameraEntity, new Vec3());
         const fwd = this.cameraEntity.forward.clone();
-        fwd.y = 0;
-        if (fwd.lengthSq() < 1e-6) fwd.set(0, 0, -1);
+        fwd.addScaled(rigUp, -fwd.dot(rigUp));
+        if (fwd.lengthSq() < 1e-6) fwd.copy(this.cameraEntity.forward).normalize();
         else fwd.normalize();
 
         const dist = 1.42 * rigScale;
         this.rootEntity.setPosition(
-            camPos.x + fwd.x * dist,
-            camPos.y - 0.03 * rigScale,
-            camPos.z + fwd.z * dist
+            camPos.x + fwd.x * dist - rigUp.x * 0.03 * rigScale,
+            camPos.y + fwd.y * dist - rigUp.y * 0.03 * rigScale,
+            camPos.z + fwd.z * dist - rigUp.z * 0.03 * rigScale
         );
 
         tmpToCam.sub2(camPos, this.rootEntity.getPosition()).normalize();
-        tmpRight.cross(Vec3.UP, tmpToCam);
+        tmpRight.cross(rigUp, tmpToCam);
         if (tmpRight.lengthSq() < 1e-6) tmpRight.set(1, 0, 0);
         else tmpRight.normalize();
         tmpUp.cross(tmpToCam, tmpRight).normalize();

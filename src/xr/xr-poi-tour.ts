@@ -19,6 +19,7 @@ import {
 } from 'playcanvas';
 
 import { normalizeXrLang, xrText, type XrLang } from './xr-prefs-cookie';
+import { getRigUp, getScaledRayOrigin } from './xr-ray-utils';
 import type { XrPoiTarget } from './xr-wrist-menu';
 
 export type XrRichPoi = XrPoiTarget & {
@@ -589,7 +590,7 @@ export class XrPoiTour {
             this.cardQuad?.setLocalScale(cardW, 1, cardH);
 
             if (rightSource) {
-                tmpOrigin.copy(rightSource.getOrigin());
+                getScaledRayOrigin(rightSource, this.cameraEntity, tmpOrigin);
                 tmpDir.copy(rightSource.getDirection()).normalize();
                 const hit = this.intersectCardPlane(tmpOrigin, tmpDir, cardW, cardH);
                 if (hit) {
@@ -629,7 +630,7 @@ export class XrPoiTour {
         let bestDist = Infinity;
 
         if (!pointing && rightSource) {
-            tmpOrigin.copy(rightSource.getOrigin());
+            getScaledRayOrigin(rightSource, this.cameraEntity, tmpOrigin);
             tmpDir.copy(rightSource.getDirection()).normalize();
         }
 
@@ -988,7 +989,8 @@ export class XrPoiTour {
         tmpToCam.sub2(camPos, pos);
         if (tmpToCam.lengthSq() < 1e-6) return;
         tmpToCam.normalize();
-        tmpRight.cross(Vec3.UP, tmpToCam);
+        const rigUp = getRigUp(this.cameraEntity, tmpHit);
+        tmpRight.cross(rigUp, tmpToCam);
         if (tmpRight.lengthSq() < 1e-6) tmpRight.set(1, 0, 0);
         else tmpRight.normalize();
         tmpUp.cross(tmpToCam, tmpRight).normalize();
@@ -1006,16 +1008,17 @@ export class XrPoiTour {
     private placeCardInFrontOfUser(rigScale: number) {
         if (!this.cardRoot) return;
         const camPos = this.cameraEntity.getPosition();
+        const rigUp = getRigUp(this.cameraEntity, new Vec3());
         const fwd = this.cameraEntity.forward.clone();
-        fwd.y = 0;
-        if (fwd.lengthSq() < 1e-6) fwd.set(0, 0, -1);
+        fwd.addScaled(rigUp, -fwd.dot(rigUp));
+        if (fwd.lengthSq() < 1e-6) fwd.copy(this.cameraEntity.forward).normalize();
         else fwd.normalize();
 
         const dist = 1.45 * rigScale;
         this.cardRoot.setPosition(
-            camPos.x + fwd.x * dist,
-            camPos.y - 0.04 * rigScale,
-            camPos.z + fwd.z * dist
+            camPos.x + fwd.x * dist - rigUp.x * 0.04 * rigScale,
+            camPos.y + fwd.y * dist - rigUp.y * 0.04 * rigScale,
+            camPos.z + fwd.z * dist - rigUp.z * 0.04 * rigScale
         );
         this.orientBillboard(this.cardRoot, camPos);
     }

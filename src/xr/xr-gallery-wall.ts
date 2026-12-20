@@ -7,7 +7,7 @@ import {
     LAYERID_WORLD,
     Mat4,
     Quat,
-    SKYTYPE_DOME,
+    SKYTYPE_BOX,
     StandardMaterial,
     Vec3
 } from 'playcanvas';
@@ -29,10 +29,17 @@ const MAX_WALL_HEIGHT_M = 2.35;
 const MIN_BOTTOM_CLEARANCE_M = 0.48;
 const DEFAULT_EYE_CENTER_M = 1.62;
 const DEFAULT_STAND_DIST_M = 2.65;
-const DOME_RADIUS_M = 8.0;
-const DOME_TRIPOD_HEIGHT_M = 1.62;
+// Rectangular museum gallery room proportions matched to museum_gallery_1k.hdr:
+// front wall spans ±54.5° (W/D ≈ 1.40), baseboard meets floor at -27.9° (h_eye ≈ 1.75 m),
+// cornice meets coffered skylight at +45.9° (H ≈ 5.15 m). Front face sits directly behind the frame.
+const ROOM_DEPTH_M = 6.6;
+const ROOM_WIDTH_M = 9.24;
+const ROOM_HEIGHT_M = 5.15;
+const ROOM_TRIPOD_HEIGHT_M = 1.75;
+const WALL_BEHIND_FRAME_M = 0.14;
+const ROOM_WALL_MARGIN_M = 0.55;
 const MIN_WALL_APPROACH_M = 0.25;
-const MAX_BACK_DIST_M = 5.2;
+const MAX_BACK_DIST_M = ROOM_DEPTH_M - WALL_BEHIND_FRAME_M - ROOM_WALL_MARGIN_M;
 const MIN_ELEVATION_M = -0.55;
 const MAX_ELEVATION_M = 1.35;
 
@@ -47,9 +54,9 @@ const tmpSkyRot = new Quat();
  * Virtual Museum Gallery Wall environment for 2D gigapixel GeoTIFFs & paintings in WebXR VR.
  *
  * Keeps the 2D GeoTIFF tileset untouched in world space and instead aligns `vrOrigin`,
- * a sleek museum frame, and PlayCanvas's ground-projected `SKYTYPE_DOME` museum room
- * to the artwork's plane — so the user walks across a real flat herringbone parquet floor
- * in 1:1 human scale facing the framed masterpiece straight ahead.
+ * a sleek museum frame, and PlayCanvas's rectangular `SKYTYPE_BOX` museum room
+ * to the artwork's plane — so the 4 flat walls, molding corners, coffered skylight,
+ * and herringbone parquet floor have zero spherical distortion in 1:1 human scale.
  */
 export class XrGalleryWall {
     private readonly app: AppBase;
@@ -172,8 +179,12 @@ export class XrGalleryWall {
         // World point on the gallery floor directly beneath the center of the painting.
         this.wallFloorCenter.copy(origin).addScaled(up, -this.canvasCenterYM * this.rigScale);
 
-        // Center the dome slightly in front of the wall so the spotlighted museum wall sits cleanly behind the frame.
-        this.domeCenterWorld.copy(this.wallFloorCenter).addScaled(normal, 1.8 * this.rigScale);
+        // Position the rectangular room box so its front face (local Z = -ROOM_DEPTH_M/2)
+        // sits directly behind the framed painting at gallery local Z = -WALL_BEHIND_FRAME_M.
+        this.domeCenterWorld.copy(this.wallFloorCenter).addScaled(
+            normal,
+            (ROOM_DEPTH_M * 0.5 - WALL_BEHIND_FRAME_M) * this.rigScale
+        );
 
         // Place vrOrigin on the gallery floor facing the painting (-Z looks straight at -normal).
         this.resetRigToDefaultPose();
@@ -181,7 +192,7 @@ export class XrGalleryWall {
         // Build subtle physical museum frame & backing behind the artwork.
         this.buildMuseumFrame();
 
-        // Save desktop skybox settings and activate ground-projected Museum Gallery SKYTYPE_DOME.
+        // Save desktop skybox settings and activate rectangular Museum Gallery SKYTYPE_BOX.
         this.saveAndActivateMuseumSky();
     }
 
@@ -231,29 +242,33 @@ export class XrGalleryWall {
     }
 
     /**
-     * Keep ground-projected museum dome transform synced (in case skybox finishes loading asynchronously
+     * Keep rectangular museum room box transform synced (in case skybox finishes loading asynchronously
      * or user changes HDRI inside VR menu).
      */
     syncSkyDome() {
         if (!this.active) return;
         const scene = this.app.scene;
         const sky = scene.sky;
-        const bg = String(this.observer.get('skybox.background') ?? 'Projective Dome');
+        const bg = String(this.observer.get('skybox.background') ?? 'Projective Box');
         const skyLayer = scene.layers.getLayerById(LAYERID_SKYBOX);
         if (skyLayer) {
             skyLayer.enabled = bg !== 'Solid Color';
         }
         if (bg === 'Solid Color') return;
 
-        // Keep dome floor anchored at gallery local Y = 0 and rotated upright with the painting.
-        if (sky.type !== SKYTYPE_DOME) {
-            sky.type = SKYTYPE_DOME;
+        // Project the museum panorama onto a rectangular room box (flat walls, corners, ceiling, and floor
+        // anchored at local Y = 0) so straight architectural lines stay undistorted.
+        if (sky.type !== SKYTYPE_BOX) {
+            sky.type = SKYTYPE_BOX;
         }
-        const domeScale = DOME_RADIUS_M * this.rigScale;
         sky.node.setPosition(this.domeCenterWorld);
         sky.node.setRotation(this.galleryRot);
-        sky.node.setLocalScale(domeScale, domeScale, domeScale);
-        sky.center = new Vec3(0, DOME_TRIPOD_HEIGHT_M / DOME_RADIUS_M, 0);
+        sky.node.setLocalScale(
+            ROOM_WIDTH_M * this.rigScale,
+            ROOM_HEIGHT_M * this.rigScale,
+            ROOM_DEPTH_M * this.rigScale
+        );
+        sky.center = new Vec3(0, ROOM_TRIPOD_HEIGHT_M / ROOM_HEIGHT_M, 0);
 
         // PlayCanvas equirectangular azimuth 0° (+Z) faces the blank spotlighted wall of Museum Gallery;
         // rotating 180° around local Y puts that wall straight ahead (-Z) behind the artwork.
@@ -278,7 +293,7 @@ export class XrGalleryWall {
         this.galleryInvRot.transformVector(tmpVec, tmpLocal);
         tmpLocal.mulScalar(1 / Math.max(1e-6, this.rigScale));
 
-        const maxSideM = Math.max(2.6, this.dispWidthM * 0.5 + 1.15);
+        const maxSideM = ROOM_WIDTH_M * 0.5 - ROOM_WALL_MARGIN_M;
         tmpLocal.x = Math.max(-maxSideM, Math.min(maxSideM, tmpLocal.x));
         tmpLocal.y = this.elevationM;
         tmpLocal.z = Math.max(MIN_WALL_APPROACH_M, Math.min(MAX_BACK_DIST_M, tmpLocal.z));
@@ -287,6 +302,20 @@ export class XrGalleryWall {
         this.galleryRot.transformVector(tmpLocal, tmpVec);
         tmpWorld.copy(this.wallFloorCenter).add(tmpVec);
         this.vrOrigin.setPosition(tmpWorld);
+    }
+
+    /**
+     * Teleport the viewer horizontally across the parquet floor so their head lands above `floorPoint`.
+     *
+     * @param cameraWorldPos - Current headset world position.
+     * @param floorPoint - Target point on the gallery floor plane.
+     */
+    teleportToFloorPoint(cameraWorldPos: Vec3, floorPoint: Vec3) {
+        if (!this.active || !this.info) return;
+        const { up } = this.info;
+        const delta = tmpVec.copy(floorPoint).sub(cameraWorldPos);
+        delta.addScaled(up, -delta.dot(up));
+        this.applyGalleryMovement(delta, 0);
     }
 
     /**
@@ -328,7 +357,7 @@ export class XrGalleryWall {
         this.galleryInvRot.transformVector(tmpVec, tmpLocal);
         tmpLocal.mulScalar(1 / Math.max(1e-6, this.rigScale));
 
-        const maxSideM = Math.max(2.6, this.dispWidthM * 0.5 + 1.15);
+        const maxSideM = ROOM_WIDTH_M * 0.5 - ROOM_WALL_MARGIN_M;
         if (Math.abs(tmpLocal.x) > maxSideM || tmpLocal.z < MIN_WALL_APPROACH_M || tmpLocal.z > MAX_BACK_DIST_M) {
             return null;
         }
@@ -398,7 +427,7 @@ export class XrGalleryWall {
         this.savedSkyScale.copy(sky.node.getLocalScale());
         this.savedSkyboxLayerEnabled = skyLayer?.enabled ?? false;
 
-        this.observer.set('skybox.background', 'Projective Dome');
+        this.observer.set('skybox.background', 'Projective Box');
         this.observer.set('skybox.exposure', 0);
         this.observer.set('skybox.value', MUSEUM_SKYBOX_LABEL);
         this.syncSkyDome();

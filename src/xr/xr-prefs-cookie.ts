@@ -252,7 +252,7 @@ export const loadXrSceneSkyCookie = (observer: Observer): boolean => {
         if (typeof entry.v === 'string' && entry.v.length > 0) {
             observer.set('skybox.value', entry.v);
         }
-        if (entry.bg === 'Solid Color' || entry.bg === 'Infinite Sphere' || entry.bg === 'Projective Dome') {
+        if (entry.bg === 'Solid Color' || entry.bg === 'Infinite Sphere' || entry.bg === 'Projective Dome' || entry.bg === 'Projective Box') {
             observer.set('skybox.background', entry.bg);
         }
         if (typeof entry.bl === 'number' && Number.isFinite(entry.bl)) {

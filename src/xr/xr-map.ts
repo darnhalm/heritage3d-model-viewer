@@ -26,6 +26,7 @@ import {
 
 import { isTeleportPoi } from './xr-poi-tour';
 import { normalizeXrLang, xrText } from './xr-prefs-cookie';
+import { getScaledRayOrigin } from './xr-ray-utils';
 import type { WalkSurfaceProbeFn } from './xr-teleport';
 import type { XrPoiTarget } from './xr-wrist-menu';
 
@@ -675,7 +676,8 @@ export class XrLookDownMap {
         }
 
         if (!poke && rightSource) {
-            const hit = this.intersectMapPlane(rightSource.getOrigin(), rightSource.getDirection(), w);
+            const rayOrigin = getScaledRayOrigin(rightSource, this.cameraEntity, new Vec3());
+            const hit = this.intersectMapPlane(rayOrigin, rightSource.getDirection(), w);
             if (hit) {
                 pointingAtMap = true;
                 this.cursorX = hit.canvasX;
@@ -683,7 +685,7 @@ export class XrLookDownMap {
                 const hitPoi = this.findPoiAt(hit.canvasX, hit.canvasY);
                 this.hoveredPoiId = hitPoi?.poi.id ?? null;
                 parseCssToColor(parseAccent(this.observer.get('theme.primaryColor')), tmpLaserColor);
-                this.app.drawLine(rightSource.getOrigin(), hit.worldPoint, tmpLaserColor, false, this.layer ?? undefined);
+                this.app.drawLine(rayOrigin, hit.worldPoint, tmpLaserColor, false, this.layer ?? undefined);
             }
         }
 

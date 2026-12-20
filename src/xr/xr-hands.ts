@@ -4,6 +4,7 @@ import {
     Entity,
     StandardMaterial,
     Vec3,
+    XRHAND_LEFT,
     XRHAND_RIGHT,
     type AppBase,
     type Asset,
@@ -11,6 +12,8 @@ import {
     type XrInputSource,
     type XrJoint
 } from 'playcanvas';
+
+import { getScaledRayOrigin } from './xr-ray-utils';
 
 const PROFILES_BASE_URL = 'https://cdn.jsdelivr.net/npm/@webxr-input-profiles/assets/dist/profiles';
 
@@ -26,8 +29,9 @@ type WebXrProfileJson = {
     layouts?: Record<string, { assetPath?: string }>;
 };
 
+const tmpRayOrigin = new Vec3();
 const tmpRayEnd = new Vec3();
-const tmpPointerColor = new Color(0.95, 0.95, 0.95, 0.55);
+const tmpPointerColor = new Color(0.95, 0.95, 0.95, 0.72);
 
 /**
  * Lightweight controller & hand-tracking visuals built on the official WebXR Input Profiles
@@ -107,10 +111,11 @@ export class XrHandsVisuals {
     /**
      * Update controller and hand joint poses every XR frame.
      *
-     * @param suppressRightRay - True when menu, ruler, or teleport is already drawing a right-hand ray.
+     * @param suppressDominantRay - True when menu, ruler, or teleport is already drawing a dominant-hand ray.
      * @param rigScale - Active XR rig scale (scene units per physical meter) so controllers stay 1:1 real size.
+     * @param dominantHand - Active dominant hand (`'right'` or `'left'`).
      */
-    update(suppressRightRay: boolean, rigScale: number) {
+    update(suppressDominantRay: boolean, rigScale: number, dominantHand: 'left' | 'right' = 'right') {
         if (this.disposed || !this.app.xr?.active) return;
 
         const camPos = this.cameraEntity.getPosition();
@@ -176,13 +181,14 @@ export class XrHandsVisuals {
                     visual.entity.setRotation(rot);
                     visual.entity.setLocalScale(rigScale, rigScale, rigScale);
 
-                    // Draw a short, subtle aiming indicator from the right controller so the user
+                    // Draw a short, subtle aiming indicator from the dominant controller so the user
                     // can always see where they are pointing before pressing the trigger.
-                    if (!suppressRightRay && source.handedness === XRHAND_RIGHT) {
-                        const origin = source.getOrigin();
+                    const aimHand = dominantHand === 'left' ? XRHAND_LEFT : XRHAND_RIGHT;
+                    if (!suppressDominantRay && source.handedness === aimHand) {
+                        getScaledRayOrigin(source, this.cameraEntity, tmpRayOrigin);
                         const dir = source.getDirection();
-                        tmpRayEnd.copy(origin).add(dir.clone().mulScalar(0.32 * rigScale));
-                        this.app.drawLine(origin, tmpRayEnd, tmpPointerColor);
+                        tmpRayEnd.copy(tmpRayOrigin).addScaled(dir, 0.42 * rigScale);
+                        this.app.drawLine(tmpRayOrigin, tmpRayEnd, tmpPointerColor);
                     }
                 } else {
                     visual.entity.enabled = false;
