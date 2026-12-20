@@ -68,25 +68,6 @@ const title = [
 ].map(l => `${BLUE_OUT}${l}`).join('\n');
 console.log(`${BLUE_OUT}${title}${RESET_OUT}\n`);
 
-/**
- * Enable hardware MSAA on WebXR's `XRWebGLLayer` (PlayCanvas hardcodes `antialias: false`
- * in `webgl-xr-bridge.js`, causing severe silhouette aliasing in VR on Meta Quest 3).
- *
- * @returns {import('rollup').Plugin} Rollup transform plugin.
- */
-const enableWebglXrMsaa = () => ({
-    name: 'enable-webgl-xr-msaa',
-    transform(code, id) {
-        if (id.endsWith('webgl-xr-bridge.js') && code.includes('antialias: false')) {
-            return {
-                code: code.replace('antialias: false', 'antialias: true'),
-                map: null
-            };
-        }
-        return null;
-    }
-});
-
 const TARGETS = [
     { src: 'LICENSE' },
     { src: 'node_modules/laz-perf/lib/worker/laz-perf.wasm', dest: 'static/lib/laz-perf' },
@@ -124,7 +105,6 @@ export default {
     },
     plugins: [
         copyAndWatch(TARGETS),
-        enableWebglXrMsaa(),
         replace({
             values: {
                 __ALLOWED_MODEL_HOSTS__: JSON.stringify(process.env.ALLOWED_MODEL_HOSTS || ''),

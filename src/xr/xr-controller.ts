@@ -476,8 +476,16 @@ export class XrSessionController {
                 loadXrSceneSkyCookie(this.opts.observer);
             }
             this.applyModeVisuals(mode);
-            // Keep fixedFoveation at 0 while hardware MSAA is enabled on XRWebGLLayer
-            // (Quest Browser disables FFR when MSAA is active).
+            // With PlayCanvas's official single-sampled XRWebGLLayer + internal 4x MSAA backBuffer,
+            // hardware Fixed Foveated Rendering works without conflict on Quest 3.
+            try {
+                const baseLayer = (xr.session?.renderState?.baseLayer ?? null) as { fixedFoveation?: number } | null;
+                if (baseLayer && 'fixedFoveation' in baseLayer) {
+                    baseLayer.fixedFoveation = 0.5;
+                }
+            } catch {
+                // Optional WebXR property; ignore on runtimes without FFR.
+            }
             if (mode === 'mr' && this.mrTabletop) {
                 this.placeRigForMrTabletop();
             } else {

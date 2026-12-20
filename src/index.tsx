@@ -1000,11 +1000,17 @@ const main = () => {
     const effectiveBackend = resolveEffectiveBackend(url, requestedBackend);
     const forceWebGL = effectiveBackend === 'webgl';
 
+    // Official PlayCanvas 2.21 WebXR MSAA pipeline: PlayCanvas keeps XRWebGLLayer single-sampled
+    // and resolves its own 4x MSAA backBuffer (with 32-bit float depth) into the XR framebuffer
+    // when BOTH `antialias: true` and `depth: true` are enabled on the device. Desktop keeps
+    // `false/false` because desktop renders into its own multisampled `viewer-rt`.
+    const isXrHeadset = /OculusBrowser|Quest|MetaQuest|PicoBrowser|Wolvic/i.test(navigator.userAgent);
+
     // create the graphics device
     createGraphicsDevice(canvas, {
         deviceTypes: forceWebGL ? [DEVICETYPE_WEBGL2] : [DEVICETYPE_WEBGPU],
-        antialias: false,
-        depth: false,
+        antialias: isXrHeadset,
+        depth: isXrHeadset,
         stencil: false,
         powerPreference: 'high-performance'
     }).then((device) => {
