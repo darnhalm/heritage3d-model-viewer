@@ -648,7 +648,7 @@ export class XrHelpPanel {
         const ld = tmpInvMat.transformVector(rayDir, new Vec3());
         if (Math.abs(ld.z) < 1e-5) return null;
         const t = -lo.z / ld.z;
-        if (t <= 0 || t > 18 * Math.max(1, w)) return null;
+        if (t <= 0 || t > 18 * Math.max(1e-4, w)) return null;
         const lx = lo.x + ld.x * t;
         const ly = lo.y + ld.y * t;
         if (Math.abs(lx) > w * 0.5 || Math.abs(ly) > h * 0.5) return null;

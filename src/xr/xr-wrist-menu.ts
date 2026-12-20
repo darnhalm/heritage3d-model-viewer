@@ -953,7 +953,8 @@ export class XrWristMenu {
 
         if (Math.abs(tmpRayDirLocal.z) < 1e-5) return null;
         const t = -tmpRayOriginLocal.z / tmpRayDirLocal.z;
-        if (t <= 0 || t > 12) return null;
+        const maxDist = 12 * Math.max(1e-4, this.lastRigScale);
+        if (t <= 0 || t > maxDist) return null;
 
         const localX = tmpRayOriginLocal.x + tmpRayDirLocal.x * t;
         const localY = tmpRayOriginLocal.y + tmpRayDirLocal.y * t;

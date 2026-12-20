@@ -1035,7 +1035,7 @@ export class XrPoiTour {
         const localDir = tmpInvMat.transformVector(rayDir, new Vec3());
         if (Math.abs(localDir.z) < 1e-5) return null;
         const t = -localOrigin.z / localDir.z;
-        if (t <= 0 || t > 18 * Math.max(1, widthUnits)) return null;
+        if (t <= 0 || t > 18 * Math.max(1e-4, widthUnits)) return null;
         const localX = localOrigin.x + localDir.x * t;
         const localY = localOrigin.y + localDir.y * t;
         if (Math.abs(localX) > widthUnits * 0.5 || Math.abs(localY) > heightUnits * 0.5) return null;

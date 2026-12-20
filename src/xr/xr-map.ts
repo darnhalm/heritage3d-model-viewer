@@ -767,7 +767,8 @@ export class XrLookDownMap {
 
         if (Math.abs(tmpRayDirLocal.z) < 1e-5) return null;
         const t = -tmpRayOriginLocal.z / tmpRayDirLocal.z;
-        if (t <= 0 || t > 8) return null;
+        const maxDist = 8 * Math.max(1e-4, widthUnits / MAP_WORLD_WIDTH_M);
+        if (t <= 0 || t > maxDist) return null;
 
         const localX = tmpRayOriginLocal.x + tmpRayDirLocal.x * t;
         const localY = tmpRayOriginLocal.y + tmpRayDirLocal.y * t;
