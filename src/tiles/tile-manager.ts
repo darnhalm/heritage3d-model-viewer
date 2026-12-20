@@ -1812,8 +1812,31 @@ export class TileManager {
                 map.anisotropy = maxTileAniso;
             }
         };
+        // Deterministic hardware polygonOffset to eliminate coplanar z-fighting on overlapping
+        // 3D Tile seams and during LOD cross-fades: finer LODs always sit strictly closer than
+        // coarser parents, and adjacent siblings at the same depth get distinct 4-color slots.
+        const quadSlot = (() => {
+            if (tile.implicit?.coord) {
+                const c = tile.implicit.coord;
+                return (c.x & 1) | ((c.y & 1) << 1);
+            }
+            if (tile.parent) {
+                const bx = tile.obb.center.x >= tile.parent.obb.center.x ? 1 : 0;
+                const bz = tile.obb.center.z >= tile.parent.obb.center.z ? 1 : 0;
+                return bx | (bz << 1);
+            }
+            return tile.id & 3;
+        })();
+        const lodCoarseness = Math.max(0, Math.min(8, 12 - tile.depth));
+        const tileDepthBias = lodCoarseness * 4 + quadSlot;
+        const tileSlopeBias = lodCoarseness * 0.45 + quadSlot * 0.1;
+
         this.getTileMeshInstances(tile).forEach((meshInstance) => {
             this.materialLighting.apply(meshInstance.material);
+            if (!this.imageLayer) {
+                meshInstance.material.depthBias = tileDepthBias;
+                meshInstance.material.slopeDepthBias = tileSlopeBias;
+            }
             if (!this.imageLayer && meshInstance.material instanceof StandardMaterial) {
                 const mat = meshInstance.material;
                 upgradeTileMap(mat.diffuseMap);
