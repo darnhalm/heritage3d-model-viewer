@@ -222,8 +222,7 @@ class PopupButtonControls extends React.Component <{ observerData: ObserverData,
         const showFullscreenButton = !(embed?.enabled) || embed.fullscreen;
         const hasScene = this.props.observerData.scene.nodes !== '[]' || !!this.props.observerData.scene.isTileset;
         const image = cameraMode === '2d';
-        const is2dImageScene = image || !!this.props.observerData.scene.image2d;
-        const showVrButton = !!this.props.observerData.runtime?.xrVrSupported && hasScene && !is2dImageScene && (!(embed?.enabled) || embed.vr !== false);
+        const showVrButton = !!this.props.observerData.runtime?.xrVrSupported && hasScene && (!(embed?.enabled) || embed.vr !== false);
         // MR button is temporarily hidden while we focus on VR; MR code remains ready in XrSessionController.
         const showMrButton = false;
         const xrNeedsReload = !!this.props.observerData.runtime?.xrNeedsWebGLReload;

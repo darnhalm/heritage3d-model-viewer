@@ -1853,6 +1853,7 @@ export class TileManager {
                     if (map) {
                         map.magFilter = this.nearest ? FILTER_NEAREST : FILTER_LINEAR;
                         map.minFilter = map.mipmaps ? FILTER_LINEAR_MIPMAP_LINEAR : FILTER_LINEAR;
+                        if (maxTileAniso > 1) map.anisotropy = maxTileAniso;
                         tile.bytes += map.gpuSize;
                         if (tile === this.rootTile && !this.imagePreviewUrl && this.orthoProfile) {
                             this.imagePreviewUrl = captureOrthoPreview(

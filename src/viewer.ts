@@ -29,6 +29,7 @@ import {
     PRIMITIVE_TRIANGLES,
     PRIMITIVE_TRISTRIP,
     PRIMITIVE_TRIFAN,
+    PROJECTION_PERSPECTIVE,
     SKYTYPE_BOX,
     SKYTYPE_DOME,
     SKYTYPE_INFINITE,
@@ -2376,6 +2377,7 @@ class Viewer {
             },
             isWalkMode: () => this.cameraControls.mode === 'walk',
             getCoarsestTileEntities: () => this.tileManager?.getCoarsestLoadedEntities() ?? [],
+            getGalleryWallInfo: () => this.orthoCanvas?.getGalleryInfo() ?? null,
             switchRepresentation: (id: string) => {
                 this.switchRepresentation(id).catch(() => {});
             },
@@ -2392,6 +2394,11 @@ class Viewer {
                 if (this.multiframe) {
                     this.multiframe.enabled = false;
                 }
+                if (this.orthoCanvas) {
+                    // Switch to perspective so TileManager computes real 3D distance SSE
+                    // as the viewer walks closer to the 2D painting in VR Museum Wall mode.
+                    this.camera.camera.projection = PROJECTION_PERSPECTIVE;
+                }
                 this.destroyRenderTargets();
                 this.camera.setLocalPosition(0, 0, 0);
                 this.camera.setLocalRotation(Quat.IDENTITY);
@@ -2399,7 +2406,10 @@ class Viewer {
             },
             onSessionEnd: () => {
                 this.cameraControls.enabled = this.savedCameraControlsEnabledBeforeXr;
-                if (this.savedCameraPoseBeforeXr) {
+                if (this.orthoCanvas) {
+                    this.orthoCanvas.reapply();
+                    this.savedCameraPoseBeforeXr = null;
+                } else if (this.savedCameraPoseBeforeXr) {
                     this.camera.setLocalPosition(this.savedCameraPoseBeforeXr.position);
                     this.camera.setLocalRotation(this.savedCameraPoseBeforeXr.rotation);
                     this.savedCameraPoseBeforeXr = null;

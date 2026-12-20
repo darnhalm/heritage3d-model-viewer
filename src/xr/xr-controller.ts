@@ -20,6 +20,7 @@ import {
     type XrInputSource
 } from 'playcanvas';
 
+import { XrGalleryWall, type GalleryWallInfo } from './xr-gallery-wall';
 import { XrHandsVisuals } from './xr-hands';
 import { XrHelpPanel } from './xr-help-panel';
 import { XrLookDownMap } from './xr-map';
@@ -43,6 +44,7 @@ type XrControllerOptions = {
     getMetersPerSceneUnit: () => number;
     isWalkMode: () => boolean;
     getCoarsestTileEntities?: () => Entity[];
+    getGalleryWallInfo?: () => GalleryWallInfo | null;
     switchRepresentation?: (id: string) => void;
     onSessionStart: (mode: XrSessionMode) => void;
     onSessionEnd: () => void;
@@ -285,6 +287,8 @@ export class XrSessionController {
 
     private readonly helpPanel: XrHelpPanel;
 
+    private readonly galleryWall: XrGalleryWall;
+
     private readonly wristMenu: XrWristMenu;
 
     private readonly vignette: XrComfortVignette;
@@ -355,6 +359,7 @@ export class XrSessionController {
             poi => this.jumpToPoi(poi)
         );
         this.helpPanel = new XrHelpPanel(opts.app, opts.observer, opts.camera);
+        this.galleryWall = new XrGalleryWall(opts.app, opts.observer, opts.vrOrigin);
         const restoredPrefs = loadXrPrefsCookie(opts.observer);
         this.heightOffsetMeters = restoredPrefs.heightOffset;
         this.lookDownMap.setActive(restoredPrefs.mapEnabled);
@@ -380,7 +385,9 @@ export class XrSessionController {
             observer: opts.observer,
             camera: opts.camera,
             onResetPosition: () => {
-                if (this.activeMode === 'mr' && this.mrTabletop) {
+                if (this.galleryWall.isActive) {
+                    this.galleryWall.resetRigToDefaultPose();
+                } else if (this.activeMode === 'mr' && this.mrTabletop) {
                     this.placeRigForMrTabletop();
                 } else {
                     this.placeRigAtStart();
@@ -464,15 +471,18 @@ export class XrSessionController {
             this.wasExitButtonHeld = false;
             this.teleportCandidate = null;
             this.mrTabletop = mode === 'mr';
+            const galleryInfo = mode === 'vr' ? (this.opts.getGalleryWallInfo?.() ?? null) : null;
             this.hands.syncExisting();
             this.ruler.reset();
-            this.lookDownMap.prepare(this.opts.getSceneBounds());
+            if (!galleryInfo) {
+                this.lookDownMap.prepare(this.opts.getSceneBounds());
+            }
             this.poiTour.closeCard();
             this.helpPanel.close();
             this.wristMenu.reset();
             this.vignette.reset();
 
-            if (mode === 'vr') {
+            if (mode === 'vr' && !galleryInfo) {
                 loadXrSceneSkyCookie(this.opts.observer);
             }
             this.applyModeVisuals(mode);
@@ -486,7 +496,10 @@ export class XrSessionController {
             } catch {
                 // Optional WebXR property; ignore on runtimes without FFR.
             }
-            if (mode === 'mr' && this.mrTabletop) {
+            if (galleryInfo) {
+                this.galleryWall.activate(galleryInfo);
+                this.syncVrHaze();
+            } else if (mode === 'mr' && this.mrTabletop) {
                 this.placeRigForMrTabletop();
             } else {
                 this.opts.vrOrigin.setLocalScale(1, 1, 1);
@@ -512,6 +525,7 @@ export class XrSessionController {
             this.wristMenu.reset();
             this.vignette.reset();
             this.restoreVisuals();
+            this.galleryWall.deactivate();
             this.resetRigTransform();
 
             this.opts.observer.set('runtime.xrActive', false);
@@ -660,9 +674,9 @@ export class XrSessionController {
 
     private syncVrHaze() {
         const fog = this.opts.app.scene.fog;
-        if (this.activeMode !== 'vr' || this.opts.observer.get('xr.haze') === false) {
-            fog.type = this.savedFogType;
-            fog.density = this.savedFogDensity;
+        if (this.activeMode !== 'vr' || this.galleryWall.isActive || this.opts.observer.get('xr.haze') === false) {
+            fog.type = this.galleryWall.isActive ? FOG_NONE : this.savedFogType;
+            fog.density = this.galleryWall.isActive ? 0 : this.savedFogDensity;
             fog.color.copy(this.savedFogColor);
             return;
         }
@@ -734,9 +748,9 @@ export class XrSessionController {
         // WebXR depthNear/depthFar are in physical headset meters (rig-local space).
         // Keeping near = 0.15 m (instead of desktop's 0.001 m) boosts depth precision ~150x
         // and eliminates photogrammetry z-fighting / surface flicker in VR.
-        const near = 0.15;
+        const near = this.galleryWall.isActive ? 0.08 : 0.15;
         const worldFar = Math.max(350 * units, Math.min(2500 * units, bounds.halfExtents.length() * 4));
-        const far = Math.max(25, Math.min(2500, worldFar / rigScale));
+        const far = this.galleryWall.isActive ? 40 : Math.max(25, Math.min(2500, worldFar / rigScale));
         if (cam) {
             cam.nearClip = near;
             cam.farClip = far;
@@ -872,6 +886,10 @@ export class XrSessionController {
         const aimStick = readStickAxes(dominantSource);
         const moveStick = readStickAxes(offHandSource);
 
+        const isGalleryWall = this.galleryWall.isActive;
+        if (isGalleryWall) {
+            this.galleryWall.syncSkyDome();
+        }
         let angularRateDegPerSec = 0;
         let walkAmount = 0;
 
@@ -927,7 +945,11 @@ export class XrSessionController {
             }
 
             if (Math.abs(yawDeltaDeg) > 1e-5) {
-                this.rotateRigAroundHead(yawDeltaDeg);
+                if (isGalleryWall) {
+                    this.galleryWall.rotateRigAroundHead(this.opts.camera.getPosition(), yawDeltaDeg);
+                } else {
+                    this.rotateRigAroundHead(yawDeltaDeg);
+                }
             }
 
             // 2. Walking (Off-hand thumbstick X/Y, or bare-hand pinch: thumb+index forward, thumb+pinky backward).
@@ -936,7 +958,29 @@ export class XrSessionController {
             const sprinting = isButtonPressed(offHandSource, 3);
             const moveSpeed = sprinting ? baseSpeed * 2.2 : baseSpeed;
             const stickMag = Math.hypot(moveStick.x, moveStick.y);
-            if (stickMag > 0) {
+            if (isGalleryWall) {
+                // Gallery Wall mode: walk smoothly across the flat parquet floor + dominant stick Y glides vertically along tall artworks.
+                const elevationDeltaM = Math.abs(aimStick.y) > 0 ? (-aimStick.y * 1.15 * stepDt) : 0;
+                tmpMove.set(0, 0, 0);
+                if (stickMag > 0) {
+                    walkAmount = Math.min(1, stickMag * (sprinting ? 1.15 : 1));
+                    this.computeGalleryWalkDelta(moveStick.x, moveStick.y, moveSpeed * rigScale * stepDt, tmpMove);
+                } else if (offHandSource?.hand && this.opts.observer.get('xr.handGestures') === true) {
+                    const handWalkY = readHandPinchWalk(offHandSource, this.opts.camera.getPosition(), rigScale, this.lastHandWalkDir);
+                    this.lastHandWalkDir = handWalkY;
+                    readThemeAccentColor(this.opts.observer.get('theme.primaryColor'), tmpGestureColor);
+                    drawHandGestureGlow(this.opts.app, offHandSource, handWalkY, this.opts.camera.forward, rigScale, tmpGestureColor);
+                    if (handWalkY !== 0) {
+                        walkAmount = 0.85;
+                        this.computeGalleryWalkDelta(0, handWalkY, baseSpeed * rigScale * stepDt, tmpMove);
+                    }
+                } else {
+                    this.lastHandWalkDir = 0;
+                }
+                if (tmpMove.lengthSq() > 1e-10 || Math.abs(elevationDeltaM) > 1e-6) {
+                    this.galleryWall.applyGalleryMovement(tmpMove, elevationDeltaM);
+                }
+            } else if (stickMag > 0) {
                 walkAmount = Math.min(1, stickMag * (sprinting ? 1.15 : 1));
                 this.applyWalkStep(moveStick.x, moveStick.y, moveSpeed * units * stepDt, units);
             } else if (offHandSource?.hand && this.opts.observer.get('xr.handGestures') === true) {
@@ -962,18 +1006,21 @@ export class XrSessionController {
         // 2c. 3D VR/MR Ruler tool (places point-to-point measurements with floating distance badge).
         const bounds = this.opts.getSceneBounds();
         const maxRulerDist = Math.max(120 * units, bounds.halfExtents.length() * 5);
+        const surfaceProbe: WalkSurfaceProbeFn = isGalleryWall ?
+            (o, d, m) => this.galleryWall.probePaintingSurface(o, d, m) :
+            this.opts.probeWalkSurface;
         const rulerActive = this.ruler.update(
             dominantSource,
             pointingAtMenu || pointingAtHelp,
             metersPerSceneUnit,
             rigScale,
             maxRulerDist,
-            this.opts.probeWalkSurface
+            surfaceProbe
         );
 
-        // 2d. Indiana Jones-style look-down field map in VR (interactive POI teleport).
+        // 2d. Indiana Jones-style look-down field map in VR (interactive POI teleport; hidden in Gallery Wall mode).
         const pointingAtMap = this.lookDownMap.update(
-            this.activeMode === 'vr' && !pointingAtMenu && !pointingAtHelp,
+            this.activeMode === 'vr' && !isGalleryWall && !pointingAtMenu && !pointingAtHelp,
             dominantSource,
             metersPerSceneUnit,
             rigScale,
@@ -989,8 +1036,8 @@ export class XrSessionController {
         );
 
         // 3. Teleport (hold Dominant Trigger to aim, release on valid floor to jump).
-        // Suppressed while aiming at any 2D panel, look-down map, POI tour, using the 3D ruler, or in MR tabletop mode.
-        if (pointingAtMenu || pointingAtHelp || pointingAtMap || pointingAtPoi || rulerActive || isMrTabletop) {
+        // Suppressed while aiming at any 2D panel, look-down map, POI tour, using the 3D ruler, in MR tabletop, or Gallery Wall mode.
+        if (pointingAtMenu || pointingAtHelp || pointingAtMap || pointingAtPoi || rulerActive || isMrTabletop || isGalleryWall) {
             this.teleport.clear();
             this.teleportCandidate = null;
             this.wasTriggerHeld = false;
@@ -1045,6 +1092,26 @@ export class XrSessionController {
         tmpOriginPos.add(tmpHeadWorld);
         this.opts.vrOrigin.setPosition(tmpOriginPos);
         this.opts.vrOrigin.rotate(0, yawDeltaDeg, 0);
+    }
+
+    private computeGalleryWalkDelta(stickX: number, stickY: number, distance: number, out: Vec3) {
+        const wallUp = this.galleryWall.wallUp;
+        // Project head forward onto the museum floor plane (orthogonal to wallUp).
+        tmpForward.copy(this.opts.camera.forward);
+        tmpForward.addScaled(wallUp, -tmpForward.dot(wallUp));
+        if (tmpForward.lengthSq() < 1e-6) {
+            tmpForward.copy(this.galleryWall.wallNormal).mulScalar(-1);
+        }
+        tmpForward.normalize();
+        tmpRight.cross(tmpForward, wallUp).normalize();
+
+        out.copy(tmpForward).mulScalar(-stickY).addScaled(tmpRight, stickX);
+        const len = out.length();
+        if (len < 1e-6) {
+            out.set(0, 0, 0);
+            return;
+        }
+        out.mulScalar(distance / Math.max(1, len));
     }
 
     private applyWalkStep(stickX: number, stickY: number, distance: number, units: number) {
@@ -1159,6 +1226,7 @@ export class XrSessionController {
         this.lookDownMap.destroy();
         this.poiTour.destroy();
         this.helpPanel.destroy();
+        this.galleryWall.destroy();
         this.teleport.destroy();
         this.wristMenu.destroy();
         this.vignette.destroy();

@@ -116,6 +116,7 @@ const skyboxes = [
     { label: 'Helipad', url: './skybox/Helipad_equi.png' },
     { label: 'Kloppenheim', url: './skybox/kloppenheim_02_2k.hdr' },
     { label: 'Lebombo', url: './skybox/lebombo_2k.hdr' },
+    { label: 'Museum Gallery', url: './skybox/museum_gallery_1k.hdr' },
     { label: 'Outdoor Umbrellas', url: './skybox/outdoor_umbrellas_2k.hdr' },
     { label: 'Palmyra Desert', url: './skybox/palmyra_desert_1k.hdr' },
     { label: 'Paul Lobe Haus', url: './skybox/paul_lobe_haus_2k.hdr' },

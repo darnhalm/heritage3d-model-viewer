@@ -125,6 +125,7 @@ export class OrthoCanvas {
     }
 
     private apply() {
+        if (this.camera.camera?.camera?.xrActive) return;
         if (this.fitted) this.half = this.fitHeight;
         const w = this.half * this.canvas.clientWidth / Math.max(1, this.canvas.clientHeight);
         const { cos, sin } = this.trig;
@@ -155,6 +156,27 @@ export class OrthoCanvas {
         this.half = next;
         this.fitted = next === this.fitHeight;
         this.apply();
+    }
+
+    /** Re-apply the 2D orthographic camera pose (e.g. after returning from VR Gallery Wall mode). */
+    reapply() {
+        this.apply();
+    }
+
+    /**
+     * World-space plane axes and dimensions for VR Museum Gallery Wall mode.
+     *
+     * @returns World-space center, orthonormal axes, and dimensions of the 2D painting.
+     */
+    getGalleryInfo(): { origin: Vec3; right: Vec3; up: Vec3; normal: Vec3; width: number; height: number } {
+        return {
+            origin: this.origin.clone(),
+            right: this.right.clone(),
+            up: this.up.clone(),
+            normal: this.eye.clone().normalize(),
+            width: this.width,
+            height: this.height
+        };
     }
 
     zoom(x: number, y: number, factor: number) {
