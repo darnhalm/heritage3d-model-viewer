@@ -651,7 +651,7 @@ export class TileManager {
 
     private interiorSphereRadius: number | null = null;
 
-    private xrFarCullDistance: number | null = null;
+    private dynamicSseMode: 'off' | 'walk' | 'vr' = 'off';
 
     private readonly runningTiles = new Set<Tile>();
 
@@ -1489,14 +1489,11 @@ export class TileManager {
             // flash empty voids, without issuing new network requests for off-screen branches.
             if (this.xrFrustums.length > 0 && tile.state === TILE_READY && tile.contentUris.length > 0) {
                 const offDist = tile.obb ? distanceToObb(tile.obb, this.view.cameraPos) : 0;
-                if (this.xrFarCullDistance !== null && offDist > this.xrFarCullDistance) {
-                    if (tile.depth <= 1) tile.lastUsedFrame = this.frame;
-                    return true;
-                }
                 const culledErr = tile.obb ? this.projectedError(tile) : 0;
-                if (tile.depth <= 2 || culledErr > this.errorTarget() * 4) {
+                const offTarget = this.errorTarget(offDist);
+                if (tile.depth <= 2 || culledErr > offTarget * 4) {
                     tile.lastUsedFrame = this.frame;
-                    if (tile.depth <= 1 || culledErr <= this.errorTarget() * 6) {
+                    if (tile.depth <= 1 || culledErr <= offTarget * 6) {
                         this.selectSelf(tile, selection);
                     }
                 }
@@ -1504,10 +1501,7 @@ export class TileManager {
             return true;
         }
         const distance = tile.obb ? distanceToObb(tile.obb, this.view.cameraPos) : 0;
-        const radialLimit = this.interiorSphereRadius !== null && this.xrFarCullDistance !== null ?
-            Math.min(this.interiorSphereRadius, this.xrFarCullDistance) :
-            (this.interiorSphereRadius ?? this.xrFarCullDistance);
-        if (radialLimit !== null && distance > radialLimit) return true;
+        if (this.interiorSphereRadius !== null && distance > this.interiorSphereRadius) return true;
         tile.lastUsedFrame = this.frame;
         tile.distance = distance;
         tile.central = this.isCentral(tile);
@@ -1557,7 +1551,7 @@ export class TileManager {
 
         // Гистерезис: чтобы на границе порога уровень не мигал туда-сюда каждый кадр,
         // начинать уточнение дороже, чем его продолжать.
-        const threshold = this.errorTarget() * (tile.wasRefined ? 1 - HYSTERESIS : 1 + HYSTERESIS);
+        const threshold = this.errorTarget(tile.distance) * (tile.wasRefined ? 1 - HYSTERESIS : 1 + HYSTERESIS);
         // Structural/external nodes have no drawable fallback of their own. Their children
         // must be visited even when the wrapper's geometricError is zero.
         const needsDetail = tile.contentUris.length === 0 || tile.error > threshold;
@@ -1594,8 +1588,7 @@ export class TileManager {
         }
         // A culled branch needs no fallback. An empty child *inside* the sphere
         // still needs its ready ancestor, even though selectSelf returned true.
-        const activeRadialLimit = this.interiorSphereRadius ?? this.xrFarCullDistance;
-        if (activeRadialLimit !== null && covered &&
+        if (this.interiorSphereRadius !== null && covered &&
             !children.some(child => child.lastUsedFrame === this.frame)) return true;
         // If refinement produced no visible/renderable child, keep the deepest ready ancestor.
         // Sparse trees and imperfect child bounds otherwise make a detailed tile disappear as
@@ -2351,16 +2344,45 @@ export class TileManager {
     }
 
     /**
-     * Порог экранной ошибки, действующий сейчас.
+     * Configure Cesium-style distance-dependent `dynamicScreenSpaceError` relaxation.
+     * - `'off'` (desktop orbit/fly): uniform 1.0× SSE across all distances.
+     * - `'walk'` (desktop first-person walk): 1.0× near, gently relaxing to ~2.25× at the horizon.
+     * - `'vr'` (WebXR stereo): 1.15× near (crisp close-ups), smoothly relaxing to ~3.8× at the horizon.
      *
-     * @returns Порог в пикселях: базовый, загрублённый под нехватку памяти.
+     * @param mode - Active dynamic SSE profile.
      */
-    private errorTarget(): number {
-        // In stereo WebXR (2 eyes at 72-90 Hz on standalone Quest GPU), relax the SSE
-        // threshold so draw calls stay within the 72+ FPS budget and ASW reprojection
-        // does not kick in. Desktop (xrFrustums.length === 0) is untouched.
-        const xrScale = this.xrFrustums.length > 0 ? 1.75 : 1;
-        return this.options.errorTarget * this.errorTargetScale * xrScale;
+    setDynamicSseMode(mode: 'off' | 'walk' | 'vr') {
+        this.dynamicSseMode = mode;
+    }
+
+    /**
+     * Порог экранной ошибки, действующий сейчас (с учётом Cesium `dynamicScreenSpaceError`
+     * по дистанции в VR и пешем режиме прогулки).
+     *
+     * @param distance - Необязательная дистанция до тайла в мировых единицах.
+     * @returns Порог в пикселях: базовый, загрублённый под память и дистанцию.
+     */
+    private errorTarget(distance?: number): number {
+        const base = this.options.errorTarget * this.errorTargetScale;
+        // 2D GeoTIFFs require uniform pixel fidelity across the canvas in both desktop and VR.
+        if (this.imageLayer) return base;
+
+        const mode = this.xrFrustums.length > 0 ? 'vr' : this.dynamicSseMode;
+        if (mode === 'off') return base;
+
+        const d = typeof distance === 'number' && Number.isFinite(distance) ? Math.max(0, distance) : 0;
+        const farSpan = Math.max(80, Math.min(220, this.bounds.halfExtents.length() * 0.35));
+
+        if (mode === 'vr') {
+            // Focus Quest 3 GPU budget on near/mid geometry (1.15x up to 20 m) while smoothly
+            // relaxing distant horizon tiles up to 3.8x — true 3D with zero impostor doubling.
+            const t = d > 20 ? (1 - Math.exp(-(d - 20) / farSpan)) : 0;
+            return base * (1.15 + 2.65 * t);
+        }
+
+        // Desktop first-person walk: full 1.0x detail up to 25 m, gently relaxing to 2.25x at horizon.
+        const t = d > 25 ? (1 - Math.exp(-(d - 25) / farSpan)) : 0;
+        return base * (1.0 + 1.25 * t);
     }
 
     /**
@@ -2468,7 +2490,7 @@ export class TileManager {
             return remainingBytes;
         }
 
-        const candidates = [...this.loaded].filter(tile => (!(this.imageLayer || this.xrFarCullDistance !== null) || tile.depth > 1) && tile !== this.debugPickedTile &&
+        const candidates = [...this.loaded].filter(tile => (!this.imageLayer || tile.depth > 1) && tile !== this.debugPickedTile &&
             !this.recordedTiles.has(tile) && !this.walking.protectedTiles.has(tile) && !tile.selected && tile.lastUsedFrame !== this.frame);
         candidates.sort((a, b) => compareTilePriority(b, a, this.frame));
 
@@ -2589,59 +2611,6 @@ export class TileManager {
     /** @returns Walking-region diagnostics, or null outside walking mode. */
     getWalkStreamingStats() {
         return this.walkingActive ? this.walking.getStats() : null;
-    }
-
-    /**
-     * Set or clear an optional VR Far-Field Panorama culling radius (in world units).
-     * Tiles strictly farther than `distance` are skipped from live rendering & refinement
-     * while the baked far-field cubemap represents the distant horizon.
-     *
-     * @param distance - Cutoff radius in world units, or `null` to disable far culling.
-     */
-    setXrFarCullDistance(distance: number | null) {
-        this.xrFarCullDistance = distance !== null && Number.isFinite(distance) && distance > 0 ? distance : null;
-    }
-
-    /**
-     * Collect a hole-free horizon cover up to `maxDepth` using already-loaded tiles
-     * (descending into children only when all renderable siblings are ready, otherwise
-     * falling back to the ready ancestor). Used for background VR Far-Field cubemap capture.
-     *
-     * @param maxDepth - Maximum tile tree depth to descend into for horizon detail.
-     * @returns Loaded tile entities covering the full scene without gaps.
-     */
-    getHorizonLoadedEntities(maxDepth = 2): Entity[] {
-        const result: Entity[] = [];
-        if (!this.rootTile || this.disposed) return result;
-        const canDescend = (tile: Tile): boolean => {
-            if (tile.depth >= maxDepth) return false;
-            const kids = tile.externalRoot ? [tile.externalRoot] : tile.children;
-            if (kids.length === 0) return false;
-            return kids.every(c => (c.state === TILE_READY && !!c.entity) || (c.contentUris.length === 0 && canDescend(c)));
-        };
-        const walk = (tile: Tile) => {
-            const kids = tile.externalRoot ? [tile.externalRoot] : tile.children;
-            if (tile.refine === 'ADD' && tile.state === TILE_READY && tile.entity) {
-                result.push(tile.entity);
-                if (tile.depth < maxDepth) {
-                    for (const child of kids) walk(child);
-                }
-                return;
-            }
-            if (canDescend(tile)) {
-                for (const child of kids) walk(child);
-                return;
-            }
-            if (tile.state === TILE_READY && tile.entity) {
-                result.push(tile.entity);
-                return;
-            }
-            for (const child of kids) {
-                walk(child);
-            }
-        };
-        walk(this.rootTile);
-        return result;
     }
 
     /**

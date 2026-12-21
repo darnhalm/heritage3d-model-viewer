@@ -20,7 +20,6 @@ import {
     type XrInputSource
 } from 'playcanvas';
 
-import { XrFarFieldImpostor } from './xr-far-field';
 import { GALLERY_DARK_STUDIO_CLEAR_COLOR, XrGalleryWall, type GalleryWallInfo } from './xr-gallery-wall';
 import { XrHandsVisuals } from './xr-hands';
 import { XrHelpPanel } from './xr-help-panel';
@@ -46,8 +45,6 @@ type XrControllerOptions = {
     getMetersPerSceneUnit: () => number;
     isWalkMode: () => boolean;
     getCoarsestTileEntities?: () => Entity[];
-    getHorizonTileEntities?: () => Entity[];
-    setXrFarCullDistance?: (distanceWorld: number | null) => void;
     getGalleryWallInfo?: () => GalleryWallInfo | null;
     switchRepresentation?: (id: string) => void;
     onSessionStart: (mode: XrSessionMode) => void;
@@ -293,8 +290,6 @@ export class XrSessionController {
 
     private readonly galleryWall: XrGalleryWall;
 
-    private readonly farField: XrFarFieldImpostor;
-
     private readonly wristMenu: XrWristMenu;
 
     private readonly vignette: XrComfortVignette;
@@ -366,12 +361,6 @@ export class XrSessionController {
         );
         this.helpPanel = new XrHelpPanel(opts.app, opts.observer, opts.camera);
         this.galleryWall = new XrGalleryWall(opts.app, opts.observer, opts.vrOrigin);
-        this.farField = new XrFarFieldImpostor(
-            opts.app,
-            opts.camera,
-            opts.getHorizonTileEntities,
-            opts.setXrFarCullDistance
-        );
         const restoredPrefs = loadXrPrefsCookie(opts.observer);
         this.heightOffsetMeters = restoredPrefs.heightOffset;
         this.lookDownMap.setActive(restoredPrefs.mapEnabled);
@@ -388,9 +377,6 @@ export class XrSessionController {
             }
             if (path === 'xr.haze' || path === 'skybox.value' || path === 'skybox.background') {
                 this.syncVrHaze();
-                if (this.active) this.farField.invalidate();
-            } else if (this.active && (path === 'debug.renderMode' || path === 'debug.tileLodColor' || path === 'debug.tileDebug')) {
-                this.farField.invalidate();
             }
         });
         // Create wrist menu before vignette so the menu layer renders above scene walls
@@ -497,7 +483,6 @@ export class XrSessionController {
             this.helpPanel.close();
             this.wristMenu.reset();
             this.vignette.reset();
-            this.farField.reset();
 
             if (mode === 'vr' && !galleryInfo) {
                 loadXrSceneSkyCookie(this.opts.observer);
@@ -543,7 +528,6 @@ export class XrSessionController {
             this.wristMenu.reset();
             this.vignette.reset();
             this.restoreVisuals();
-            this.farField.reset();
             this.galleryWall.deactivate();
             this.resetRigTransform();
 
@@ -692,7 +676,6 @@ export class XrSessionController {
             this.lookDownMap.prepare(this.opts.getSceneBounds());
             this.syncXrClipPlanes();
         }
-        this.farField.invalidate();
     }
 
     private applyModeVisuals(mode: XrSessionMode) {
@@ -1136,15 +1119,7 @@ export class XrSessionController {
             dominantHand
         );
 
-        // 5. Experimental VR Far-Field Panorama Impostor (3D tilesets in VR only).
-        const farPanoramaActive = this.activeMode === 'vr' &&
-            !isGalleryWall &&
-            !isMrTabletop &&
-            Boolean(this.opts.observer.get('scene.isTileset')) &&
-            this.opts.observer.get('xr.farPanorama') === true;
-        this.farField.update(farPanoramaActive, stepDt, metersPerSceneUnit, bounds);
-
-        // 6. Comfort vignette driven by both turning and walking (disabled in MR tabletop passthrough).
+        // 5. Comfort vignette driven by both turning and walking (disabled in MR tabletop passthrough).
         const vignetteEnabled = !isMrTabletop && this.opts.observer.get('xr.comfortVignette') !== false;
         const vignetteStrength = Number(this.opts.observer.get('xr.vignetteStrength') ?? 0.75);
         this.vignette.update(angularRateDegPerSec, walkAmount, stepDt, vignetteEnabled, vignetteStrength);
@@ -1263,7 +1238,6 @@ export class XrSessionController {
             targetPoint.y + this.heightOffsetMeters * units,
             targetPoint.z - offsetZ
         );
-        this.farField.invalidate();
     }
 
     private jumpToPoi(poi: XrPoiTarget) {
@@ -1303,7 +1277,6 @@ export class XrSessionController {
         this.lookDownMap.destroy();
         this.poiTour.destroy();
         this.helpPanel.destroy();
-        this.farField.destroy();
         this.galleryWall.destroy();
         this.teleport.destroy();
         this.wristMenu.destroy();

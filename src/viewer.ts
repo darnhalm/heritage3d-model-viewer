@@ -2377,8 +2377,6 @@ class Viewer {
             },
             isWalkMode: () => this.cameraControls.mode === 'walk',
             getCoarsestTileEntities: () => this.tileManager?.getCoarsestLoadedEntities() ?? [],
-            getHorizonTileEntities: () => this.tileManager?.getHorizonLoadedEntities(2) ?? [],
-            setXrFarCullDistance: (distance: number | null) => this.tileManager?.setXrFarCullDistance(distance),
             getGalleryWallInfo: () => this.orthoCanvas?.getGalleryInfo() ?? null,
             switchRepresentation: (id: string) => {
                 this.switchRepresentation(id).catch(() => {});
@@ -10910,6 +10908,7 @@ class Viewer {
         // тайлов (у приложения `autoRender === false`).
         const interior = this.observer.get('camera.tilePriority') === 'walk';
         this.tileManager?.setLodFadeEnabled(xrActive && this.observer.get('xr.lodFade') !== false);
+        this.tileManager?.setDynamicSseMode(xrActive ? 'vr' : (this.cameraControls.mode === 'walk' ? 'walk' : 'off'));
         this.tileManager?.update(interior ? {
             metersPerSceneUnit: Number(this.observer.get('measure.unitScale')) || 1,
             eyeHeight: this.cameraControls.walkEyeHeight,
