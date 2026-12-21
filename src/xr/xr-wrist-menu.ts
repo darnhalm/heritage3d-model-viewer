@@ -178,13 +178,16 @@ const getIconPath = (name: IconName): Path2D => {
 };
 
 const CANVAS_W = 720;
-const CANVAS_H = 1220;
+const CANVAS_H = 1120;
 const LOD_DOCK_W = 720;
 const LOD_DOCK_H = 312;
+const MARKUP_DOCK_W = 460;
+const MARKUP_DOCK_H = 560;
 const WRIST_WIDTH_M = 0.205;
 const PINNED_WIDTH_M = 0.52;
 const ASPECT = CANVAS_H / CANVAS_W;
 const LOD_DOCK_ASPECT = LOD_DOCK_H / LOD_DOCK_W;
+const MARKUP_DOCK_ASPECT = MARKUP_DOCK_H / MARKUP_DOCK_W;
 
 const WRIST_SHOW_DOT = 0.48;
 const WRIST_HIDE_DOT = 0.32;
@@ -326,6 +329,8 @@ export class XrWristMenu {
 
     private readonly lodDockQuad: Entity;
 
+    private readonly markupDockQuad: Entity;
+
     private readonly canvas: HTMLCanvasElement;
 
     private readonly ctx: CanvasRenderingContext2D;
@@ -342,9 +347,19 @@ export class XrWristMenu {
 
     private readonly lodMaterial: StandardMaterial;
 
+    private readonly markupCanvas: HTMLCanvasElement;
+
+    private readonly markupCtx: CanvasRenderingContext2D;
+
+    private readonly markupTexture: Texture;
+
+    private readonly markupMaterial: StandardMaterial;
+
     private hitboxes: MenuHitbox[] = [];
 
     private lodHitboxes: MenuHitbox[] = [];
+
+    private markupHitboxes: MenuHitbox[] = [];
 
     private visible = false;
 
@@ -372,6 +387,12 @@ export class XrWristMenu {
 
     private lodCursorY = -1;
 
+    private markupHoveredId: string | null = null;
+
+    private markupCursorX = -1;
+
+    private markupCursorY = -1;
+
     private lastRenderKey = '';
 
     private wasToggleButtonHeld = false;
@@ -383,6 +404,8 @@ export class XrWristMenu {
     private showLodStrip = false;
 
     private lastLodRenderKey = '';
+
+    private lastMarkupRenderKey = '';
 
     private lastRigScale = 1;
 
@@ -485,6 +508,47 @@ export class XrWristMenu {
         this.lodMaterial.cull = CULLFACE_NONE;
         this.lodMaterial.update();
 
+        this.markupCanvas = document.createElement('canvas');
+        this.markupCanvas.width = MARKUP_DOCK_W;
+        this.markupCanvas.height = MARKUP_DOCK_H;
+        const markupCtx = this.markupCanvas.getContext('2d');
+        if (!markupCtx) {
+            throw new Error('Failed to create 2D context for XR markup palette.');
+        }
+        this.markupCtx = markupCtx;
+
+        this.markupTexture = new Texture(opts.app.graphicsDevice, {
+            name: 'XrWristMarkupDockTexture',
+            width: MARKUP_DOCK_W,
+            height: MARKUP_DOCK_H,
+            format: PIXELFORMAT_RGBA8,
+            mipmaps: false,
+            flipY: false,
+            minFilter: FILTER_LINEAR,
+            magFilter: FILTER_LINEAR,
+            addressU: ADDRESS_CLAMP_TO_EDGE,
+            addressV: ADDRESS_CLAMP_TO_EDGE
+        });
+        this.markupTexture.setSource(this.markupCanvas);
+
+        this.markupMaterial = new StandardMaterial();
+        this.markupMaterial.name = 'XrWristMarkupDockMaterial';
+        this.markupMaterial.useLighting = false;
+        this.markupMaterial.useSkybox = false;
+        this.markupMaterial.useFog = false;
+        this.markupMaterial.useTonemap = false;
+        this.markupMaterial.diffuse = new Color(0, 0, 0);
+        this.markupMaterial.emissive = new Color(1, 1, 1);
+        this.markupMaterial.emissiveMap = this.markupTexture;
+        this.markupMaterial.opacityMap = this.markupTexture;
+        this.markupMaterial.opacityMapChannel = 'a';
+        this.markupMaterial.opacity = 0.98;
+        this.markupMaterial.blendType = BLEND_NORMAL;
+        this.markupMaterial.depthTest = false;
+        this.markupMaterial.depthWrite = false;
+        this.markupMaterial.cull = CULLFACE_NONE;
+        this.markupMaterial.update();
+
         this.rootEntity = new Entity('XrWristMenuRoot');
         this.quadEntity = new Entity('XrWristMenuQuad');
         this.quadEntity.addComponent('render', {
@@ -510,12 +574,25 @@ export class XrWristMenu {
         this.lodDockQuad.enabled = false;
         this.rootEntity.addChild(this.lodDockQuad);
 
+        this.markupDockQuad = new Entity('XrWristMarkupDockQuad');
+        this.markupDockQuad.addComponent('render', {
+            type: 'plane',
+            material: this.markupMaterial,
+            castShadows: false,
+            receiveShadows: false,
+            layers: [this.layer.id]
+        });
+        this.markupDockQuad.setLocalEulerAngles(90, 0, 0);
+        this.markupDockQuad.enabled = false;
+        this.rootEntity.addChild(this.markupDockQuad);
+
         this.rootEntity.enabled = false;
         opts.app.root.addChild(this.rootEntity);
 
         const instances = [
             ...(this.quadEntity.render?.meshInstances ?? []),
-            ...(this.lodDockQuad.render?.meshInstances ?? [])
+            ...(this.lodDockQuad.render?.meshInstances ?? []),
+            ...(this.markupDockQuad.render?.meshInstances ?? [])
         ];
         for (const mi of instances) {
             mi.cull = false;
@@ -535,12 +612,17 @@ export class XrWristMenu {
         this.lodHoveredId = null;
         this.lodCursorX = -1;
         this.lodCursorY = -1;
+        this.markupHoveredId = null;
+        this.markupCursorX = -1;
+        this.markupCursorY = -1;
         this.lastRenderKey = '';
         this.lastLodRenderKey = '';
+        this.lastMarkupRenderKey = '';
         this.wasToggleButtonHeld = false;
         this.wasTriggerHeld = false;
         this.wasFingerPoking = false;
         this.lodDockQuad.enabled = false;
+        this.markupDockQuad.enabled = false;
         this.rootEntity.enabled = false;
     }
 
@@ -620,6 +702,9 @@ export class XrWristMenu {
             this.lodHoveredId = null;
             this.lodCursorX = -1;
             this.lodCursorY = -1;
+            this.markupHoveredId = null;
+            this.markupCursorX = -1;
+            this.markupCursorY = -1;
             this.wasTriggerHeld = false;
             this.wasFingerPoking = false;
             return false;
@@ -639,7 +724,27 @@ export class XrWristMenu {
             this.lodDockQuad.setLocalScale(widthUnits, 1, dockHeight);
         }
 
-        // 1. Direct finger poke (bare hand-tracking: right index fingertip touching main menu or docked panel).
+        const showMarkupDock = this.opts.isMarkupActive();
+        const dominantHand = this.opts.observer.get('xr.dominantHand') === 'left' ? 'left' : 'right';
+        const markupWidth = widthUnits * (MARKUP_DOCK_W / CANVAS_W);
+        const markupHeight = markupWidth * MARKUP_DOCK_ASPECT;
+        const sideSign = dominantHand === 'left' ? -1 : 1;
+        const markupCenterX = sideSign * (widthUnits * 0.5 + dockGap + markupWidth * 0.5);
+        const markupCenterY = heightUnits * 0.5 - markupHeight * 0.5;
+        const markupRect = showMarkupDock ? {
+            centerX: markupCenterX,
+            centerY: markupCenterY,
+            width: markupWidth,
+            height: markupHeight
+        } : null;
+
+        this.markupDockQuad.enabled = showMarkupDock;
+        if (showMarkupDock) {
+            this.markupDockQuad.setLocalPosition(markupCenterX, markupCenterY, 0);
+            this.markupDockQuad.setLocalScale(markupWidth, 1, markupHeight);
+        }
+
+        // 1. Direct finger poke (bare hand-tracking: right index fingertip touching main menu or docked panels).
         let pointingAtMenu = false;
         let pokedNow = false;
         this.hoveredId = null;
@@ -648,22 +753,32 @@ export class XrWristMenu {
         this.lodHoveredId = null;
         this.lodCursorX = -1;
         this.lodCursorY = -1;
+        this.markupHoveredId = null;
+        this.markupCursorX = -1;
+        this.markupCursorY = -1;
 
         const poke = this.checkFingerPoke(
             rightSource,
             widthUnits,
             heightUnits,
             showDock ? { centerY: dockCenterY, height: dockHeight } : null,
+            markupRect,
             rigScale
         );
         if (poke) {
             pointingAtMenu = true;
-            const list = poke.surface === 'dock' ? this.lodHitboxes : this.hitboxes;
+            const list = poke.surface === 'dock' ?
+                this.lodHitboxes :
+                (poke.surface === 'markup' ? this.markupHitboxes : this.hitboxes);
             const hitId = this.findHitboxIn(list, poke.canvasX, poke.canvasY);
             if (poke.surface === 'dock') {
                 this.lodCursorX = poke.canvasX;
                 this.lodCursorY = poke.canvasY;
                 this.lodHoveredId = hitId;
+            } else if (poke.surface === 'markup') {
+                this.markupCursorX = poke.canvasX;
+                this.markupCursorY = poke.canvasY;
+                this.markupHoveredId = hitId;
             } else {
                 this.cursorX = poke.canvasX;
                 this.cursorY = poke.canvasY;
@@ -682,7 +797,7 @@ export class XrWristMenu {
             this.wasFingerPoking = false;
         }
 
-        // 2. Ray-plane intersection with right controller / far hand ray.
+        // 2. Ray-plane intersection with dominant controller / far hand ray.
         if (!poke && rightSource) {
             const rayOrigin = getScaledRayOrigin(rightSource, this.opts.camera, tmpRayOrigin);
             const rayDir = rightSource.getDirection();
@@ -691,16 +806,23 @@ export class XrWristMenu {
                 rayDir,
                 widthUnits,
                 heightUnits,
-                showDock ? { centerY: dockCenterY, height: dockHeight } : null
+                showDock ? { centerY: dockCenterY, height: dockHeight } : null,
+                markupRect
             );
             if (hit) {
                 pointingAtMenu = true;
-                const list = hit.surface === 'dock' ? this.lodHitboxes : this.hitboxes;
+                const list = hit.surface === 'dock' ?
+                    this.lodHitboxes :
+                    (hit.surface === 'markup' ? this.markupHitboxes : this.hitboxes);
                 const hitId = this.findHitboxIn(list, hit.canvasX, hit.canvasY);
                 if (hit.surface === 'dock') {
                     this.lodCursorX = hit.canvasX;
                     this.lodCursorY = hit.canvasY;
                     this.lodHoveredId = hitId;
+                } else if (hit.surface === 'markup') {
+                    this.markupCursorX = hit.canvasX;
+                    this.markupCursorY = hit.canvasY;
+                    this.markupHoveredId = hitId;
                 } else {
                     this.cursorX = hit.canvasX;
                     this.cursorY = hit.canvasY;
@@ -721,6 +843,9 @@ export class XrWristMenu {
                 if (target) target.onClick();
             } else if (this.lodHoveredId) {
                 const target = this.lodHitboxes.find(b => b.id === this.lodHoveredId);
+                if (target) target.onClick();
+            } else if (this.markupHoveredId) {
+                const target = this.markupHitboxes.find(b => b.id === this.markupHoveredId);
                 if (target) target.onClick();
             }
         }
@@ -759,6 +884,25 @@ export class XrWristMenu {
                 this.lastLodRenderKey = lodKey;
                 this.renderLodDock(snapshot);
                 this.lodTexture.upload();
+            }
+        }
+
+        if (showMarkupDock) {
+            const markupCursorKey = this.markupCursorX >= 0 ? `${Math.round(this.markupCursorX / 2)},${Math.round(this.markupCursorY / 2)}` : '';
+            const markupKey = JSON.stringify([
+                snapshot.markupTool,
+                snapshot.markupColor,
+                snapshot.markupDraftCount,
+                snapshot.pois.length,
+                snapshot.lang,
+                snapshot.accent,
+                this.markupHoveredId,
+                markupCursorKey
+            ]);
+            if (markupKey !== this.lastMarkupRenderKey) {
+                this.lastMarkupRenderKey = markupKey;
+                this.renderMarkupDock(snapshot);
+                this.markupTexture.upload();
             }
         }
 
@@ -909,8 +1053,9 @@ export class XrWristMenu {
         widthUnits: number,
         heightUnits: number,
         dock: { centerY: number; height: number } | null,
+        markupDock: { centerX: number; centerY: number; width: number; height: number } | null,
         rigScale: number
-    ): { surface: 'main' | 'dock'; canvasX: number; canvasY: number; pressed: boolean; released: boolean } | null {
+    ): { surface: 'main' | 'dock' | 'markup'; canvasX: number; canvasY: number; pressed: boolean; released: boolean } | null {
         if (!rightSource?.hand || !rightSource.hand.tracking) return null;
         const tip = rightSource.hand.getJointById('index-finger-tip');
         if (!tip) return null;
@@ -923,6 +1068,20 @@ export class XrWristMenu {
         const zMeters = tmpTipLocal.z / Math.max(1e-4, rigScale);
         if (zMeters > POKE_HOVER_MAX_Z || zMeters < POKE_MIN_Z) {
             return null;
+        }
+
+        if (
+            markupDock &&
+            Math.abs(tmpTipLocal.x - markupDock.centerX) <= markupDock.width * 0.5 &&
+            Math.abs(tmpTipLocal.y - markupDock.centerY) <= markupDock.height * 0.5
+        ) {
+            return {
+                surface: 'markup',
+                canvasX: (((tmpTipLocal.x - markupDock.centerX) / markupDock.width) + 0.5) * MARKUP_DOCK_W,
+                canvasY: (0.5 - ((tmpTipLocal.y - markupDock.centerY) / markupDock.height)) * MARKUP_DOCK_H,
+                pressed: zMeters <= POKE_PRESS_Z,
+                released: zMeters >= POKE_RELEASE_Z
+            };
         }
 
         const halfW = widthUnits * 0.5;
@@ -957,8 +1116,9 @@ export class XrWristMenu {
         rayDir: Vec3,
         widthUnits: number,
         heightUnits: number,
-        dock: { centerY: number; height: number } | null
-    ): { surface: 'main' | 'dock'; canvasX: number; canvasY: number; worldPoint: Vec3 } | null {
+        dock: { centerY: number; height: number } | null,
+        markupDock: { centerX: number; centerY: number; width: number; height: number } | null
+    ): { surface: 'main' | 'dock' | 'markup'; canvasX: number; canvasY: number; worldPoint: Vec3 } | null {
         tmpInvMat.copy(this.rootEntity.getWorldTransform()).invert();
         tmpInvMat.transformPoint(rayOrigin, tmpRayOriginLocal);
         tmpInvMat.transformVector(rayDir, tmpRayDirLocal);
@@ -970,6 +1130,20 @@ export class XrWristMenu {
 
         const localX = tmpRayOriginLocal.x + tmpRayDirLocal.x * t;
         const localY = tmpRayOriginLocal.y + tmpRayDirLocal.y * t;
+
+        if (
+            markupDock &&
+            Math.abs(localX - markupDock.centerX) <= markupDock.width * 0.5 &&
+            Math.abs(localY - markupDock.centerY) <= markupDock.height * 0.5
+        ) {
+            tmpHitWorld.copy(rayOrigin).add(rayDir.clone().mulScalar(t));
+            return {
+                surface: 'markup',
+                canvasX: (((localX - markupDock.centerX) / markupDock.width) + 0.5) * MARKUP_DOCK_W,
+                canvasY: (0.5 - ((localY - markupDock.centerY) / markupDock.height)) * MARKUP_DOCK_H,
+                worldPoint: tmpHitWorld
+            };
+        }
 
         const halfW = widthUnits * 0.5;
         if (Math.abs(localX) > halfW) return null;
@@ -1357,77 +1531,6 @@ export class XrWristMenu {
         );
 
         y += tileH + 12;
-
-        // Active Markup Bar (shown right below top tiles whenever VR Markup is enabled).
-        if (s.markupActive) {
-            y = this.drawSectionLabel(ctx, padX, y, tr('РАЗМЕТКА ПО ПОВЕРХНОСТИ', 'SURFACE MARKUP', '表面标注'));
-
-            const toolGap = 8;
-            const toolW = (rowW - toolGap * 2) / 3;
-            const tools: Array<{ id: PoiDrawTool; label: string }> = [
-                { id: 'pin', label: tr('Точка', 'Pin', '标记点') },
-                { id: 'stroke', label: tr('Карандаш', 'Draw', '画笔') },
-                { id: 'polygon', label: tr('Область', 'Area', '区域') }
-            ];
-            tools.forEach((item, i) => {
-                const bx = padX + i * (toolW + toolGap);
-                const id = `markup-tool-${item.id}`;
-                this.drawChipButton(ctx, id, bx, y, toolW, 42, item.label, s.markupTool === item.id, s.accent, undefined, 17);
-                this.hitboxes.push({
-                    id,
-                    x: bx,
-                    y,
-                    w: toolW,
-                    h: 42,
-                    onClick: () => this.opts.onSetMarkupTool(item.id)
-                });
-            });
-            y += 48;
-
-            // Color swatches + Close Area (when polygon has >= 3 pts) + Undo.
-            const swatchSize = 36;
-            const swatchGap = 10;
-            POI_MARKUP_COLORS.forEach((preset, i) => {
-                const sx = padX + i * (swatchSize + swatchGap);
-                const sy = y + 3;
-                const active = s.markupColor.toLowerCase() === preset.hex;
-                const id = `markup-col-${i}`;
-                const hovered = this.hoveredId === id;
-                ctx.save();
-                ctx.beginPath();
-                ctx.arc(sx + swatchSize * 0.5, sy + swatchSize * 0.5, swatchSize * 0.5, 0, Math.PI * 2);
-                ctx.fillStyle = preset.hex;
-                ctx.fill();
-                if (active || hovered) {
-                    ctx.lineWidth = active ? 4 : 2;
-                    ctx.strokeStyle = '#ffffff';
-                    ctx.stroke();
-                }
-                ctx.restore();
-                this.hitboxes.push({
-                    id,
-                    x: sx,
-                    y: sy,
-                    w: swatchSize,
-                    h: swatchSize,
-                    onClick: () => this.opts.onSetMarkupColor(preset.hex)
-                });
-            });
-
-            const rightX = padX + POI_MARKUP_COLORS.length * (swatchSize + swatchGap) + 8;
-            const rightW = padX + rowW - rightX;
-            if (s.markupTool === 'polygon' && s.markupDraftCount >= 3) {
-                const halfW = (rightW - 8) * 0.5;
-                this.drawChipButton(ctx, 'markup-finish', rightX, y, halfW, 42, tr('Замкнуть', 'Close', '闭合'), true, s.accent, undefined, 15);
-                this.hitboxes.push({ id: 'markup-finish', x: rightX, y, w: halfW, h: 42, onClick: () => this.opts.onFinishMarkup() });
-                this.drawChipButton(ctx, 'markup-undo', rightX + halfW + 8, y, halfW, 42, tr('Отмена', 'Undo', '撤销'), false, s.accent, undefined, 15);
-                this.hitboxes.push({ id: 'markup-undo', x: rightX + halfW + 8, y, w: halfW, h: 42, onClick: () => this.opts.onUndoMarkup() });
-            } else {
-                this.drawChipButton(ctx, 'markup-undo', rightX, y, rightW, 42, tr('Отменить последн.', 'Undo Last', '撤销上一步'), false, s.accent, undefined, 15);
-                this.hitboxes.push({ id: 'markup-undo', x: rightX, y, w: rightW, h: 42, onClick: () => this.opts.onUndoMarkup() });
-            }
-            y += 52;
-        }
 
         // Priority Section: Layers / Model Representations & Texture Variants (both 3D & 2D GeoTIFFs).
         const hasReps = s.representations.length > 1 && !!this.opts.onSwitchRepresentation;
@@ -2420,6 +2523,241 @@ export class XrWristMenu {
         this.hitboxes.push({ id: `${idPrefix}-next`, x: nextX, y: btnY, w: btnW, h: btnH, onClick: onNext });
     }
 
+    private renderMarkupDock(s: MenuStateSnapshot) {
+        const ctx = this.markupCtx;
+        const tr = (ru: string, en: string, zh: string) => xrText(s.lang, ru, en, zh);
+        this.markupHitboxes = [];
+
+        ctx.clearRect(0, 0, MARKUP_DOCK_W, MARKUP_DOCK_H);
+
+        // Outer shell matching the main wrist menu style.
+        drawRoundedRect(ctx, 4, 4, MARKUP_DOCK_W - 8, MARKUP_DOCK_H - 8, 26);
+        ctx.fillStyle = BG_SHELL;
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = BORDER;
+        ctx.stroke();
+
+        // Header bar.
+        ctx.save();
+        drawRoundedRect(ctx, 6, 6, MARKUP_DOCK_W - 12, 68, 22);
+        ctx.fillStyle = BG_HEADER;
+        ctx.fill();
+        ctx.restore();
+
+        // Active color dot + title.
+        ctx.beginPath();
+        ctx.arc(32, 40, 9, 0, Math.PI * 2);
+        ctx.fillStyle = s.markupColor;
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = '#ffffff';
+        ctx.stroke();
+
+        ctx.font = '700 22px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = TEXT_PRIMARY;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(tr('РАЗМЕТКА', 'MARKUP', '表面标注'), 52, 40);
+
+        // Close palette button (turns markup OFF).
+        const closeX = MARKUP_DOCK_W - 58;
+        const closeY = 18;
+        const closeHovered = this.markupHoveredId === 'md-close';
+        drawRoundedRect(ctx, closeX, closeY, 40, 40, 10);
+        ctx.fillStyle = closeHovered ? BG_HOVER : BG_BTN;
+        ctx.fill();
+        ctx.font = '600 20px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = TEXT_PRIMARY;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('✕', closeX + 20, closeY + 21);
+        this.markupHitboxes.push({
+            id: 'md-close',
+            x: closeX,
+            y: closeY,
+            w: 40,
+            h: 40,
+            onClick: () => this.opts.onToggleMarkup()
+        });
+
+        const padX = 20;
+        const innerW = MARKUP_DOCK_W - padX * 2;
+        let y = 90;
+
+        // Section 1: Tools (Pin / Draw / Area).
+        ctx.font = '700 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = TEXT_SECONDARY;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        ctx.fillText(tr('ИНСТРУМЕНТ', 'TOOL', '工具'), padX, y);
+        y += 22;
+
+        const tools: Array<{ id: PoiDrawTool; title: string; sub: string }> = [
+            { id: 'pin', title: tr('Точка (POI)', 'Pin (POI)', '标记点'), sub: tr('Поставить маркер на модель', 'Place a marker on surface', '在表面放置标记点') },
+            { id: 'stroke', title: tr('Карандаш', 'Freehand Draw', '自由画笔'), sub: tr('Вести линию по поверхности', 'Draw contour on surface', '沿表面绘制轮廓线') },
+            { id: 'polygon', title: tr('Область (м²)', 'Area Polygon', '多边形区域'), sub: tr('Контур с расчётом площади', 'Closed region with area', '闭合区域并计算面积') }
+        ];
+        const toolH = 54;
+        for (const item of tools) {
+            const id = `md-tool-${item.id}`;
+            const active = s.markupTool === item.id;
+            const hovered = this.markupHoveredId === id;
+            drawRoundedRect(ctx, padX, y, innerW, toolH, 12);
+            ctx.fillStyle = active ? s.accent : (hovered ? BG_HOVER : BG_CARD);
+            ctx.fill();
+            if (!active) {
+                ctx.lineWidth = 1.5;
+                ctx.strokeStyle = BORDER;
+                ctx.stroke();
+            }
+
+            ctx.font = '700 18px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+            ctx.fillStyle = active ? '#ffffff' : TEXT_PRIMARY;
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'top';
+            ctx.fillText(item.title, padX + 16, y + 8);
+
+            ctx.font = '400 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+            ctx.fillStyle = active ? 'rgba(255,255,255,0.88)' : TEXT_SECONDARY;
+            ctx.fillText(item.sub, padX + 16, y + 31);
+
+            this.markupHitboxes.push({
+                id,
+                x: padX,
+                y,
+                w: innerW,
+                h: toolH,
+                onClick: () => this.opts.onSetMarkupTool(item.id)
+            });
+            y += toolH + 8;
+        }
+
+        // Section 2: Colors & semantic category label.
+        y += 6;
+        ctx.font = '700 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = TEXT_SECONDARY;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        ctx.fillText(tr('ЦВЕТ И КАТЕГОРИЯ', 'COLOR & CATEGORY', '颜色与类别'), padX, y);
+        y += 24;
+
+        const swatchSize = 52;
+        const swatchGap = (innerW - swatchSize * POI_MARKUP_COLORS.length) / Math.max(1, POI_MARKUP_COLORS.length - 1);
+        let activeCatLabel = '';
+        POI_MARKUP_COLORS.forEach((preset, i) => {
+            const sx = padX + i * (swatchSize + swatchGap);
+            const active = s.markupColor.toLowerCase() === preset.hex;
+            if (active) {
+                activeCatLabel = s.lang === 'ru' ? preset.ru : (s.lang === 'zh' ? preset.zh : preset.en);
+            }
+            const id = `md-col-${i}`;
+            const hovered = this.markupHoveredId === id;
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(sx + swatchSize * 0.5, y + swatchSize * 0.5, swatchSize * 0.46, 0, Math.PI * 2);
+            ctx.fillStyle = preset.hex;
+            ctx.fill();
+            if (active || hovered) {
+                ctx.lineWidth = active ? 4 : 2;
+                ctx.strokeStyle = '#ffffff';
+                ctx.stroke();
+            }
+            ctx.restore();
+            this.markupHitboxes.push({
+                id,
+                x: sx,
+                y,
+                w: swatchSize,
+                h: swatchSize,
+                onClick: () => this.opts.onSetMarkupColor(preset.hex)
+            });
+        });
+        y += swatchSize + 10;
+
+        if (activeCatLabel) {
+            ctx.font = '500 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+            ctx.fillStyle = TEXT_PRIMARY;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'top';
+            ctx.fillText(activeCatLabel, MARKUP_DOCK_W * 0.5, y);
+        }
+        y += 28;
+
+        // Section 3: Actions (Close Polygon if active + Undo + counter).
+        if (s.markupTool === 'polygon' && s.markupDraftCount >= 3) {
+            const finishId = 'md-finish';
+            const hovered = this.markupHoveredId === finishId;
+            drawRoundedRect(ctx, padX, y, innerW, 44, 12);
+            ctx.fillStyle = hovered ? '#ffffff' : s.accent;
+            ctx.fill();
+            ctx.font = '700 17px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+            ctx.fillStyle = hovered ? '#111111' : '#ffffff';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(`${tr('Замкнуть область', 'Close Area', '闭合区域')} (${s.markupDraftCount})`, MARKUP_DOCK_W * 0.5, y + 22);
+            this.markupHitboxes.push({
+                id: finishId,
+                x: padX,
+                y,
+                w: innerW,
+                h: 44,
+                onClick: () => this.opts.onFinishMarkup()
+            });
+            y += 52;
+        }
+
+        const undoId = 'md-undo';
+        const undoHovered = this.markupHoveredId === undoId;
+        const countW = 140;
+        const undoW = innerW - countW - 10;
+        drawRoundedRect(ctx, padX, y, undoW, 44, 12);
+        ctx.fillStyle = undoHovered ? BG_HOVER : BG_BTN;
+        ctx.fill();
+        ctx.font = '600 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = TEXT_PRIMARY;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(tr('Отменить последн.', 'Undo Last', '撤销上一步'), padX + undoW * 0.5, y + 22);
+        this.markupHitboxes.push({
+            id: undoId,
+            x: padX,
+            y,
+            w: undoW,
+            h: 44,
+            onClick: () => this.opts.onUndoMarkup()
+        });
+
+        drawRoundedRect(ctx, padX + undoW + 10, y, countW, 44, 12);
+        ctx.fillStyle = BG_CARD;
+        ctx.fill();
+        ctx.font = '600 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = TEXT_SECONDARY;
+        ctx.fillText(`${tr('Меток', 'Marks', '标注')}: ${s.pois.length}`, padX + undoW + 10 + countW * 0.5, y + 22);
+
+        // Footer hint.
+        ctx.font = '400 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = TEXT_SECONDARY;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'bottom';
+        ctx.fillText(
+            tr('Курок — рисовать · Grip — замкнуть', 'Trigger — draw · Grip — close area', '扳机绘制 · 握键闭合区域'),
+            MARKUP_DOCK_W * 0.5,
+            MARKUP_DOCK_H - 16
+        );
+
+        // Hover cursor dot on the markup palette.
+        if (this.markupCursorX >= 0 && this.markupCursorY >= 0) {
+            ctx.beginPath();
+            ctx.arc(this.markupCursorX, this.markupCursorY, 7, 0, Math.PI * 2);
+            ctx.fillStyle = s.accent;
+            ctx.fill();
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = '#ffffff';
+            ctx.stroke();
+        }
+    }
+
     destroy() {
         if (this.disposed) return;
         this.disposed = true;
@@ -2428,6 +2766,8 @@ export class XrWristMenu {
         this.texture.destroy();
         this.lodMaterial.destroy();
         this.lodTexture.destroy();
+        this.markupMaterial.destroy();
+        this.markupTexture.destroy();
         const cam = this.opts.camera.camera;
         if (cam) {
             cam.layers = cam.layers.filter(id => id !== this.layer.id);
