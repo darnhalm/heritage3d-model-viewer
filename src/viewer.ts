@@ -8950,17 +8950,6 @@ class Viewer {
             // Верх ползунка LOD — глубина уже загруженного дерева (растёт по мере
             // разворачивания неявного дерева, см. handleTileChange).
             this.observer.set('scene.tilesetMaxDepth', manager.getTreeDepth());
-            try {
-                const savedDebug = window.sessionStorage.getItem('h3d_xr_resume_debug');
-                if (savedDebug) {
-                    window.sessionStorage.removeItem('h3d_xr_resume_debug');
-                    const parsed = JSON.parse(savedDebug) as { rec?: boolean; dbg?: boolean };
-                    if (parsed.dbg) this.observer.set('debug.tileDebug', true);
-                    if (parsed.rec) this.observer.set('debug.tileRecording', true);
-                }
-            } catch {
-                // Ignore storage errors.
-            }
 
             // 3D Tiles use the same sidecar convention as regular models:
             // `tileset.model-viewer-settings.json` beside `tileset.json`.

@@ -205,6 +205,18 @@ export class XrSessionController {
 
     private microGlideElapsed = 0;
 
+    private microCruiseWalkDir: -1 | 0 | 1 = 0;
+
+    private microCruiseTurnDir: -1 | 0 | 1 = 0;
+
+    private microCruiseWalkBlend = 0;
+
+    private microCruiseTurnBlend = 0;
+
+    private microCruiseHandSide: 'left' | 'right' | null = null;
+
+    private microCruiseOpenTimer = 0;
+
     private lastPointingAtUi = false;
 
     private handPinchHoldSec = 0;
@@ -528,15 +540,6 @@ export class XrSessionController {
 
         if (!nativeAvailable) {
             if (this.opts.app.graphicsDevice.isWebGPU && webglAvailable) {
-                try {
-                    const rec = Boolean(this.opts.observer.get('debug.tileRecording'));
-                    const dbg = Boolean(this.opts.observer.get('debug.tileDebug'));
-                    if (rec || dbg) {
-                        window.sessionStorage.setItem('h3d_xr_resume_debug', JSON.stringify({ rec, dbg }));
-                    }
-                } catch {
-                    // Ignore storage restrictions.
-                }
                 const nextUrl = new URL(window.location.href);
                 nextUrl.searchParams.delete('webgpu');
                 nextUrl.searchParams.set('webgl', '1');
@@ -882,6 +885,12 @@ export class XrSessionController {
             this.microGlideDir = 0;
             this.microGlideTotalM = 0;
             this.microGlideElapsed = 0;
+            this.microCruiseWalkDir = 0;
+            this.microCruiseTurnDir = 0;
+            this.microCruiseWalkBlend = 0;
+            this.microCruiseTurnBlend = 0;
+            this.microCruiseHandSide = null;
+            this.microCruiseOpenTimer = 0;
         }
 
         // Read Meta Horizon OS hand-tracking microgestures (`buttons[5..9]`) via rising-edge detection.
@@ -969,21 +978,92 @@ export class XrSessionController {
                 }
             }
 
-            // Apply Meta Horizon OS hand microgestures (thumb swipes along index phalanx).
+            // Apply Meta Horizon OS hand microgestures (thumb swipes along index phalanx):
+            // - In 'snap' mode: discrete turns by `snapAngle` & fixed single-stride steps.
+            // - In 'smooth' mode: continuous unbounded turning & walking while hand stays closed,
+            //   stopping smoothly on opening the hand, opposite swipe, or thumb tap.
+            if (turnMode !== 'smooth') {
+                this.microCruiseWalkDir = 0;
+                this.microCruiseTurnDir = 0;
+                this.microCruiseHandSide = null;
+                this.microCruiseOpenTimer = 0;
+            }
+
             for (const ev of microEvents) {
                 if (ev.side === dominantHand && this.lastPointingAtUi) continue;
                 this.hands.notifyMicrogesture(ev.side, ev.action);
-                if (ev.action === 'swipe-left') {
-                    yawDeltaDeg += snapAngle;
-                    this.vignette.pulse(0.75);
-                } else if (ev.action === 'swipe-right') {
-                    yawDeltaDeg -= snapAngle;
-                    this.vignette.pulse(0.75);
-                } else if (ev.action === 'swipe-forward') {
-                    this.startMicrogestureGlide(-1, Math.max(0.85, Math.min(2.2, baseSpeed * 0.72)));
-                } else if (ev.action === 'swipe-backward') {
-                    this.startMicrogestureGlide(1, Math.max(0.75, Math.min(1.8, baseSpeed * 0.6)));
+                if (turnMode === 'smooth') {
+                    this.microGlideDir = 0;
+                    this.microGlideTotalM = 0;
+                    if (ev.action === 'tap-thumb') {
+                        this.microCruiseWalkDir = 0;
+                        this.microCruiseTurnDir = 0;
+                        this.microCruiseOpenTimer = 0;
+                    } else if (ev.action === 'swipe-left') {
+                        this.microCruiseTurnDir = this.microCruiseTurnDir === -1 ? 0 : 1;
+                        this.microCruiseHandSide = ev.side;
+                        this.microCruiseOpenTimer = 0;
+                    } else if (ev.action === 'swipe-right') {
+                        this.microCruiseTurnDir = this.microCruiseTurnDir === 1 ? 0 : -1;
+                        this.microCruiseHandSide = ev.side;
+                        this.microCruiseOpenTimer = 0;
+                    } else if (ev.action === 'swipe-forward') {
+                        this.microCruiseWalkDir = this.microCruiseWalkDir === 1 ? 0 : -1;
+                        this.microCruiseHandSide = ev.side;
+                        this.microCruiseOpenTimer = 0;
+                    } else if (ev.action === 'swipe-backward') {
+                        this.microCruiseWalkDir = this.microCruiseWalkDir === -1 ? 0 : 1;
+                        this.microCruiseHandSide = ev.side;
+                        this.microCruiseOpenTimer = 0;
+                    }
+                } else {
+                    if (ev.action === 'swipe-left') {
+                        yawDeltaDeg += snapAngle;
+                        this.vignette.pulse(0.75);
+                    } else if (ev.action === 'swipe-right') {
+                        yawDeltaDeg -= snapAngle;
+                        this.vignette.pulse(0.75);
+                    } else if (ev.action === 'swipe-forward') {
+                        this.startMicrogestureGlide(-1, Math.max(0.85, Math.min(2.2, baseSpeed * 0.72)));
+                    } else if (ev.action === 'swipe-backward') {
+                        this.startMicrogestureGlide(1, Math.max(0.75, Math.min(1.8, baseSpeed * 0.6)));
+                    }
                 }
+            }
+
+            // Stop smooth hand cruise automatically when the hand opens, loses tracking, or aims at UI.
+            if (this.microCruiseWalkDir !== 0 || this.microCruiseTurnDir !== 0) {
+                const cruiseSource = this.microCruiseHandSide === 'left' ? leftSource : rightSource;
+                if (!microgesturesEnabled || this.lastPointingAtUi || !cruiseSource?.hand?.tracking) {
+                    this.microCruiseWalkDir = 0;
+                    this.microCruiseTurnDir = 0;
+                    this.microCruiseOpenTimer = 0;
+                } else if (!this.isHandClosedForCruise(cruiseSource, rigScale)) {
+                    this.microCruiseOpenTimer += stepDt;
+                    if (this.microCruiseOpenTimer >= 0.12) {
+                        this.microCruiseWalkDir = 0;
+                        this.microCruiseTurnDir = 0;
+                        this.microCruiseOpenTimer = 0;
+                    }
+                } else {
+                    this.microCruiseOpenTimer = 0;
+                }
+            }
+
+            // Smooth acceleration / braking for continuous hand-cruise turning & walking.
+            const turnRate = this.microCruiseTurnDir === 0 ? 15 : 10;
+            this.microCruiseTurnBlend += (this.microCruiseTurnDir - this.microCruiseTurnBlend) * (1 - Math.exp(-stepDt * turnRate));
+            if (Math.abs(this.microCruiseTurnBlend) < 0.005) this.microCruiseTurnBlend = 0;
+
+            const walkRate = this.microCruiseWalkDir === 0 ? 14 : 9;
+            this.microCruiseWalkBlend += (this.microCruiseWalkDir - this.microCruiseWalkBlend) * (1 - Math.exp(-stepDt * walkRate));
+            if (Math.abs(this.microCruiseWalkBlend) < 0.005) this.microCruiseWalkBlend = 0;
+
+            if (Math.abs(this.microCruiseTurnBlend) > 0.01 && Math.abs(aimStick.x) === 0) {
+                const handTurnSpeed = Math.max(30, Math.min(150, turnSpeed * 0.72));
+                const cruiseYawRate = this.microCruiseTurnBlend * handTurnSpeed;
+                angularRateDegPerSec += cruiseYawRate;
+                yawDeltaDeg += cruiseYawRate * stepDt;
             }
 
             if (Math.abs(yawDeltaDeg) > 1e-5) {
@@ -994,7 +1074,7 @@ export class XrSessionController {
                 }
             }
 
-            // 2. Walking (Off-hand thumbstick X/Y, or eased stride from Meta swipe-forward / swipe-backward).
+            // 2. Walking (Off-hand thumbstick X/Y, smooth hand cruise, or eased stride from Meta swipe-forward/backward).
             // Pressing (clicking) the walking thumbstick (buttons[3]) sprints like Shift on keyboard.
             const sprinting = !offHandSource?.hand && isButtonPressed(offHandSource, 3);
             const moveSpeed = sprinting ? baseSpeed * 2.2 : baseSpeed;
@@ -1002,8 +1082,12 @@ export class XrSessionController {
             if (stickMag > 0) {
                 this.microGlideDir = 0;
                 this.microGlideTotalM = 0;
+                this.microCruiseWalkDir = 0;
+                this.microCruiseWalkBlend = 0;
             }
             const microStepMeters = this.consumeMicrogestureGlide(stepDt);
+            const cruiseWalkMag = Math.abs(this.microCruiseWalkBlend);
+            const cruiseWalkDir = this.microCruiseWalkBlend < 0 ? -1 : 1;
 
             if (isGalleryWall) {
                 // Gallery Wall mode: walk smoothly across the flat floor + dominant stick Y glides vertically along tall artworks.
@@ -1012,6 +1096,9 @@ export class XrSessionController {
                 if (stickMag > 0) {
                     walkAmount = Math.min(1, stickMag * (sprinting ? 1.15 : 1));
                     this.computeGalleryWalkDelta(moveStick.x, moveStick.y, moveSpeed * rigScale * stepDt, tmpMove);
+                } else if (cruiseWalkMag > 0.01) {
+                    walkAmount = Math.min(1, cruiseWalkMag * 0.85);
+                    this.computeGalleryWalkDelta(0, cruiseWalkDir, baseSpeed * cruiseWalkMag * rigScale * stepDt, tmpMove);
                 } else if (microStepMeters > 1e-5 && this.microGlideDir !== 0) {
                     walkAmount = 0.65;
                     this.computeGalleryWalkDelta(0, this.microGlideDir, microStepMeters * rigScale, tmpMove);
@@ -1022,6 +1109,9 @@ export class XrSessionController {
             } else if (stickMag > 0) {
                 walkAmount = Math.min(1, stickMag * (sprinting ? 1.15 : 1));
                 this.applyWalkStep(moveStick.x, moveStick.y, moveSpeed * units * stepDt, units);
+            } else if (cruiseWalkMag > 0.01) {
+                walkAmount = Math.min(1, cruiseWalkMag * 0.85);
+                this.applyWalkStep(0, cruiseWalkDir, baseSpeed * cruiseWalkMag * units * stepDt, units);
             } else if (microStepMeters > 1e-5 && this.microGlideDir !== 0) {
                 walkAmount = 0.65;
                 this.applyWalkStep(0, this.microGlideDir, microStepMeters * units, units);
@@ -1136,13 +1226,21 @@ export class XrSessionController {
         this.lastPointingAtUi = pointingAtMenu || pointingAtHelp;
 
         // 4. Controller & translucent Fresnel hand visuals + index-phalanx microgesture arrows.
+        let sustainedCruiseAction: XrMicrogestureAction | null = null;
+        if (this.microCruiseTurnDir === 1) sustainedCruiseAction = 'swipe-left';
+        else if (this.microCruiseTurnDir === -1) sustainedCruiseAction = 'swipe-right';
+        else if (this.microCruiseWalkDir === -1) sustainedCruiseAction = 'swipe-forward';
+        else if (this.microCruiseWalkDir === 1) sustainedCruiseAction = 'swipe-backward';
+
         this.hands.update(
             pointingAtMenu || pointingAtHelp || pointingAtMap || pointingAtPoi || rulerActive || markupActive || this.wasTriggerHeld,
             rigScale,
             dominantHand,
             stepDt,
             microgesturesEnabled,
-            readThemeAccentCss(this.opts.observer.get('theme.primaryColor'))
+            readThemeAccentCss(this.opts.observer.get('theme.primaryColor')),
+            sustainedCruiseAction,
+            this.microCruiseHandSide
         );
 
         // 5. Comfort vignette driven by both turning and walking (disabled in MR tabletop passthrough).
@@ -1160,8 +1258,33 @@ export class XrSessionController {
         this.microGlideDir = 0;
         this.microGlideTotalM = 0;
         this.microGlideElapsed = 0;
+        this.microCruiseWalkDir = 0;
+        this.microCruiseTurnDir = 0;
+        this.microCruiseWalkBlend = 0;
+        this.microCruiseTurnBlend = 0;
+        this.microCruiseHandSide = null;
+        this.microCruiseOpenTimer = 0;
         this.handPinchHoldSec = 0;
         this.lastPointingAtUi = false;
+    }
+
+    private isHandClosedForCruise(source: XrInputSource | null, rigScale: number): boolean {
+        const hand = source?.hand;
+        if (!hand || !hand.tracking) return false;
+        const palm = hand.getJointById('middle-finger-metacarpal') ?? hand.getJointById('wrist');
+        const palmPos = palm?.getPosition();
+        if (!palmPos) return false;
+        const invScale = 1 / Math.max(1e-4, rigScale);
+        let reachSum = 0;
+        let count = 0;
+        for (const id of ['middle-finger-tip', 'ring-finger-tip', 'pinky-finger-tip'] as const) {
+            const tipPos = hand.getJointById(id)?.getPosition();
+            if (tipPos) {
+                reachSum += tipPos.distance(palmPos) * invScale;
+                count++;
+            }
+        }
+        return count > 0 && (reachSum / count) < 0.095;
     }
 
     private readHandMicrogestureEdges(source: XrInputSource | null, side: 'left' | 'right'): XrMicrogestureAction[] {

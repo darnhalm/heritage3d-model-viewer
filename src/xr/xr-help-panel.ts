@@ -762,14 +762,14 @@ export class XrHelpPanel {
         drawArtCard(
             ctx, padX, y2, cardW2, cardH, microImg,
             { u0: 0.04, v0: 0.14, u1: 0.48, v1: 0.88 },
-            tr('4. Поворот ◀ ▶ (микрожест Meta)', '4. Snap Turn ◀ ▶ (Meta Microgesture)', '4. 转向 ◀ ▶（Meta 微手势）'),
-            tr('Свайп большим пальцем влево/вправо по фаланге', 'Swipe thumb left/right on index finger', '拇指沿食指左右轻滑')
+            tr('4. Поворот ◀ ▶ (Шаг / Плавный)', '4. Turn ◀ ▶ (Snap / Smooth)', '4. 转向 ◀ ▶（分段 / 平滑）'),
+            tr('Свайп ◀▶ · В «Плавном»: разжать руку — стоп', 'Swipe ◀▶ · In Smooth: open hand to stop', '左右轻滑 · 平滑模式下张开手停止')
         );
         drawArtCard(
             ctx, padX + cardW2 + gap, y2, cardW2, cardH, microImg,
             { u0: 0.52, v0: 0.14, u1: 0.96, v1: 0.88 },
-            tr('5. Шаг ▲ ▼ (микрожест Meta)', '5. Step ▲ ▼ (Meta Microgesture)', '5. 前进/后退 ▲ ▼（Meta 微手势）'),
-            tr('Свайп большим пальцем вперёд/назад по фаланге', 'Swipe thumb forward/back on index finger', '拇指沿食指前后轻滑')
+            tr('5. Ходьба ▲ ▼ (Шаг / Плавный)', '5. Walk ▲ ▼ (Snap / Smooth)', '5. 移动 ▲ ▼（单步 / 平滑）'),
+            tr('Свайп ▲▼ · Тап или разжать руку — стоп', 'Swipe ▲▼ · Tap thumb or open hand to stop', '前后轻滑 · 轻触或张开手停止')
         );
     }
 

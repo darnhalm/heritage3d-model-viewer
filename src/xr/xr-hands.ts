@@ -330,6 +330,8 @@ export class XrHandsVisuals {
      * @param dt - Frame delta time in seconds for microgesture pulse decay.
      * @param microgesturesEnabled - Whether Meta hand microgestures are enabled.
      * @param accentCss - Active theme accent CSS color string for illuminated arrows.
+     * @param sustainedAction - Active continuous smooth-cruise microgesture direction, if any.
+     * @param sustainedSide - Hand side driving the active smooth-cruise motion, if any.
      */
     update(
         suppressDominantRay: boolean,
@@ -337,7 +339,9 @@ export class XrHandsVisuals {
         dominantHand: 'left' | 'right' = 'right',
         dt = 0.016,
         microgesturesEnabled = true,
-        accentCss = '#ff3300'
+        accentCss = '#ff3300',
+        sustainedAction: XrMicrogestureAction | null = null,
+        sustainedSide: 'left' | 'right' | null = null
     ) {
         if (this.disposed || !this.app.xr?.active) return;
 
@@ -415,7 +419,9 @@ export class XrHandsVisuals {
                     dominantHand,
                     suppressDominantRay,
                     microgesturesEnabled,
-                    accentCss
+                    accentCss,
+                    sustainedAction,
+                    sustainedSide
                 );
             } else {
                 const localPos = source.getLocalPosition();
@@ -584,7 +590,9 @@ export class XrHandsVisuals {
         dominantHand: 'left' | 'right',
         suppressDominantRay: boolean,
         microgesturesEnabled: boolean,
-        accentCss: string
+        accentCss: string,
+        sustainedAction: XrMicrogestureAction | null,
+        sustainedSide: 'left' | 'right' | null
     ) {
         const hud = visual.phalanxHud;
         if (!hud) return;
@@ -600,10 +608,11 @@ export class XrHandsVisuals {
 
         const pulse = this.pulses[side];
         const isPulsing = pulse.remaining > 0 && pulse.action !== null;
+        const activeSustained = sustainedAction && sustainedSide === side ? sustainedAction : null;
         const isDominant = side === dominantHand;
         const inPosture = isDominant && !suppressDominantRay && this.isMicrogesturePosture(source, side, rigScale);
 
-        if (!isPulsing && !inPosture) {
+        if (!isPulsing && !activeSustained && !inPosture) {
             hud.entity.enabled = false;
             return;
         }
@@ -656,15 +665,16 @@ export class XrHandsVisuals {
         hud.entity.setRotation(tmpRot);
 
         const quad = hud.entity.children[0] as Entity | undefined;
-        const pulseNorm = isPulsing ? Math.min(1, pulse.remaining / PULSE_DURATION) : 0;
-        const scaleBoost = isPulsing ? 1 + pulseNorm * 0.16 : 1;
+        const activeAction = isPulsing ? pulse.action : activeSustained;
+        const pulseNorm = isPulsing ? Math.min(1, pulse.remaining / PULSE_DURATION) : (activeSustained ? 0.45 : 0);
+        const scaleBoost = activeAction ? 1 + pulseNorm * 0.16 : 1;
         quad?.setLocalScale(HUD_WORLD_W * rigScale * scaleBoost, 1, HUD_WORLD_H * rigScale * scaleBoost);
-        hud.material.opacity = isPulsing ? 0.98 : 0.85;
+        hud.material.opacity = activeAction ? 0.98 : 0.85;
 
-        const key = `${isPulsing ? pulse.action : 'idle'}|${accentCss}`;
+        const key = `${activeAction ?? 'idle'}|${accentCss}`;
         if (key !== hud.lastKey && hud.ctx) {
             hud.lastKey = key;
-            renderPhalanxHudCanvas(hud.ctx, isPulsing ? pulse.action : null, accentCss);
+            renderPhalanxHudCanvas(hud.ctx, activeAction, accentCss);
             hud.texture.upload();
         }
     }
