@@ -20,7 +20,7 @@ import {
 
 import { formatShapeSummary, parsePoiShape, type PoiShape } from '../poi-shape';
 import { normalizeXrLang, xrText, type XrLang } from './xr-prefs-cookie';
-import { getRigUp, getScaledRayOrigin } from './xr-ray-utils';
+import { getHandPalmDotUp, getRigUp, getScaledRayOrigin } from './xr-ray-utils';
 import type { XrPoiTarget } from './xr-wrist-menu';
 
 export type XrRichPoi = XrPoiTarget & {
@@ -569,8 +569,10 @@ export class XrPoiTour {
         const rigUp = getRigUp(this.cameraEntity, tmpRigUp);
 
         const activeSource = interactive ? rightSource : null;
+        const palmDotUp = activeSource?.hand ? getHandPalmDotUp(activeSource, this.cameraEntity) : null;
+        const handInverted = palmDotUp !== null && palmDotUp > 0.35;
         const triggerBtn = activeSource?.gamepad?.buttons?.[0];
-        const triggerHeld = !!activeSource?.selecting || (!!triggerBtn && (triggerBtn.pressed || triggerBtn.value > 0.5));
+        const triggerHeld = !handInverted && (!!activeSource?.selecting || (!!triggerBtn && (triggerBtn.pressed || triggerBtn.value > 0.5)));
         const clickedNow = interactive && triggerHeld && !this.wasTriggerHeld;
         this.wasTriggerHeld = interactive ? triggerHeld : false;
 

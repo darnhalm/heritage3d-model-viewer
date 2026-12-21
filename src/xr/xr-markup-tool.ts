@@ -13,7 +13,7 @@ import {
     hexToColor,
     type PoiDrawTool
 } from '../poi-shape';
-import { getScaledRayOrigin } from './xr-ray-utils';
+import { getHandPalmDotUp, getScaledRayOrigin } from './xr-ray-utils';
 import type { WalkSurfaceProbeFn } from './xr-teleport';
 import type { LiveShapeDraft } from '../viewer/poi-shape-renderer';
 
@@ -196,7 +196,9 @@ export class XrMarkupTool {
             this.app.drawLine(tmpRayOrigin, tmpRayEnd, tmpColor);
         }
 
-        const triggerHeld = !!dominantSource.selecting || isBtnPressed(dominantSource, 0);
+        const palmDotUp = dominantSource.hand ? getHandPalmDotUp(dominantSource, this.cameraEntity) : null;
+        const handInverted = palmDotUp !== null && palmDotUp > 0.35;
+        const triggerHeld = !handInverted && (!!dominantSource.selecting || isBtnPressed(dominantSource, 0));
         const triggerJustPressed = triggerHeld && !this.wasTriggerHeld;
 
         if (triggerJustPressed && hit) {

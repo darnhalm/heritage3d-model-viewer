@@ -47,3 +47,28 @@ export const getRigUp = (cameraEntity: Entity, out: Vec3): Vec3 => {
     }
     return out.normalize();
 };
+
+const PALM_LOCAL_DIR = new Vec3(0, -1, 0);
+const tmpPalmWorld = new Vec3();
+const tmpPalmRigUp = new Vec3();
+
+/**
+ * Compute `dot(palmNormalWorld, rigUp)` for a tracked WebXR hand:
+ * - `-1.0`: palm facing straight down toward the floor (natural pinch-aim / teleport posture)
+ * - `0.0`: hand held sideways / edge-on with thumb on top (Meta microgesture posture)
+ * - `+1.0`: palm facing up toward the sky / user (wrist-watch / relaxed inverted hand)
+ *
+ * Returns `null` for physical controllers or when wrist tracking is unavailable.
+ *
+ * @param source - WebXR input source.
+ * @param cameraEntity - Active XR camera entity.
+ * @returns Cosine between palm normal and rig up axis, or `null` if not a tracked hand.
+ */
+export const getHandPalmDotUp = (source: XrInputSource | null, cameraEntity: Entity): number | null => {
+    const wrist = source?.hand?.tracking ? source.hand.getJointById('wrist') : null;
+    const wristRot = wrist?.getRotation();
+    if (!wristRot) return null;
+    wristRot.transformVector(PALM_LOCAL_DIR, tmpPalmWorld);
+    getRigUp(cameraEntity, tmpPalmRigUp);
+    return tmpPalmWorld.dot(tmpPalmRigUp);
+};

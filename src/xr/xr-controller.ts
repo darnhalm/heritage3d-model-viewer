@@ -27,7 +27,7 @@ import { XrLookDownMap } from './xr-map';
 import { XrMarkupTool, type XrMarkupCallbacks } from './xr-markup-tool';
 import { XrPoiTour } from './xr-poi-tour';
 import { loadXrPrefsCookie, loadXrSceneSkyCookie, saveXrPrefsCookie, saveXrSceneSkyCookie } from './xr-prefs-cookie';
-import { getScaledRayOrigin } from './xr-ray-utils';
+import { getHandPalmDotUp, getScaledRayOrigin } from './xr-ray-utils';
 import { XrRulerTool } from './xr-ruler';
 import { XrTeleportHelper, type WalkSurfaceProbeFn } from './xr-teleport';
 import { XrComfortVignette } from './xr-vignette';
@@ -1172,21 +1172,34 @@ export class XrSessionController {
 
         // 3. Teleport:
         // - Physical controllers: hold Dominant Trigger immediately to aim, release on valid floor to jump.
-        // - Bare hands (Meta IWSDK `hand-teleport` pattern): require a deliberate pinch hold (>= 0.25 s)
-        //   before showing the teleport arc so quick pinches / casual finger touches never trigger teleport.
-        if (pointingAtMenu || pointingAtHelp || pointingAtMap || pointingAtPoi || rulerActive || markupActive || isMrTabletop) {
+        // - Bare hands: only allow pinch-teleport when the palm faces down toward the floor
+        //   (`palmDotUp < -0.38` to arm, `-0.15` hysteresis while holding) and no microgesture
+        //   walk/turn is active, plus a 0.25 s hold threshold. Sideways (microgesture) and
+        //   palm-up (inverted) hands never trigger accidental teleports.
+        const handMotionActive = this.microCruiseWalkDir !== 0 || this.microCruiseTurnDir !== 0 || this.microGlideTotalM > 0;
+        let handTeleportArmedNow = false;
+        if (pointingAtMenu || pointingAtHelp || pointingAtMap || pointingAtPoi || rulerActive || markupActive || isMrTabletop || handMotionActive) {
             this.teleport.clear();
             this.teleportCandidate = null;
             this.wasTriggerHeld = false;
             this.handPinchHoldSec = 0;
         } else {
-            const triggerHeld = isButtonPressed(dominantSource, 0);
+            const rawTriggerHeld = isButtonPressed(dominantSource, 0);
             const isBareHand = !!dominantSource?.hand;
+            let palmAllowsTeleport = true;
+            if (isBareHand) {
+                const palmDotUp = getHandPalmDotUp(dominantSource, this.opts.camera);
+                const alreadyAiming = this.handPinchHoldSec >= 0.25;
+                palmAllowsTeleport = palmDotUp !== null && palmDotUp < (alreadyAiming ? -0.15 : -0.38);
+            }
+            const triggerHeld = rawTriggerHeld && palmAllowsTeleport;
+
             if (triggerHeld && dominantSource) {
                 if (isBareHand) {
                     this.handPinchHoldSec += stepDt;
                 }
                 const teleportArmed = !isBareHand || this.handPinchHoldSec >= 0.25;
+                handTeleportArmedNow = isBareHand && teleportArmed;
                 if (teleportArmed) {
                     getScaledRayOrigin(dominantSource, this.opts.camera, tmpRayOrigin);
                     tmpRayDir.copy(dominantSource.getDirection()).normalize();
@@ -1208,7 +1221,8 @@ export class XrSessionController {
                     this.teleportCandidate = null;
                 }
             } else {
-                if (this.wasTriggerHeld && this.teleportCandidate) {
+                // Only jump when the user cleanly released the pinch (not when they turned the palm away to cancel).
+                if (this.wasTriggerHeld && this.teleportCandidate && !rawTriggerHeld) {
                     if (isGalleryWall) {
                         this.galleryWall.teleportToFloorPoint(this.opts.camera.getPosition(), this.teleportCandidate);
                     } else {
@@ -1232,8 +1246,9 @@ export class XrSessionController {
         else if (this.microCruiseWalkDir === -1) sustainedCruiseAction = 'swipe-forward';
         else if (this.microCruiseWalkDir === 1) sustainedCruiseAction = 'swipe-backward';
 
+        const suppressForTeleport = handTeleportArmedNow || (this.wasTriggerHeld && !dominantSource?.hand);
         this.hands.update(
-            pointingAtMenu || pointingAtHelp || pointingAtMap || pointingAtPoi || rulerActive || markupActive || this.wasTriggerHeld,
+            pointingAtMenu || pointingAtHelp || pointingAtMap || pointingAtPoi || rulerActive || markupActive || suppressForTeleport,
             rigScale,
             dominantHand,
             stepDt,
