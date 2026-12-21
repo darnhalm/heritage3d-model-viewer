@@ -563,12 +563,25 @@ export class XrSessionController {
                 callback: (err: Error | null) => {
                     if (!err) return;
                     const msg = String(err.message || '');
-                    if (/already started/i.test(msg) || xr.active) {
+                    if (/already started/i.test(msg)) {
                         this.pendingMode = null;
                         return;
                     }
                     if (allowLocalFallback && spaceType === XRSPACE_LOCALFLOOR && !/not allowed|user|cancel|denied/i.test(msg)) {
-                        startSession(XRSPACE_LOCAL, false);
+                        // PlayCanvas calls `session.end()` asynchronously on reference-space failure;
+                        // wait briefly for `xr.active` to clear before retrying with `XRSPACE_LOCAL`.
+                        const retry = () => {
+                            if (this.disposed || this.active || xr.active) {
+                                this.pendingMode = null;
+                                return;
+                            }
+                            startSession(XRSPACE_LOCAL, false);
+                        };
+                        if (xr.active) {
+                            window.setTimeout(retry, 180);
+                        } else {
+                            retry();
+                        }
                         return;
                     }
                     this.pendingMode = null;

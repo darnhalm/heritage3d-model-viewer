@@ -420,9 +420,6 @@ export class XrWristMenu {
             opaqueSortMode: SORTMODE_NONE,
             transparentSortMode: SORTMODE_BACK2FRONT
         });
-        // Clear 3D scene depth before rendering floating VR UI panels so panels never clip into
-        // walls while still sorting in true hardware 3D Z-order relative to each other.
-        this.layer.clearDepthBuffer = true;
         opts.app.scene.layers.pushTransparent(this.layer);
 
         const cam = opts.camera.camera;
@@ -465,10 +462,9 @@ export class XrWristMenu {
         this.material.opacityMap = this.texture;
         this.material.opacityMapChannel = 'a';
         this.material.opacity = 0.98;
-        this.material.alphaTest = 0.05;
         this.material.blendType = BLEND_NORMAL;
-        this.material.depthTest = true;
-        this.material.depthWrite = true;
+        this.material.depthTest = false;
+        this.material.depthWrite = false;
         this.material.cull = CULLFACE_NONE;
         this.material.update();
 
@@ -507,10 +503,9 @@ export class XrWristMenu {
         this.lodMaterial.opacityMap = this.lodTexture;
         this.lodMaterial.opacityMapChannel = 'a';
         this.lodMaterial.opacity = 0.98;
-        this.lodMaterial.alphaTest = 0.05;
         this.lodMaterial.blendType = BLEND_NORMAL;
-        this.lodMaterial.depthTest = true;
-        this.lodMaterial.depthWrite = true;
+        this.lodMaterial.depthTest = false;
+        this.lodMaterial.depthWrite = false;
         this.lodMaterial.cull = CULLFACE_NONE;
         this.lodMaterial.update();
 
@@ -549,10 +544,9 @@ export class XrWristMenu {
         this.markupMaterial.opacityMap = this.markupTexture;
         this.markupMaterial.opacityMapChannel = 'a';
         this.markupMaterial.opacity = 0.98;
-        this.markupMaterial.alphaTest = 0.05;
         this.markupMaterial.blendType = BLEND_NORMAL;
-        this.markupMaterial.depthTest = true;
-        this.markupMaterial.depthWrite = true;
+        this.markupMaterial.depthTest = false;
+        this.markupMaterial.depthWrite = false;
         this.markupMaterial.cull = CULLFACE_NONE;
         this.markupMaterial.update();
 

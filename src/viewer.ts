@@ -10925,9 +10925,15 @@ class Viewer {
         }
         const xrActive = !!this.xrController?.active;
         if (xrActive) {
-            this.xrController!.update(deltaTime);
-            this.poiShapeRenderer?.update();
+            // Always schedule the next stereo XR frame first so an unexpected error inside an XR helper
+            // can never freeze the headset viewport on a single stale frame.
             this.app.renderNextFrame = true;
+            try {
+                this.xrController!.update(deltaTime);
+                this.poiShapeRenderer?.update();
+            } catch (err) {
+                console.error('[XR] Frame update error:', err);
+            }
         } else {
             this.updateCameraFlyTransition(deltaTime);
             this.updatePoiObserverTransition(deltaTime);

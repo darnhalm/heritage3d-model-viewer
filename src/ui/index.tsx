@@ -93,6 +93,8 @@ class App extends React.Component<{ observer: Observer }> {
     // exact elapsed value instead of treating the playing=false change as an ordinary pause.
     private poiSeekPending: boolean = false;
 
+    private wasLeftPanelExpandedBeforeXr = false;
+
     constructor(props: { observer: Observer }) {
         super(props);
 
@@ -251,7 +253,12 @@ class App extends React.Component<{ observer: Observer }> {
                 clearTimeout(this.stateUpdateTimer);
                 this.stateUpdateTimer = null;
             }
-            this.setState(this._retrieveState());
+            const prevXr = !!this.state?.runtime?.xrActive;
+            const nextState = this._retrieveState();
+            if (!prevXr && !!nextState?.runtime?.xrActive) {
+                this.wasLeftPanelExpandedBeforeXr = !!document.getElementById('panel-left')?.classList.contains('expanded');
+            }
+            this.setState(nextState);
         };
 
         this.stateUpdateRaf = window.requestAnimationFrame(apply);
@@ -278,6 +285,15 @@ class App extends React.Component<{ observer: Observer }> {
     }
 
     componentDidUpdate(prevProps: Readonly<{ observer: Observer }>, prevState: Readonly<ObserverData>): void {
+        const prevXrActive = !!prevState?.runtime?.xrActive;
+        const currXrActive = !!this.state?.runtime?.xrActive;
+        if (prevXrActive && !currXrActive && this.wasLeftPanelExpandedBeforeXr) {
+            this.wasLeftPanelExpandedBeforeXr = false;
+            window.requestAnimationFrame(() => {
+                document.getElementById('panel-left')?.classList.add('expanded');
+            });
+        }
+
         const prevPoiList = prevState?.poi?.list ?? '[]';
         const poiList = this.state?.poi?.list ?? '[]';
         const activeId = this.state?.poi?.activeId ?? '';
@@ -516,7 +532,7 @@ class App extends React.Component<{ observer: Observer }> {
         const currentPoiIndex = activePoiIndex >= 0 ? activePoiIndex : (poiList.length > 0 ? 0 : -1);
         const currentPoi = currentPoiIndex >= 0 ? poiList[currentPoiIndex] : null;
         const xrActive = !!this.state?.runtime?.xrActive;
-        const mountLeftPanel = !(embed?.enabled && !embed?.panel);
+        const showLeftPanel = !xrActive && !(embed?.enabled && !embed?.panel);
         const activePopup = this.state.ui.active;
         const showViewerBackdrop = this.state.scene.nodes !== '[]' && (activePopup === 'info' || activePopup === 'view');
         const showLoadControls = !embed?.enabled && (this.state?.ui?.cta ?? true);
@@ -539,8 +555,8 @@ class App extends React.Component<{ observer: Observer }> {
             rgbToCssColor(this.state.skybox.backgroundColor) :
             DEFAULT_LOADING_BACKGROUND_COLOR;
         return <div id="application-container" className={showViewerBackdrop ? 'has-viewer-backdrop' : undefined}>
-            {mountLeftPanel && (
-                <Container id="panel-left" width={32} flex resizable='right' resizeMin={220} resizeMax={800} hidden={xrActive}>
+            {showLeftPanel && (
+                <Container id="panel-left" width={32} flex resizable='right' resizeMin={220} resizeMax={800}>
                     <div className="header" style={{ display: 'none' }}>
                         <div id="title">
                             <div>HERITAGE3D Viewer v1.0</div>

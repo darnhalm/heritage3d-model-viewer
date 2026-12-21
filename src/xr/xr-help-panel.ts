@@ -445,10 +445,9 @@ export class XrHelpPanel {
         this.material.opacityMap = this.texture;
         this.material.opacityMapChannel = 'a';
         this.material.opacity = 0.98;
-        this.material.alphaTest = 0.05;
         this.material.blendType = BLEND_NORMAL;
-        this.material.depthTest = true;
-        this.material.depthWrite = true;
+        this.material.depthTest = false;
+        this.material.depthWrite = false;
         this.material.cull = CULLFACE_NONE;
         this.material.update();
 
