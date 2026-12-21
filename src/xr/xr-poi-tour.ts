@@ -18,6 +18,7 @@ import {
     type XrInputSource
 } from 'playcanvas';
 
+import { formatShapeSummary, parsePoiShape, type PoiShape } from '../poi-shape';
 import { normalizeXrLang, xrText, type XrLang } from './xr-prefs-cookie';
 import { getRigUp, getScaledRayOrigin } from './xr-ray-utils';
 import type { XrPoiTarget } from './xr-wrist-menu';
@@ -28,6 +29,7 @@ export type XrRichPoi = XrPoiTarget & {
     description: string;
     color: string;
     isTeleport: boolean;
+    shape?: PoiShape;
 };
 
 const PIN_CANVAS_SIZE = 160;
@@ -921,7 +923,8 @@ export class XrPoiTour {
                 const title = typeof item.title === 'string' && item.title.trim() ? item.title.trim() : `POI ${num}`;
                 const description = typeof item.description === 'string' ? item.description : '';
                 const color = typeof item.color === 'string' && item.color.trim() ? item.color.trim() : '#f59e0b';
-                const teleport = isTeleportPoi(color, description);
+                const shape = parsePoiShape(item.shape) ?? undefined;
+                const teleport = !shape && isTeleportPoi(color, description);
 
                 const poi: XrRichPoi = {
                     id: String(item.id ?? i),
@@ -932,7 +935,8 @@ export class XrPoiTour {
                     color,
                     isTeleport: teleport,
                     position: pos,
-                    lookAt: parseVec3Like(camObj?.focus)
+                    lookAt: parseVec3Like(camObj?.focus),
+                    ...(shape ? { shape } : {})
                 };
                 this.pois.push(poi);
 
@@ -1142,7 +1146,9 @@ export class XrPoiTour {
         ctx.fillStyle = TEXT_PRIMARY;
         ctx.textAlign = 'left';
         const textX = 34 + badgeW;
-        ctx.fillText(truncateText(ctx, poi.title, TOOLTIP_W - textX - 24), textX, 45);
+        const metrics = poi.shape ? formatShapeSummary(poi.shape, lang) : '';
+        const tooltipLabel = metrics ? `${poi.title} (${metrics})` : poi.title;
+        ctx.fillText(truncateText(ctx, tooltipLabel, TOOLTIP_W - textX - 24), textX, 45);
     }
 
     private releaseCachedImage(entry: CachedImage) {

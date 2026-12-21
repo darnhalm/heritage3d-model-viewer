@@ -518,6 +518,8 @@ class SettingsService {
         o.set('dimensionBox.center', [0, 0, 0]);
         o.set('dimensionBox.rotation', [0, 0, 0]);
         o.set('poi.enabled', false);
+        o.set('poi.drawTool', 'pin');
+        o.set('poi.draftCount', 0);
         o.set('poi.list', '[]');
         this.onMeasurementReset();
         this.resetMaterialOverrides();

@@ -24,6 +24,7 @@ import { GALLERY_DARK_STUDIO_CLEAR_COLOR, XrGalleryWall, type GalleryWallInfo } 
 import { XrHandsVisuals } from './xr-hands';
 import { XrHelpPanel } from './xr-help-panel';
 import { XrLookDownMap } from './xr-map';
+import { XrMarkupTool, type XrMarkupCallbacks } from './xr-markup-tool';
 import { XrPoiTour } from './xr-poi-tour';
 import { loadXrPrefsCookie, loadXrSceneSkyCookie, saveXrPrefsCookie, saveXrSceneSkyCookie } from './xr-prefs-cookie';
 import { getScaledRayOrigin } from './xr-ray-utils';
@@ -47,6 +48,7 @@ type XrControllerOptions = {
     getCoarsestTileEntities?: () => Entity[];
     getGalleryWallInfo?: () => GalleryWallInfo | null;
     switchRepresentation?: (id: string) => void;
+    markupCallbacks?: XrMarkupCallbacks;
     onSessionStart: (mode: XrSessionMode) => void;
     onSessionEnd: () => void;
     onError: (message: string) => void;
@@ -282,6 +284,8 @@ export class XrSessionController {
 
     private readonly ruler: XrRulerTool;
 
+    private readonly markup: XrMarkupTool;
+
     private readonly lookDownMap: XrLookDownMap;
 
     private readonly poiTour: XrPoiTour;
@@ -346,6 +350,17 @@ export class XrSessionController {
         this.opts = opts;
         this.hands = new XrHandsVisuals(opts.app, opts.camera);
         this.ruler = new XrRulerTool(opts.app, opts.observer, opts.camera);
+        this.markup = new XrMarkupTool(
+            opts.app,
+            opts.observer,
+            opts.camera,
+            opts.markupCallbacks ?? {
+                onDraftChange: () => {},
+                onAddPin: () => {},
+                onCommitShape: () => {},
+                onUndoLast: () => {}
+            }
+        );
         this.lookDownMap = new XrLookDownMap(
             opts.app,
             opts.observer,
@@ -401,8 +416,23 @@ export class XrSessionController {
             onSkyBackgroundChanged: () => this.syncVrSkyClearColor(),
             isRulerActive: () => this.ruler.active,
             hasRulerMeasurement: () => this.ruler.hasMeasurement,
-            onToggleRuler: () => this.ruler.setActive(!this.ruler.active),
+            onToggleRuler: () => {
+                const next = !this.ruler.active;
+                if (next) this.markup.setActive(false);
+                this.ruler.setActive(next);
+            },
             onClearRuler: () => this.ruler.clearMeasurement(),
+            isMarkupActive: () => this.markup.active,
+            getMarkupDraftCount: () => this.markup.draftPointCount,
+            onToggleMarkup: () => {
+                const next = !this.markup.active;
+                if (next) this.ruler.setActive(false);
+                this.markup.setActive(next);
+            },
+            onSetMarkupTool: tool => this.markup.setTool(tool),
+            onSetMarkupColor: hex => this.markup.setColor(hex),
+            onFinishMarkup: () => this.markup.finishDraft(),
+            onUndoMarkup: () => this.markup.undo(),
             isMapEnabled: () => this.lookDownMap.active,
             onToggleMap: () => {
                 this.lookDownMap.setActive(!this.lookDownMap.active);
@@ -476,6 +506,7 @@ export class XrSessionController {
             const galleryInfo = mode === 'vr' ? (this.opts.getGalleryWallInfo?.() ?? null) : null;
             this.hands.syncExisting();
             this.ruler.reset();
+            this.markup.reset();
             if (!galleryInfo) {
                 this.lookDownMap.prepare(this.opts.getSceneBounds());
             }
@@ -522,6 +553,7 @@ export class XrSessionController {
             this.teleport.clear();
             this.hands.clear();
             this.ruler.reset();
+            this.markup.reset();
             this.lookDownMap.reset();
             this.poiTour.hide();
             this.helpPanel.close();
@@ -1056,9 +1088,18 @@ export class XrSessionController {
             surfaceProbe
         );
 
+        // 2c2. 3D/2D VR Surface Markup tool (Pin / Freehand Stroke / Polygon Area -> shared poi.list).
+        const markupActive = this.markup.update(
+            dominantSource,
+            pointingAtMenu || pointingAtHelp || rulerActive,
+            rigScale,
+            maxRulerDist,
+            surfaceProbe
+        );
+
         // 2d. Indiana Jones-style look-down field map in VR (interactive POI teleport; hidden in Gallery Wall mode).
         const pointingAtMap = this.lookDownMap.update(
-            this.activeMode === 'vr' && !isGalleryWall && !pointingAtMenu && !pointingAtHelp,
+            this.activeMode === 'vr' && !isGalleryWall && !pointingAtMenu && !pointingAtHelp && !markupActive,
             dominantSource,
             metersPerSceneUnit,
             rigScale,
@@ -1068,14 +1109,14 @@ export class XrSessionController {
         // 2e. 3D VR POI Tour markers (purple = teleport, other colors = Markdown info card).
         const showPois = this.opts.observer.get('xr.showPois') !== false;
         const pointingAtPoi = this.poiTour.update(
-            this.activeMode === 'vr' && showPois && !pointingAtMenu && !pointingAtHelp && !pointingAtMap && !rulerActive && !isMrTabletop,
+            this.activeMode === 'vr' && showPois && !pointingAtMenu && !pointingAtHelp && !pointingAtMap && !rulerActive && !markupActive && !isMrTabletop,
             dominantSource,
             rigScale
         );
 
         // 3. Teleport (hold Dominant Trigger to aim, release on valid floor to jump).
-        // Suppressed while aiming at any 2D panel, look-down map, POI tour, using the 3D ruler, or in MR tabletop.
-        if (pointingAtMenu || pointingAtHelp || pointingAtMap || pointingAtPoi || rulerActive || isMrTabletop) {
+        // Suppressed while aiming at any 2D panel, look-down map, POI tour, using the 3D ruler/markup, or in MR tabletop.
+        if (pointingAtMenu || pointingAtHelp || pointingAtMap || pointingAtPoi || rulerActive || markupActive || isMrTabletop) {
             this.teleport.clear();
             this.teleportCandidate = null;
             this.wasTriggerHeld = false;
@@ -1114,7 +1155,7 @@ export class XrSessionController {
 
         // 4. Controller & hand-tracking visuals (official WebXR Input Profiles + fallback).
         this.hands.update(
-            pointingAtMenu || pointingAtHelp || pointingAtMap || pointingAtPoi || rulerActive || this.wasTriggerHeld,
+            pointingAtMenu || pointingAtHelp || pointingAtMap || pointingAtPoi || rulerActive || markupActive || this.wasTriggerHeld,
             rigScale,
             dominantHand
         );
@@ -1274,6 +1315,7 @@ export class XrSessionController {
         this.xrPrefObserverHandle?.unbind();
         this.hands.destroy();
         this.ruler.destroy();
+        this.markup.destroy();
         this.lookDownMap.destroy();
         this.poiTour.destroy();
         this.helpPanel.destroy();

@@ -405,6 +405,9 @@ const observerData: ObserverData = {
         enabled: false,
         activeId: '',
         list: '[]',
+        drawTool: 'pin',
+        drawColor: '#ef4444',
+        draftCount: 0,
         timeline: {
             fps: 30
         }

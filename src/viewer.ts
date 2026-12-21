@@ -156,6 +156,7 @@ import { MeasurementController, PoiController, SelectionController, MicrophoneCo
 import { CachedMeshGeometry, getCachedMeshGeometry, intersectMeshTriangles, intersectMeshTrianglesDetailed } from './viewer/controllers/mesh-raycast';
 import { WalkPlacementController } from './viewer/controllers/walk-placement-controller';
 import { OrthoCanvas } from './viewer/ortho-canvas';
+import { PoiShapeRenderer } from './viewer/poi-shape-renderer';
 import { SettingsService } from './viewer/settings-service';
 import { SurfaceFocus } from './viewer/surface-focus';
 import { TileClipBounds } from './viewer/tile-clip-bounds';
@@ -1280,6 +1281,8 @@ class Viewer {
 
     poiController: PoiController;
 
+    private poiShapeRenderer: PoiShapeRenderer;
+
     selectionController: SelectionController;
 
     surfacePivotController: SurfacePivotController;
@@ -2244,6 +2247,18 @@ class Viewer {
             getPickRay: this.getPickRay.bind(this),
             renderNextFrame: this.renderNextFrame.bind(this)
         });
+        this.poiShapeRenderer = new PoiShapeRenderer(
+            this.app,
+            this.observer,
+            () => {
+                if (this.xrController?.active) {
+                    return Math.max(1e-4, this.vrOrigin.getLocalScale().x);
+                }
+                const bounds = this.tileManager ? this.tileManager.bounds : this.dynamicSceneBounds;
+                const radius = bounds?.halfExtents.length() ?? 1;
+                return Math.max(0.05, Math.min(20, radius * 0.15));
+            }
+        );
         this.poiController = new PoiController({
             canvas: this.canvas,
             observer: this.observer,
@@ -2277,6 +2292,13 @@ class Viewer {
                 };
             },
             applyCameraView: (view, duration, onComplete) => this.applyPoiCameraView(view, duration, onComplete),
+            getMetersPerSceneUnit: () => {
+                const unitScale = Number(this.observer.get('measure.unitScale') ?? 1);
+                return Number.isFinite(unitScale) && unitScale > 0 ? unitScale : 1;
+            },
+            getSurfaceNormal2d: () => this.orthoCanvas?.getGalleryInfo().normal ?? null,
+            worldToScreen: point => this.fragmentWorldToCssScreen(point),
+            onDraftChange: draft => this.poiShapeRenderer.setDraft(draft),
             renderNextFrame: this.renderNextFrame.bind(this)
         });
         this.scaleBar = new ScaleBar(this.canvas.parentElement ?? document.body);
@@ -2380,6 +2402,31 @@ class Viewer {
             getGalleryWallInfo: () => this.orthoCanvas?.getGalleryInfo() ?? null,
             switchRepresentation: (id: string) => {
                 this.switchRepresentation(id).catch(() => {});
+            },
+            markupCallbacks: {
+                onDraftChange: draft => this.poiShapeRenderer.setDraft(draft),
+                onAddPin: (point, normal, color) => {
+                    const headPos = this.camera.getPosition();
+                    const camView = {
+                        position: [headPos.x, headPos.y, headPos.z] as [number, number, number],
+                        focus: [point.x, point.y, point.z] as [number, number, number],
+                        fov: 50
+                    };
+                    this.poiController?.addPoiAtWorldPoint(point, normal, color, camView);
+                },
+                onCommitShape: (kind, points, normals, color) => {
+                    const headPos = this.camera.getPosition();
+                    const last = points[Math.floor(points.length * 0.5)] ?? points[0];
+                    const camView = last ? {
+                        position: [headPos.x, headPos.y, headPos.z] as [number, number, number],
+                        focus: [last.x, last.y, last.z] as [number, number, number],
+                        fov: 50
+                    } : undefined;
+                    this.poiController?.commitShapeAsPoi(kind, points, normals, color, camView);
+                },
+                onUndoLast: () => {
+                    this.poiController?.removeLastPoi();
+                }
             },
             onSessionStart: () => {
                 this.savedCameraControlsEnabledBeforeXr = this.cameraControls.enabled;
@@ -2958,6 +3005,7 @@ class Viewer {
         this.scaleBar = null;
         this.measurementController?.dispose?.();
         this.poiController?.dispose?.();
+        this.poiShapeRenderer?.destroy?.();
         this.selectionController?.dispose?.();
         this.surfacePivotController?.dispose?.();
         this.walkPlacementController?.dispose();
@@ -3229,6 +3277,14 @@ class Viewer {
 
     removePoi(id: string) {
         this.poiController?.removePoi(id);
+    }
+
+    finishPoiShape() {
+        this.poiController?.finishActiveShape();
+    }
+
+    cancelPoiShape() {
+        this.poiController?.cancelActiveShape();
     }
 
     updatePoiTitle(id: string, title: string) {
@@ -9502,7 +9558,8 @@ class Viewer {
         };
         this.orthoCanvas = new OrthoCanvas(this.canvas, this.camera, manager.orthoProfile,
             manager.getSourceToWorldTransform(), manager.bounds.center, () => this.renderNextFrame(),
-            () => this.cameraControls.enabled && !this.observer.get('measure.enabled') && !this.observer.get('fragment.selecting'),
+            () => this.cameraControls.enabled && !this.observer.get('measure.enabled') && !this.observer.get('fragment.selecting') &&
+                !(this.observer.get('poi.enabled') && this.observer.get('poi.drawTool') === 'stroke'),
             publishView);
         publishView();
         this.picker.planePick = (x, y) => this.orthoCanvas?.pick(x, y) ?? null;
@@ -10857,6 +10914,7 @@ class Viewer {
         const xrActive = !!this.xrController?.active;
         if (xrActive) {
             this.xrController!.update(deltaTime);
+            this.poiShapeRenderer?.update();
             this.app.renderNextFrame = true;
         } else {
             this.updateCameraFlyTransition(deltaTime);
@@ -11836,6 +11894,7 @@ class Viewer {
         this.debugMeasure.update();
         this.measurementController.updateOverlay((point: Vec3) => this.fragmentWorldToCssScreen(point));
         this.poiController.updateOverlay((point: Vec3) => this.fragmentWorldToCssScreen(point));
+        this.poiShapeRenderer?.update();
         this.microphoneController?.updateOverlay((point: Vec3) => this.fragmentWorldToCssScreen(point));
         this.updateScaleBar();
 

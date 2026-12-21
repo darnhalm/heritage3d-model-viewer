@@ -19,6 +19,7 @@ import {
 } from 'playcanvas';
 
 import { lodColorCss, lodContrastTextColor } from '../lod-palette';
+import { DEFAULT_MARKUP_COLOR, POI_MARKUP_COLORS, type PoiDrawTool } from '../poi-shape';
 import type { XrSessionMode } from './xr-controller';
 import { nextXrLang, normalizeXrLang, xrLangBadge, xrText, type XrDominantHand, type XrLang } from './xr-prefs-cookie';
 import { getRigUp, getScaledRayOrigin } from './xr-ray-utils';
@@ -43,6 +44,13 @@ type XrWristMenuOptions = {
     hasRulerMeasurement: () => boolean;
     onToggleRuler: () => void;
     onClearRuler: () => void;
+    isMarkupActive: () => boolean;
+    getMarkupDraftCount: () => number;
+    onToggleMarkup: () => void;
+    onSetMarkupTool: (tool: PoiDrawTool) => void;
+    onSetMarkupColor: (hex: string) => void;
+    onFinishMarkup: () => void;
+    onUndoMarkup: () => void;
     isMapEnabled: () => boolean;
     onToggleMap: () => void;
     isMrTabletop: () => boolean;
@@ -70,6 +78,10 @@ type MenuStateSnapshot = {
     mrTabletop: boolean;
     rulerActive: boolean;
     hasRulerMeasurement: boolean;
+    markupActive: boolean;
+    markupTool: PoiDrawTool;
+    markupColor: string;
+    markupDraftCount: number;
     mapEnabled: boolean;
     isTileset: boolean;
     showLodStrip: boolean;
@@ -166,7 +178,7 @@ const getIconPath = (name: IconName): Path2D => {
 };
 
 const CANVAS_W = 720;
-const CANVAS_H = 1120;
+const CANVAS_H = 1220;
 const LOD_DOCK_W = 720;
 const LOD_DOCK_H = 312;
 const WRIST_WIDTH_M = 0.205;
@@ -1081,6 +1093,12 @@ export class XrWristMenu {
             mrTabletop: this.opts.isMrTabletop(),
             rulerActive: this.opts.isRulerActive(),
             hasRulerMeasurement: this.opts.hasRulerMeasurement(),
+            markupActive: this.opts.isMarkupActive(),
+            markupTool: obs.get('poi.drawTool') === 'stroke' ?
+                'stroke' :
+                (obs.get('poi.drawTool') === 'polygon' ? 'polygon' : 'pin'),
+            markupColor: String(obs.get('poi.drawColor') || DEFAULT_MARKUP_COLOR),
+            markupDraftCount: this.opts.getMarkupDraftCount(),
             mapEnabled: this.opts.isMapEnabled(),
             isTileset: Boolean(obs.get('scene.isTileset')),
             showLodStrip: this.showLodStrip,
@@ -1339,6 +1357,77 @@ export class XrWristMenu {
         );
 
         y += tileH + 12;
+
+        // Active Markup Bar (shown right below top tiles whenever VR Markup is enabled).
+        if (s.markupActive) {
+            y = this.drawSectionLabel(ctx, padX, y, tr('РАЗМЕТКА ПО ПОВЕРХНОСТИ', 'SURFACE MARKUP', '表面标注'));
+
+            const toolGap = 8;
+            const toolW = (rowW - toolGap * 2) / 3;
+            const tools: Array<{ id: PoiDrawTool; label: string }> = [
+                { id: 'pin', label: tr('Точка', 'Pin', '标记点') },
+                { id: 'stroke', label: tr('Карандаш', 'Draw', '画笔') },
+                { id: 'polygon', label: tr('Область', 'Area', '区域') }
+            ];
+            tools.forEach((item, i) => {
+                const bx = padX + i * (toolW + toolGap);
+                const id = `markup-tool-${item.id}`;
+                this.drawChipButton(ctx, id, bx, y, toolW, 42, item.label, s.markupTool === item.id, s.accent, undefined, 17);
+                this.hitboxes.push({
+                    id,
+                    x: bx,
+                    y,
+                    w: toolW,
+                    h: 42,
+                    onClick: () => this.opts.onSetMarkupTool(item.id)
+                });
+            });
+            y += 48;
+
+            // Color swatches + Close Area (when polygon has >= 3 pts) + Undo.
+            const swatchSize = 36;
+            const swatchGap = 10;
+            POI_MARKUP_COLORS.forEach((preset, i) => {
+                const sx = padX + i * (swatchSize + swatchGap);
+                const sy = y + 3;
+                const active = s.markupColor.toLowerCase() === preset.hex;
+                const id = `markup-col-${i}`;
+                const hovered = this.hoveredId === id;
+                ctx.save();
+                ctx.beginPath();
+                ctx.arc(sx + swatchSize * 0.5, sy + swatchSize * 0.5, swatchSize * 0.5, 0, Math.PI * 2);
+                ctx.fillStyle = preset.hex;
+                ctx.fill();
+                if (active || hovered) {
+                    ctx.lineWidth = active ? 4 : 2;
+                    ctx.strokeStyle = '#ffffff';
+                    ctx.stroke();
+                }
+                ctx.restore();
+                this.hitboxes.push({
+                    id,
+                    x: sx,
+                    y: sy,
+                    w: swatchSize,
+                    h: swatchSize,
+                    onClick: () => this.opts.onSetMarkupColor(preset.hex)
+                });
+            });
+
+            const rightX = padX + POI_MARKUP_COLORS.length * (swatchSize + swatchGap) + 8;
+            const rightW = padX + rowW - rightX;
+            if (s.markupTool === 'polygon' && s.markupDraftCount >= 3) {
+                const halfW = (rightW - 8) * 0.5;
+                this.drawChipButton(ctx, 'markup-finish', rightX, y, halfW, 42, tr('Замкнуть', 'Close', '闭合'), true, s.accent, undefined, 15);
+                this.hitboxes.push({ id: 'markup-finish', x: rightX, y, w: halfW, h: 42, onClick: () => this.opts.onFinishMarkup() });
+                this.drawChipButton(ctx, 'markup-undo', rightX + halfW + 8, y, halfW, 42, tr('Отмена', 'Undo', '撤销'), false, s.accent, undefined, 15);
+                this.hitboxes.push({ id: 'markup-undo', x: rightX + halfW + 8, y, w: halfW, h: 42, onClick: () => this.opts.onUndoMarkup() });
+            } else {
+                this.drawChipButton(ctx, 'markup-undo', rightX, y, rightW, 42, tr('Отменить последн.', 'Undo Last', '撤销上一步'), false, s.accent, undefined, 15);
+                this.hitboxes.push({ id: 'markup-undo', x: rightX, y, w: rightW, h: 42, onClick: () => this.opts.onUndoMarkup() });
+            }
+            y += 52;
+        }
 
         // Priority Section: Layers / Model Representations & Texture Variants (both 3D & 2D GeoTIFFs).
         const hasReps = s.representations.length > 1 && !!this.opts.onSwitchRepresentation;
@@ -1699,14 +1788,31 @@ export class XrWristMenu {
             }
         }
 
-        // Section 3: 3D Tour Points of Interest.
+        // Section 3: Surface Markup & 3D Tour Points of Interest.
         const hasPois = s.pois.length > 0;
 
-        if (hasPois && y < CANVAS_H - 150) {
+        if (y < CANVAS_H - 145) {
             y += 4;
-            y = this.drawSectionLabel(ctx, padX, y, tr('ТОЧКИ ТУРА', 'TOUR POI', '导览兴趣点'));
+            y = this.drawSectionLabel(ctx, padX, y, tr('РАЗМЕТКА И POI', 'MARKUP & POI', '标注与兴趣点'));
 
-            if (y < CANVAS_H - 138) {
+            if (y < CANVAS_H - 135) {
+                this.drawSwitchRow(
+                    ctx,
+                    'markup-toggle',
+                    padX,
+                    y,
+                    rowW,
+                    rowH,
+                    'poi',
+                    tr('Разметка модели', 'Surface Markup', '模型标注'),
+                    s.markupActive,
+                    s.accent,
+                    () => this.opts.onToggleMarkup()
+                );
+                y += rowH + gap;
+            }
+
+            if (hasPois && y < CANVAS_H - 135) {
                 this.drawSwitchRow(
                     ctx,
                     'show-pois',
@@ -1723,7 +1829,7 @@ export class XrWristMenu {
                 y += rowH + gap;
             }
 
-            if (y < CANVAS_H - 138) {
+            if (hasPois && y < CANVAS_H - 135) {
                 const idx = Math.max(0, s.pois.findIndex(p => p.id === s.activePoiId));
                 const current = s.pois[idx] ?? s.pois[0];
                 this.drawCycleRow(

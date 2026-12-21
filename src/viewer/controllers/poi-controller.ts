@@ -6,6 +6,17 @@ import { t } from '../../i18n/translations';
 import { Picker } from '../../picker';
 import { DEFAULT_POI_DURATION_SECONDS, DEFAULT_POI_HOLD_TIME_SECONDS } from '../../poi-defaults';
 import { renderPoiMarkdown } from '../../poi-markdown';
+import {
+    computeShapeAnchor,
+    computeShapeMetrics,
+    DEFAULT_MARKUP_COLOR,
+    formatShapeSummary,
+    parsePoiShape,
+    simplifySurfaceStroke,
+    type PoiDrawTool,
+    type PoiShape
+} from '../../poi-shape';
+import type { LiveShapeDraft } from '../poi-shape-renderer';
 
 const POI_CLICK_DRAG_THRESHOLD = 5;
 const POI_MARKER_HIT_RADIUS = 18;
@@ -36,6 +47,7 @@ type PoiEntry = {
     };
     position: [number, number, number];
     normal: [number, number, number];
+    shape?: PoiShape;
 };
 
 type PoiControllerArgs = {
@@ -46,6 +58,10 @@ type PoiControllerArgs = {
     getPickRay: (x: number, y: number) => { origin: Vec3; direction: Vec3 };
     getCameraView: () => { position: [number, number, number]; focus: [number, number, number]; fov?: number } | null;
     applyCameraView: (view: { position: [number, number, number]; focus: [number, number, number]; fov?: number }, duration?: number, onComplete?: () => void) => void;
+    getMetersPerSceneUnit?: () => number;
+    getSurfaceNormal2d?: () => Vec3 | null;
+    worldToScreen?: (point: Vec3) => Vec3;
+    onDraftChange?: (draft: LiveShapeDraft | null) => void;
     renderNextFrame: () => void;
 };
 
@@ -64,7 +80,25 @@ class PoiController {
 
     private applyCameraView: (view: { position: [number, number, number]; focus: [number, number, number]; fov?: number }, duration?: number, onComplete?: () => void) => void;
 
+    private getMetersPerSceneUnit?: () => number;
+
+    private getSurfaceNormal2d?: () => Vec3 | null;
+
+    private worldToScreen?: (point: Vec3) => Vec3;
+
+    private onDraftChange?: (draft: LiveShapeDraft | null) => void;
+
     private renderNextFrame: () => void;
+
+    private draft: LiveShapeDraft | null = null;
+
+    private drawingStroke = false;
+
+    private onDblClick: ((event: MouseEvent) => void) | null = null;
+
+    private onKeyDown: ((event: KeyboardEvent) => void) | null = null;
+
+    private onPointerDownCapture: ((event: PointerEvent) => void) | null = null;
 
     private poiClickDown: { clientX: number; clientY: number; canvasX: number; canvasY: number } | null = null;
 
@@ -122,15 +156,47 @@ class PoiController {
         this.getPickRay = args.getPickRay;
         this.getCameraView = args.getCameraView;
         this.applyCameraView = args.applyCameraView;
+        this.getMetersPerSceneUnit = args.getMetersPerSceneUnit;
+        this.getSurfaceNormal2d = args.getSurfaceNormal2d;
+        this.worldToScreen = args.worldToScreen;
+        this.onDraftChange = args.onDraftChange;
         this.renderNextFrame = args.renderNextFrame;
         this.initOverlay();
         this.bindEvents();
         this.observer.on('poi.enabled:set', () => {
             if (this.observer.get('poi.enabled')) {
                 this.pulseUntil = Date.now() + 650;
+            } else {
+                this.cancelActiveShape();
             }
             this.renderNextFrame();
         });
+        this.observer.on('poi.drawTool:set', () => {
+            this.cancelActiveShape();
+        });
+        this.observer.on('poi.drawColor:set', () => {
+            if (this.draft) {
+                this.draft.color = this.getDrawColor();
+                this.emitDraft();
+            }
+        });
+    }
+
+    private getDrawTool(): PoiDrawTool {
+        const raw = this.observer.get('poi.drawTool');
+        if (raw === 'stroke' || raw === 'polygon') return raw;
+        return 'pin';
+    }
+
+    private getDrawColor(): string {
+        const raw = String(this.observer.get('poi.drawColor') ?? '').trim();
+        return /^#[0-9a-f]{6}$/i.test(raw) ? raw : DEFAULT_MARKUP_COLOR;
+    }
+
+    private emitDraft() {
+        this.observer.set('poi.draftCount', this.draft ? this.draft.points.length : 0);
+        this.onDraftChange?.(this.draft);
+        this.renderNextFrame();
     }
 
     private shouldShowOverlay(poiCount: number) {
@@ -184,19 +250,41 @@ class PoiController {
             const rect = this.canvas.getBoundingClientRect();
             const canvasX = event.clientX - rect.left;
             const canvasY = event.clientY - rect.top;
-            const grabbedPoiId = this.findPoiNearScreenPoint(canvasX, canvasY);
-            if (grabbedPoiId) {
-                this.draggingPoiId = grabbedPoiId;
-                // Select in list immediately — event.preventDefault() below will
-                // suppress the subsequent click event in most browsers.
-                this.setActivePoi(grabbedPoiId);
-                this.poiIsPotentialClick = false;
-                this.poiClickDown = null;
-                event.preventDefault();
-                return;
+            const tool = this.getDrawTool();
+
+            if (tool === 'pin') {
+                const grabbedPoiId = this.findPoiNearScreenPoint(canvasX, canvasY);
+                if (grabbedPoiId) {
+                    this.draggingPoiId = grabbedPoiId;
+                    // Select in list immediately — event.preventDefault() below will
+                    // suppress the subsequent click event in most browsers.
+                    this.setActivePoi(grabbedPoiId);
+                    this.poiIsPotentialClick = false;
+                    this.poiClickDown = null;
+                    event.preventDefault();
+                    return;
+                }
             }
 
             if (event.target !== this.canvas) return;
+
+            if (tool === 'stroke' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
+                const hit = this.pickSurfaceSync(canvasX, canvasY);
+                if (hit) {
+                    this.drawingStroke = true;
+                    this.draft = {
+                        kind: 'stroke',
+                        color: this.getDrawColor(),
+                        points: [hit.point],
+                        normals: [hit.normal]
+                    };
+                    this.emitDraft();
+                    event.preventDefault();
+                    event.stopPropagation();
+                    return;
+                }
+            }
+
             this.poiClickDown = {
                 clientX: event.clientX,
                 clientY: event.clientY,
@@ -207,9 +295,33 @@ class PoiController {
         };
 
         this.onMouseMove = (event: MouseEvent) => {
+            const rect = this.canvas.getBoundingClientRect();
+            const canvasX = event.clientX - rect.left;
+            const canvasY = event.clientY - rect.top;
+
+            if (this.drawingStroke && this.draft) {
+                const hit = this.pickSurfaceSync(canvasX, canvasY);
+                if (hit) {
+                    const last = this.draft.points[this.draft.points.length - 1];
+                    const minStep = Math.max(0.002, (hit.t || 1) * 0.003);
+                    if (!last || last.distance(hit.point) >= minStep) {
+                        this.draft.points.push(hit.point);
+                        this.draft.normals.push(hit.normal);
+                        this.emitDraft();
+                    }
+                }
+                return;
+            }
+
+            if (this.draft?.kind === 'polygon' && this.observer.get('poi.enabled')) {
+                const hit = this.pickSurfaceSync(canvasX, canvasY);
+                this.draft.previewPoint = hit?.point ?? null;
+                this.draft.previewNormal = hit?.normal ?? null;
+                this.emitDraft();
+            }
+
             if (this.draggingPoiId) {
-                const rect = this.canvas.getBoundingClientRect();
-                this.movePoiTo(this.draggingPoiId, event.clientX - rect.left, event.clientY - rect.top).catch(() => {});
+                this.movePoiTo(this.draggingPoiId, canvasX, canvasY).catch(() => {});
                 return;
             }
             if (!this.poiIsPotentialClick || !this.poiClickDown) return;
@@ -222,23 +334,82 @@ class PoiController {
 
         this.onMouseUp = (event: MouseEvent) => {
             if (event.button !== 0) return;
+            if (this.drawingStroke) {
+                this.drawingStroke = false;
+                this.finishActiveShape();
+                return;
+            }
             if (this.draggingPoiId) {
                 this.draggingPoiId = null;
                 this.renderNextFrame();
             }
             if (this.poiIsPotentialClick && this.poiClickDown && this.observer.get('poi.enabled') && !this.observer.get('measure.enabled')) {
-                this.addPoiAt(this.poiClickDown.canvasX, this.poiClickDown.canvasY).catch(() => {});
+                const tool = this.getDrawTool();
+                if (tool === 'polygon') {
+                    this.addPolygonVertexAt(this.poiClickDown.canvasX, this.poiClickDown.canvasY).catch(() => {});
+                } else if (tool === 'pin') {
+                    this.addPoiAt(this.poiClickDown.canvasX, this.poiClickDown.canvasY).catch(() => {});
+                }
             }
             this.poiIsPotentialClick = false;
             this.poiClickDown = null;
         };
 
+        this.onDblClick = (event: MouseEvent) => {
+            if (event.target !== this.canvas) return;
+            if (!this.observer.get('poi.enabled') || this.getDrawTool() !== 'polygon') return;
+            if (this.draft?.kind === 'polygon' && this.draft.points.length >= 3) {
+                event.preventDefault();
+                event.stopPropagation();
+                this.finishActiveShape();
+            }
+        };
+
+        this.onKeyDown = (event: KeyboardEvent) => {
+            if (!this.draft || !this.observer.get('poi.enabled')) return;
+            const target = event.target as HTMLElement | null;
+            if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                this.cancelActiveShape();
+            } else if (event.key === 'Enter' && this.draft.kind === 'polygon' && this.draft.points.length >= 3) {
+                event.preventDefault();
+                this.finishActiveShape();
+            } else if (event.key === 'Backspace' && this.draft.kind === 'polygon' && this.draft.points.length > 0) {
+                event.preventDefault();
+                this.draft.points.pop();
+                this.draft.normals.pop();
+                if (this.draft.points.length === 0) {
+                    this.draft = null;
+                }
+                this.emitDraft();
+            }
+        };
+
+        this.onPointerDownCapture = (event: PointerEvent) => {
+            if (event.button !== 0 || event.target !== this.canvas) return;
+            if (!this.observer.get('poi.enabled') || this.observer.get('measure.enabled')) return;
+            if (this.getDrawTool() !== 'stroke') return;
+            if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+            // Block CameraControls / OrthoCanvas left-drag orbit/pan while drawing a freehand stroke.
+            event.stopPropagation();
+        };
+
+        document.addEventListener('pointerdown', this.onPointerDownCapture, true);
         document.addEventListener('mousedown', this.onMouseDown, true);
         document.addEventListener('mousemove', this.onMouseMove);
         document.addEventListener('mouseup', this.onMouseUp);
+        document.addEventListener('dblclick', this.onDblClick, true);
+        document.addEventListener('keydown', this.onKeyDown);
     }
 
     dispose() {
+        this.cancelActiveShape();
+        if (this.onPointerDownCapture) {
+            document.removeEventListener('pointerdown', this.onPointerDownCapture, true);
+            this.onPointerDownCapture = null;
+        }
         if (this.onMouseDown) {
             document.removeEventListener('mousedown', this.onMouseDown, true);
             this.onMouseDown = null;
@@ -250,6 +421,14 @@ class PoiController {
         if (this.onMouseUp) {
             document.removeEventListener('mouseup', this.onMouseUp);
             this.onMouseUp = null;
+        }
+        if (this.onDblClick) {
+            document.removeEventListener('dblclick', this.onDblClick, true);
+            this.onDblClick = null;
+        }
+        if (this.onKeyDown) {
+            document.removeEventListener('keydown', this.onKeyDown);
+            this.onKeyDown = null;
         }
         this.markerEls.forEach(marker => marker.remove());
         this.markerEls.clear();
@@ -382,17 +561,190 @@ class PoiController {
         return { point: anchored, normal };
     }
 
+    private pickSurfaceSync(x: number, y: number): { point: Vec3; normal: Vec3; t: number } | null {
+        if (this.picker.planePick) {
+            const p = this.picker.planePick(x, y);
+            if (!p) return null;
+            const n2d = this.getSurfaceNormal2d?.();
+            const normal = n2d ? n2d.clone().normalize() : this.getPickRay(x, y).direction.clone().mulScalar(-1).normalize();
+            return { point: p.clone(), normal, t: 1 };
+        }
+        const hit = this.pickSurfaceHit(x, y);
+        if (!hit) return null;
+        return { point: hit.point.clone(), normal: hit.normal.clone(), t: hit.t };
+    }
+
+    private async addPolygonVertexAt(x: number, y: number) {
+        const placement = this.pickSurfaceSync(x, y) ?? await this.pickPoiPlacement(x, y);
+        if (!placement) return;
+
+        if (!this.draft || this.draft.kind !== 'polygon') {
+            this.draft = {
+                kind: 'polygon',
+                color: this.getDrawColor(),
+                points: [placement.point],
+                normals: [placement.normal]
+            };
+            this.emitDraft();
+            return;
+        }
+
+        // Clicking near vertex #0 closes the polygon cleanly when >= 3 vertices exist.
+        if (this.draft.points.length >= 3 && this.worldToScreen) {
+            const firstScreen = this.worldToScreen(this.draft.points[0]);
+            if (firstScreen.z > 0 && Math.hypot(firstScreen.x - x, firstScreen.y - y) <= 18) {
+                this.finishActiveShape();
+                return;
+            }
+        }
+
+        const last = this.draft.points[this.draft.points.length - 1];
+        if (last && last.distance(placement.point) < 1e-5) return;
+
+        this.draft.points.push(placement.point);
+        this.draft.normals.push(placement.normal);
+        this.emitDraft();
+    }
+
+    /** Commit the active surface stroke or polygon into `poi.list`. */
+    finishActiveShape() {
+        const draft = this.draft;
+        this.draft = null;
+        this.drawingStroke = false;
+        this.emitDraft();
+
+        if (!draft) return;
+        const minPts = draft.kind === 'polygon' ? 3 : 2;
+        if (draft.points.length < minPts) return;
+
+        this.commitShapeAsPoi(draft.kind, draft.points, draft.normals, draft.color);
+    }
+
+    /** Discard any in-progress stroke or polygon without modifying `poi.list`. */
+    cancelActiveShape() {
+        this.drawingStroke = false;
+        if (!this.draft) return;
+        this.draft = null;
+        this.emitDraft();
+    }
+
+    /**
+     * Save a surface contour (`stroke`) or closed region (`polygon`) as a standard `PoiEntry`
+     * in `poi.list` (shared across Desktop, VR, and Settings JSON export).
+     *
+     * @param kind - `'stroke'` or `'polygon'`.
+     * @param rawPoints - World-space surface points.
+     * @param rawNormals - Matching outward surface normals.
+     * @param color - Hex color string.
+     * @param customCamera - Optional camera view to attach.
+     * @returns Created POI id, or `null` if shape had too few points.
+     */
+    commitShapeAsPoi(
+        kind: 'stroke' | 'polygon',
+        rawPoints: Vec3[],
+        rawNormals: Vec3[],
+        color?: string,
+        customCamera?: PoiEntry['camera']
+    ): string | null {
+        const minPts = kind === 'polygon' ? 3 : 2;
+        if (rawPoints.length < minPts) return null;
+
+        let points: [number, number, number][];
+        let normals: [number, number, number][];
+        if (kind === 'stroke') {
+            let totalLen = 0;
+            for (let i = 1; i < rawPoints.length; i++) {
+                totalLen += rawPoints[i].distance(rawPoints[i - 1]);
+            }
+            const eps = Math.max(1e-4, totalLen * 0.004);
+            const simplified = simplifySurfaceStroke(rawPoints, rawNormals, eps, 96);
+            points = simplified.points;
+            normals = simplified.normals;
+        } else {
+            points = rawPoints.map(p => [Number(p.x.toFixed(5)), Number(p.y.toFixed(5)), Number(p.z.toFixed(5))]);
+            normals = rawNormals.map(n => [Number(n.x.toFixed(4)), Number(n.y.toFixed(4)), Number(n.z.toFixed(4))]);
+        }
+
+        if (points.length < minPts) return null;
+
+        const metersPerUnit = this.getMetersPerSceneUnit?.() ?? (Number(this.observer.get('measure.unitScale')) || 1);
+        const metrics = computeShapeMetrics(kind, points, metersPerUnit);
+        const anchor = computeShapeAnchor(points, normals);
+        const list = this.getPoiList();
+        const nextNumber = list.filter(p => !p.trigger).length + 1;
+        const hex = /^#[0-9a-f]{6}$/i.test(color ?? '') ? color! : this.getDrawColor();
+        const camView = customCamera ?? this.getCameraView() ?? undefined;
+
+        const shape: PoiShape = {
+            kind,
+            points,
+            normals,
+            lengthM: metrics.lengthM,
+            ...(metrics.areaM2 !== undefined ? { areaM2: metrics.areaM2 } : {})
+        };
+
+        const nextPoi: PoiEntry = {
+            id: `poi-${Date.now()}-${nextNumber}`,
+            number: nextNumber,
+            title: `POI ${nextNumber}`,
+            color: hex,
+            duration: DEFAULT_POI_DURATION_SECONDS,
+            holdTime: DEFAULT_POI_HOLD_TIME_SECONDS,
+            ...(camView ? { camera: camView } : {}),
+            position: anchor.position,
+            normal: anchor.normal,
+            shape
+        };
+        this.setActivePoi(nextPoi.id);
+        this.setPoiList([...list, nextPoi]);
+        return nextPoi.id;
+    }
+
+    /**
+     * Place a classic pin POI at an explicit 3D surface hit (used by VR Markup tool).
+     *
+     * @param point - World-space surface hit point.
+     * @param normal - Outward surface normal.
+     * @param color - Hex color string.
+     * @param customCamera - Optional camera view.
+     * @returns Created POI id.
+     */
+    addPoiAtWorldPoint(
+        point: Vec3,
+        normal: Vec3,
+        color?: string,
+        customCamera?: PoiEntry['camera']
+    ): string {
+        const list = this.getPoiList();
+        const nextNumber = list.filter(p => !p.trigger).length + 1;
+        const hex = /^#[0-9a-f]{6}$/i.test(color ?? '') ? color! : this.getDrawColor();
+        const nextPoi: PoiEntry = {
+            id: `poi-${Date.now()}-${nextNumber}`,
+            number: nextNumber,
+            title: `POI ${nextNumber}`,
+            color: hex,
+            duration: DEFAULT_POI_DURATION_SECONDS,
+            holdTime: DEFAULT_POI_HOLD_TIME_SECONDS,
+            ...(customCamera ? { camera: customCamera } : {}),
+            position: [Number(point.x.toFixed(5)), Number(point.y.toFixed(5)), Number(point.z.toFixed(5))],
+            normal: [Number(normal.x.toFixed(4)), Number(normal.y.toFixed(4)), Number(normal.z.toFixed(4))]
+        };
+        this.setActivePoi(nextPoi.id);
+        this.setPoiList([...list, nextPoi]);
+        return nextPoi.id;
+    }
+
     async addPoiAt(x: number, y: number) {
         const placement = await this.pickPoiPlacement(x, y);
         if (!placement) return false;
 
         const list = this.getPoiList();
-        const nextNumber = list.length + 1;
+        const nextNumber = list.filter(p => !p.trigger).length + 1;
         const nextPoi: PoiEntry = {
             id: `poi-${Date.now()}-${nextNumber}`,
             number: nextNumber,
             title: `POI ${nextNumber}`,
-            color: '#000000',
+            color: this.getDrawColor(),
             duration: DEFAULT_POI_DURATION_SECONDS,
             holdTime: DEFAULT_POI_HOLD_TIME_SECONDS,
             position: [placement.point.x, placement.point.y, placement.point.z],
@@ -431,6 +783,13 @@ class PoiController {
         .filter(poi => poi.id !== id)
         .map((poi, index) => ({ ...poi, number: index + 1, title: poi.title || `POI ${index + 1}` }));
         this.setPoiList(remaining);
+    }
+
+    /** Remove the most recently added POI (used by VR Markup Undo). */
+    removeLastPoi() {
+        const list = this.getPoiList();
+        if (list.length === 0) return;
+        this.removePoi(list[list.length - 1].id);
     }
 
     updatePoiTitle(id: string, title: string) {
@@ -779,7 +1138,10 @@ class PoiController {
         const canExpand = !!description && activePoi.id === this.pinnedPoiId;
         const expanded = canExpand && activePoi.id === this.expandedPoiId;
         if (this.hoverLabelTitleEl && this.descriptionToggle) {
-            const title = activePoi.title || `POI ${activePoi.number}`;
+            const baseTitle = activePoi.title || `POI ${activePoi.number}`;
+            const parsedShape = parsePoiShape(activePoi.shape);
+            const metricsSummary = parsedShape ? formatShapeSummary(parsedShape, String(this.observer.get('ui.language') ?? 'en')) : '';
+            const title = metricsSummary ? `${baseTitle} (${metricsSummary})` : baseTitle;
             if (this.hoverLabelTitleEl.textContent !== title) this.hoverLabelTitleEl.textContent = title;
             const parent = canExpand ? this.descriptionToggle : this.hoverLabelEl;
             if (this.hoverLabelTitleEl.parentElement !== parent) parent.prepend(this.hoverLabelTitleEl);

@@ -396,6 +396,9 @@ export interface ObserverData {
         enabled: boolean,
         activeId?: string,
         list: string,
+        drawTool?: 'pin' | 'stroke' | 'polygon',
+        drawColor?: string,
+        draftCount?: number,
         playing?: boolean,
         /** Authoring frame rate used only to convert the POI timeline display. */
         timeline?: {
