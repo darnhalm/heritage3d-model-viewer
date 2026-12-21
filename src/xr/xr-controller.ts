@@ -21,7 +21,7 @@ import {
 } from 'playcanvas';
 
 import { GALLERY_DARK_STUDIO_CLEAR_COLOR, XrGalleryWall, type GalleryWallInfo } from './xr-gallery-wall';
-import { XrHandsVisuals } from './xr-hands';
+import { XrHandsVisuals, type XrMicrogestureAction } from './xr-hands';
 import { XrHelpPanel } from './xr-help-panel';
 import { XrLookDownMap } from './xr-map';
 import { XrMarkupTool, type XrMarkupCallbacks } from './xr-markup-tool';
@@ -126,151 +126,23 @@ const isButtonPressed = (source: XrInputSource | null, index: number): boolean =
     return !!btn && (btn.pressed || btn.value > 0.5);
 };
 
-const tmpRingA = new Vec3();
-const tmpRingB = new Vec3();
-const tmpGestureColor = new Color(1, 0.2, 0);
-const GESTURE_BACK_COLOR = new Color(0.96, 0.62, 0.04);
-const GESTURE_READY_COLOR = new Color(0.75, 0.82, 0.92);
+// Official Meta Horizon OS `oculus-hand` WebXR Input Profile (`XR_META_hand_tracking_microgestures`):
+const HAND_MICROGESTURE_BUTTONS: ReadonlyArray<readonly [XrMicrogestureAction, number]> = [
+    ['swipe-left', 5],
+    ['swipe-right', 6],
+    ['swipe-forward', 7],
+    ['swipe-backward', 8],
+    ['tap-thumb', 9]
+];
+const MICROGESTURE_GLIDE_DURATION = 0.24;
 
-const draw3dRing = (app: AppBase, center: Vec3, radius: number, color: Color, segments = 16) => {
-    for (let i = 0; i < segments; i++) {
-        const a0 = (i / segments) * Math.PI * 2;
-        const a1 = ((i + 1) / segments) * Math.PI * 2;
-        tmpRingA.set(center.x + Math.cos(a0) * radius, center.y, center.z + Math.sin(a0) * radius);
-        tmpRingB.set(center.x + Math.cos(a1) * radius, center.y, center.z + Math.sin(a1) * radius);
-        app.drawLine(tmpRingA, tmpRingB, color);
+const readThemeAccentCss = (raw: unknown): string => {
+    if (typeof raw === 'string' && raw.trim()) return raw.trim();
+    if (Array.isArray(raw) && raw.length >= 3) {
+        const to255 = (v: number) => Math.max(0, Math.min(255, Math.round(v <= 1 ? v * 255 : v)));
+        return `rgb(${to255(Number(raw[0]))}, ${to255(Number(raw[1]))}, ${to255(Number(raw[2]))})`;
     }
-};
-
-/**
- * Draw glowing 3D feedback rings and directional chevron around the walking hand
- * whenever bare-hand pinch gestures are armed or active.
- *
- * @param app - PlayCanvas app instance for 3D line drawing.
- * @param handSource - Off-hand XR input source (left for right-handed, right for left-handed).
- * @param walkDir - -1 (forward), +1 (backward), or 0 (armed idle).
- * @param headForward - Horizontal camera forward vector.
- * @param rigScale - Active XR rig scale.
- * @param accent - Theme accent color for forward glow.
- */
-const drawHandGestureGlow = (
-    app: AppBase,
-    handSource: XrInputSource,
-    walkDir: number,
-    headForward: Vec3,
-    rigScale: number,
-    accent: Color
-) => {
-    const hand = handSource.hand;
-    if (!hand || !hand.tracking) return;
-    const thumb = hand.getJointById('thumb-tip')?.getPosition();
-    const index = hand.getJointById('index-finger-tip')?.getPosition();
-    const pinky = hand.getJointById('pinky-finger-tip')?.getPosition();
-    if (!thumb || !index || !pinky) return;
-
-    if (walkDir === 0) {
-        // Subtle armed halos at index and pinky tips to signal gestures are enabled.
-        draw3dRing(app, index, 0.012 * rigScale, GESTURE_READY_COLOR, 10);
-        draw3dRing(app, pinky, 0.011 * rigScale, GESTURE_READY_COLOR, 10);
-        return;
-    }
-
-    const activeTip = walkDir < 0 ? index : pinky;
-    const col = walkDir < 0 ? accent : GESTURE_BACK_COLOR;
-    const mid = tmpProbeOrigin.add2(thumb, activeTip).mulScalar(0.5);
-
-    // Glowing double halo around the pinch point.
-    draw3dRing(app, mid, 0.022 * rigScale, col, 16);
-    draw3dRing(app, mid, 0.034 * rigScale, col, 16);
-
-    // 3D directional chevron pointing forward or backward above the pinch.
-    const fwd = tmpForward.copy(headForward);
-    fwd.y = 0;
-    if (fwd.lengthSq() < 1e-6) fwd.set(0, 0, -1);
-    else fwd.normalize();
-    const right = tmpRight.cross(fwd, Vec3.UP).normalize();
-    const sign = walkDir < 0 ? 1 : -1;
-    const baseY = mid.y + 0.042 * rigScale;
-    const tipPos = tmpRingA.set(
-        mid.x + fwd.x * sign * 0.045 * rigScale,
-        baseY,
-        mid.z + fwd.z * sign * 0.045 * rigScale
-    );
-    const wingL = tmpRingB.set(
-        mid.x - right.x * 0.022 * rigScale,
-        baseY,
-        mid.z - right.z * 0.022 * rigScale
-    );
-    app.drawLine(tipPos, wingL, col);
-    wingL.set(
-        mid.x + right.x * 0.022 * rigScale,
-        baseY,
-        mid.z + right.z * 0.022 * rigScale
-    );
-    app.drawLine(tipPos, wingL, col);
-};
-
-/**
- * Bare-hand walking gestures on the off-hand (left for right-handed, right for left-handed):
- * - Thumb + Index tip pinch  -> walk forward (-1)
- * - Thumb + Pinky tip pinch  -> walk backward (+1)
- * Ignored if both are pinched (closed fist) or when the palm faces the eyes
- * (which Meta Quest reserves for its system menu).
- *
- * @param handSource - Off-hand XR input source.
- * @param headPos - World-space headset camera position.
- * @param rigScale - Active XR rig scale (scene units per physical meter).
- * @param prevDir - Previous frame's walk direction for release hysteresis.
- * @returns -1 (forward), +1 (backward), or 0 (idle).
- */
-const readHandPinchWalk = (
-    handSource: XrInputSource | null,
-    headPos: Vec3,
-    rigScale: number,
-    prevDir: number
-): number => {
-    const hand = handSource?.hand;
-    if (!hand || !hand.tracking) return 0;
-
-    const thumb = hand.getJointById('thumb-tip')?.getPosition();
-    const index = hand.getJointById('index-finger-tip')?.getPosition();
-    const middle = hand.getJointById('middle-finger-tip')?.getPosition();
-    const ring = hand.getJointById('ring-finger-tip')?.getPosition();
-    const pinky = hand.getJointById('pinky-finger-tip')?.getPosition();
-    const wrist = hand.getJointById('wrist');
-    if (!thumb || !index || !pinky || !wrist) return 0;
-
-    // Avoid conflicting with Meta Quest's left-palm-facing-face system gesture.
-    const wristPos = wrist.getPosition();
-    const wristRot = wrist.getRotation();
-    if (wristPos && wristRot) {
-        tmpMove.sub2(headPos, wristPos);
-        if (tmpMove.lengthSq() > 1e-6) {
-            tmpMove.normalize();
-            // WebXR palm normal is local -Y on the wrist joint.
-            wristRot.transformVector(DOWN, tmpProbeOrigin);
-            if (tmpProbeOrigin.dot(tmpMove) > 0.6) return 0;
-        }
-    }
-
-    const invScale = 1 / Math.max(1e-4, rigScale);
-    const indexDist = thumb.distance(index) * invScale;
-    const pinkyDist = thumb.distance(pinky) * invScale;
-    const middleClose = !!middle && thumb.distance(middle) * invScale < 0.022;
-    const ringClose = !!ring && thumb.distance(ring) * invScale < 0.022;
-
-    // Reject relaxed/curled fists where middle or ring finger also touches the thumb.
-    if (middleClose && ringClose) return 0;
-
-    // Tight physical-contact engage thresholds with hysteresis on release to prevent jitter.
-    const indexThreshold = prevDir < 0 ? 0.022 : 0.016;
-    const pinkyThreshold = prevDir > 0 ? 0.025 : 0.019;
-    const indexPinched = indexDist < indexThreshold && !ringClose;
-    const pinkyPinched = pinkyDist < pinkyThreshold && !middleClose;
-
-    if (indexPinched && !pinkyPinched) return -1;
-    if (pinkyPinched && !indexPinched) return 1;
-    return 0;
+    return '#ff3300';
 };
 
 /**
@@ -322,7 +194,18 @@ export class XrSessionController {
 
     private snapReady = true;
 
-    private lastHandWalkDir = 0;
+    private readonly prevMicrogestures: Record<'left' | 'right', Record<XrMicrogestureAction, boolean>> = {
+        left: { 'swipe-left': false, 'swipe-right': false, 'swipe-forward': false, 'swipe-backward': false, 'tap-thumb': false },
+        right: { 'swipe-left': false, 'swipe-right': false, 'swipe-forward': false, 'swipe-backward': false, 'tap-thumb': false }
+    };
+
+    private microGlideDir = 0;
+
+    private microGlideTotalM = 0;
+
+    private microGlideElapsed = 0;
+
+    private lastPointingAtUi = false;
 
     private wasTriggerHeld = false;
 
@@ -499,6 +382,7 @@ export class XrSessionController {
             this.pendingMode = null;
             this.activeMode = mode;
             this.snapReady = true;
+            this.resetMicrogestureState();
             this.wasTriggerHeld = false;
             this.wasExitButtonHeld = false;
             this.teleportCandidate = null;
@@ -550,6 +434,7 @@ export class XrSessionController {
             if (this.disposed) return;
             this.activeMode = null;
             this.pendingMode = null;
+            this.resetMicrogestureState();
             this.teleport.clear();
             this.hands.clear();
             this.ruler.reset();
@@ -940,8 +825,11 @@ export class XrSessionController {
             else if (source.handedness === XRHAND_RIGHT) rightSource = source;
         }
 
-        // B (right) or Y (left) exits VR/MR cleanly.
-        const exitHeld = isButtonPressed(rightSource, 5) || isButtonPressed(leftSource, 5);
+        // B (right) or Y (left) exits VR/MR cleanly (physical controllers only:
+        // on bare hands buttons[5] is Meta Horizon OS `swipe-left` microgesture).
+        const exitHeld =
+            (!rightSource?.hand && isButtonPressed(rightSource, 5)) ||
+            (!leftSource?.hand && isButtonPressed(leftSource, 5));
         if (exitHeld && !this.wasExitButtonHeld) {
             this.wasExitButtonHeld = true;
             this.end();
@@ -952,9 +840,21 @@ export class XrSessionController {
         const dominantHand = this.opts.observer.get('xr.dominantHand') === 'left' ? 'left' : 'right';
         const dominantSource = dominantHand === 'left' ? leftSource : rightSource;
         const offHandSource = dominantHand === 'left' ? rightSource : leftSource;
+        const microgesturesEnabled = this.opts.observer.get('xr.handGestures') !== false;
 
         const aimStick = readStickAxes(dominantSource);
         const moveStick = readStickAxes(offHandSource);
+
+        // Read Meta Horizon OS hand-tracking microgestures (`buttons[5..9]`) via rising-edge detection.
+        const microEvents: Array<{ side: 'left' | 'right'; action: XrMicrogestureAction }> = [];
+        for (const [side, source] of [['left', leftSource], ['right', rightSource]] as const) {
+            const triggered = this.readHandMicrogestureEdges(source, side);
+            if (microgesturesEnabled) {
+                for (const action of triggered) {
+                    microEvents.push({ side, action });
+                }
+            }
+        }
 
         const isGalleryWall = this.galleryWall.isActive;
         if (isGalleryWall) {
@@ -990,11 +890,27 @@ export class XrSessionController {
                 tmpOriginPos.copy(this.opts.vrOrigin.getPosition()).add(tmpMove);
                 this.opts.vrOrigin.setPosition(tmpOriginPos);
             }
+            for (const ev of microEvents) {
+                if (ev.side === dominantHand && this.lastPointingAtUi) continue;
+                this.hands.notifyMicrogesture(ev.side, ev.action);
+                if (ev.action === 'swipe-left' || ev.action === 'swipe-right') {
+                    this.rotateRigAroundPoint(this.tabletopAnchor, ev.action === 'swipe-left' ? -30 : 30);
+                } else if (ev.action === 'swipe-forward' || ev.action === 'swipe-backward') {
+                    const factor = ev.action === 'swipe-forward' ? 1 / 1.22 : 1.22;
+                    const nextScale = Math.max(units * 0.08, Math.min(units * 2500, this.tabletopScale * factor));
+                    const ratio = nextScale / Math.max(1e-6, this.tabletopScale);
+                    this.tabletopScale = nextScale;
+                    tmpOriginPos.copy(this.opts.vrOrigin.getPosition()).sub(this.tabletopAnchor).mulScalar(ratio).add(this.tabletopAnchor);
+                    this.opts.vrOrigin.setPosition(tmpOriginPos);
+                    this.opts.vrOrigin.setLocalScale(nextScale, nextScale, nextScale);
+                }
+            }
         } else {
-            // 1. Turning (Dominant thumbstick X) + comfort vignette rate tracking.
+            // 1. Turning (Dominant thumbstick X, or Meta hand microgesture swipe-left / swipe-right).
             const turnMode = this.opts.observer.get('xr.turnMode') === 'snap' ? 'snap' : 'smooth';
             const turnSpeed = Math.max(20, Math.min(220, Number(this.opts.observer.get('xr.turnSpeed')) || 90));
             const snapAngle = Math.max(15, Math.min(90, Number(this.opts.observer.get('xr.snapAngle')) || 45));
+            const baseSpeed = Math.max(0.4, Math.min(6, Number(this.opts.observer.get('xr.moveSpeed')) || 1.8));
 
             let yawDeltaDeg = 0;
 
@@ -1014,6 +930,23 @@ export class XrSessionController {
                 }
             }
 
+            // Apply Meta Horizon OS hand microgestures (thumb swipes along index phalanx).
+            for (const ev of microEvents) {
+                if (ev.side === dominantHand && this.lastPointingAtUi) continue;
+                this.hands.notifyMicrogesture(ev.side, ev.action);
+                if (ev.action === 'swipe-left') {
+                    yawDeltaDeg += snapAngle;
+                    this.vignette.pulse(0.75);
+                } else if (ev.action === 'swipe-right') {
+                    yawDeltaDeg -= snapAngle;
+                    this.vignette.pulse(0.75);
+                } else if (ev.action === 'swipe-forward') {
+                    this.startMicrogestureGlide(-1, Math.max(0.85, Math.min(2.2, baseSpeed * 0.72)));
+                } else if (ev.action === 'swipe-backward') {
+                    this.startMicrogestureGlide(1, Math.max(0.75, Math.min(1.8, baseSpeed * 0.6)));
+                }
+            }
+
             if (Math.abs(yawDeltaDeg) > 1e-5) {
                 if (isGalleryWall) {
                     this.galleryWall.rotateRigAroundHead(this.opts.camera.getPosition(), yawDeltaDeg);
@@ -1022,30 +955,27 @@ export class XrSessionController {
                 }
             }
 
-            // 2. Walking (Off-hand thumbstick X/Y, or bare-hand pinch: thumb+index forward, thumb+pinky backward).
+            // 2. Walking (Off-hand thumbstick X/Y, or eased stride from Meta swipe-forward / swipe-backward).
             // Pressing (clicking) the walking thumbstick (buttons[3]) sprints like Shift on keyboard.
-            const baseSpeed = Math.max(0.4, Math.min(6, Number(this.opts.observer.get('xr.moveSpeed')) || 1.8));
-            const sprinting = isButtonPressed(offHandSource, 3);
+            const sprinting = !offHandSource?.hand && isButtonPressed(offHandSource, 3);
             const moveSpeed = sprinting ? baseSpeed * 2.2 : baseSpeed;
             const stickMag = Math.hypot(moveStick.x, moveStick.y);
+            if (stickMag > 0) {
+                this.microGlideDir = 0;
+                this.microGlideTotalM = 0;
+            }
+            const microStepMeters = this.consumeMicrogestureGlide(stepDt);
+
             if (isGalleryWall) {
-                // Gallery Wall mode: walk smoothly across the flat parquet floor + dominant stick Y glides vertically along tall artworks.
+                // Gallery Wall mode: walk smoothly across the flat floor + dominant stick Y glides vertically along tall artworks.
                 const elevationDeltaM = Math.abs(aimStick.y) > 0 ? (-aimStick.y * 1.15 * stepDt) : 0;
                 tmpMove.set(0, 0, 0);
                 if (stickMag > 0) {
                     walkAmount = Math.min(1, stickMag * (sprinting ? 1.15 : 1));
                     this.computeGalleryWalkDelta(moveStick.x, moveStick.y, moveSpeed * rigScale * stepDt, tmpMove);
-                } else if (offHandSource?.hand && this.opts.observer.get('xr.handGestures') === true) {
-                    const handWalkY = readHandPinchWalk(offHandSource, this.opts.camera.getPosition(), rigScale, this.lastHandWalkDir);
-                    this.lastHandWalkDir = handWalkY;
-                    readThemeAccentColor(this.opts.observer.get('theme.primaryColor'), tmpGestureColor);
-                    drawHandGestureGlow(this.opts.app, offHandSource, handWalkY, this.opts.camera.forward, rigScale, tmpGestureColor);
-                    if (handWalkY !== 0) {
-                        walkAmount = 0.85;
-                        this.computeGalleryWalkDelta(0, handWalkY, baseSpeed * rigScale * stepDt, tmpMove);
-                    }
-                } else {
-                    this.lastHandWalkDir = 0;
+                } else if (microStepMeters > 1e-5 && this.microGlideDir !== 0) {
+                    walkAmount = 0.65;
+                    this.computeGalleryWalkDelta(0, this.microGlideDir, microStepMeters * rigScale, tmpMove);
                 }
                 if (tmpMove.lengthSq() > 1e-10 || Math.abs(elevationDeltaM) > 1e-6) {
                     this.galleryWall.applyGalleryMovement(tmpMove, elevationDeltaM);
@@ -1053,17 +983,9 @@ export class XrSessionController {
             } else if (stickMag > 0) {
                 walkAmount = Math.min(1, stickMag * (sprinting ? 1.15 : 1));
                 this.applyWalkStep(moveStick.x, moveStick.y, moveSpeed * units * stepDt, units);
-            } else if (offHandSource?.hand && this.opts.observer.get('xr.handGestures') === true) {
-                const handWalkY = readHandPinchWalk(offHandSource, this.opts.camera.getPosition(), rigScale, this.lastHandWalkDir);
-                this.lastHandWalkDir = handWalkY;
-                readThemeAccentColor(this.opts.observer.get('theme.primaryColor'), tmpGestureColor);
-                drawHandGestureGlow(this.opts.app, offHandSource, handWalkY, this.opts.camera.forward, rigScale, tmpGestureColor);
-                if (handWalkY !== 0) {
-                    walkAmount = 0.85;
-                    this.applyWalkStep(0, handWalkY, baseSpeed * units * stepDt, units);
-                }
-            } else {
-                this.lastHandWalkDir = 0;
+            } else if (microStepMeters > 1e-5 && this.microGlideDir !== 0) {
+                walkAmount = 0.65;
+                this.applyWalkStep(0, this.microGlideDir, microStepMeters * units, units);
             }
         }
 
@@ -1153,17 +1075,75 @@ export class XrSessionController {
             this.wasTriggerHeld = triggerHeld;
         }
 
-        // 4. Controller & hand-tracking visuals (official WebXR Input Profiles + fallback).
+        this.lastPointingAtUi = pointingAtMenu || pointingAtHelp;
+
+        // 4. Controller & translucent Fresnel hand visuals + index-phalanx microgesture arrows.
         this.hands.update(
             pointingAtMenu || pointingAtHelp || pointingAtMap || pointingAtPoi || rulerActive || markupActive || this.wasTriggerHeld,
             rigScale,
-            dominantHand
+            dominantHand,
+            stepDt,
+            microgesturesEnabled,
+            readThemeAccentCss(this.opts.observer.get('theme.primaryColor'))
         );
 
         // 5. Comfort vignette driven by both turning and walking (disabled in MR tabletop passthrough).
         const vignetteEnabled = !isMrTabletop && this.opts.observer.get('xr.comfortVignette') !== false;
         const vignetteStrength = Number(this.opts.observer.get('xr.vignetteStrength') ?? 0.75);
         this.vignette.update(angularRateDegPerSec, walkAmount, stepDt, vignetteEnabled, vignetteStrength);
+    }
+
+    private resetMicrogestureState() {
+        for (const side of ['left', 'right'] as const) {
+            for (const [action] of HAND_MICROGESTURE_BUTTONS) {
+                this.prevMicrogestures[side][action] = false;
+            }
+        }
+        this.microGlideDir = 0;
+        this.microGlideTotalM = 0;
+        this.microGlideElapsed = 0;
+        this.lastPointingAtUi = false;
+    }
+
+    private readHandMicrogestureEdges(source: XrInputSource | null, side: 'left' | 'right'): XrMicrogestureAction[] {
+        const prev = this.prevMicrogestures[side];
+        if (!source?.hand?.tracking || !source.gamepad?.buttons) {
+            for (const [action] of HAND_MICROGESTURE_BUTTONS) {
+                prev[action] = false;
+            }
+            return [];
+        }
+        const triggered: XrMicrogestureAction[] = [];
+        for (const [action, btnIdx] of HAND_MICROGESTURE_BUTTONS) {
+            const pressed = isButtonPressed(source, btnIdx);
+            if (pressed && !prev[action]) {
+                triggered.push(action);
+            }
+            prev[action] = pressed;
+        }
+        return triggered;
+    }
+
+    private startMicrogestureGlide(dir: -1 | 1, distanceMeters: number) {
+        this.microGlideDir = dir;
+        this.microGlideTotalM = distanceMeters;
+        this.microGlideElapsed = 0;
+    }
+
+    private consumeMicrogestureGlide(dt: number): number {
+        if (this.microGlideDir === 0 || this.microGlideTotalM <= 0) return 0;
+        const t0 = Math.min(1, this.microGlideElapsed / MICROGESTURE_GLIDE_DURATION);
+        this.microGlideElapsed += dt;
+        const t1 = Math.min(1, this.microGlideElapsed / MICROGESTURE_GLIDE_DURATION);
+        // Cubic ease-out for a grounded, natural stride.
+        const ease0 = 1 - Math.pow(1 - t0, 3);
+        const ease1 = 1 - Math.pow(1 - t1, 3);
+        const deltaMeters = (ease1 - ease0) * this.microGlideTotalM;
+        if (t1 >= 1) {
+            this.microGlideTotalM = 0;
+            this.microGlideElapsed = 0;
+        }
+        return deltaMeters;
     }
 
     private rotateRigAroundPoint(pivot: Vec3, yawDeltaDeg: number) {

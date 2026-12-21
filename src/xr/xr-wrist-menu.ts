@@ -1292,7 +1292,7 @@ export class XrWristMenu {
             dominantHand: obs.get('xr.dominantHand') === 'left' ? 'left' : 'right',
             haze: obs.get('xr.haze') !== false,
             antiAliasing: obs.get('xr.antiAliasing') === 'high' ? 'high' : 'standard',
-            handGestures: obs.get('xr.handGestures') === true,
+            handGestures: obs.get('xr.handGestures') !== false,
             comfortVignette: obs.get('xr.comfortVignette') !== false,
             vignetteStrength: Number(obs.get('xr.vignetteStrength') ?? 0.75),
             turnMode: obs.get('xr.turnMode') === 'snap' ? 'snap' : 'smooth',

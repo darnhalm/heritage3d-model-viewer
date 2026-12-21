@@ -269,7 +269,7 @@ const drawHandGestureCard = (
     y: number,
     w: number,
     h: number,
-    kind: 'wrist' | 'poke' | 'forward' | 'backward' | 'map',
+    kind: 'wrist' | 'poke' | 'swipe-turn' | 'swipe-walk' | 'map',
     title: string,
     caption: string,
     accent: string
@@ -333,36 +333,53 @@ const drawHandGestureCard = (
         ctx.strokeStyle = accent;
         ctx.lineWidth = 2.5;
         ctx.stroke();
-    } else if (kind === 'forward' || kind === 'backward') {
-        // Thumb + index (forward) or thumb + pinky (backward) pinch ring + direction arrow.
-        const col = kind === 'forward' ? accent : '#f59e0b';
-        // Pinch circle.
-        ctx.beginPath();
-        ctx.arc(cx - 18, cy + 2, 22, 0, Math.PI * 2);
-        ctx.strokeStyle = col;
-        ctx.lineWidth = 3.5;
-        ctx.stroke();
-        // Two touching finger arcs.
+    } else if (kind === 'swipe-turn' || kind === 'swipe-walk') {
+        // Meta Horizon OS Microgestures: index-finger phalanx with thumb swipe arrows.
+        const col = kind === 'swipe-turn' ? accent : '#38bdf8';
+        // Minimalist curled index-finger phalanx silhouette.
+        drawRoundedRect(ctx, cx - 22, cy - 10, 44, 24, 11);
+        ctx.fillStyle = 'rgba(138, 186, 245, 0.18)';
+        ctx.fill();
         ctx.strokeStyle = INK;
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(cx - 18, cy + 2, 11, -2.4, -0.3);
+        ctx.lineWidth = 2.8;
         ctx.stroke();
+
+        // Thumb contact dot on the phalanx.
         ctx.beginPath();
-        ctx.arc(cx - 18, cy + 2, 11, 0.3, 2.4);
-        ctx.stroke();
-        // Bold directional arrow next to pinch.
+        ctx.arc(cx, cy + 2, 6, 0, Math.PI * 2);
+        ctx.fillStyle = col;
+        ctx.fill();
+
+        // Bold directional microgesture arrows (left/right for turn, up/down for walk).
         ctx.strokeStyle = col;
-        ctx.lineWidth = 4;
-        const ay = kind === 'forward' ? cy - 22 : cy + 22;
-        const by = kind === 'forward' ? cy + 22 : cy - 22;
-        ctx.beginPath();
-        ctx.moveTo(cx + 28, by);
-        ctx.lineTo(cx + 28, ay);
-        ctx.moveTo(cx + 16, ay + (kind === 'forward' ? 12 : -12));
-        ctx.lineTo(cx + 28, ay);
-        ctx.lineTo(cx + 40, ay + (kind === 'forward' ? 12 : -12));
-        ctx.stroke();
+        ctx.lineWidth = 3.8;
+        if (kind === 'swipe-turn') {
+            // Left chevron ◀
+            ctx.beginPath();
+            ctx.moveTo(cx - 38, cy - 12);
+            ctx.lineTo(cx - 52, cy + 2);
+            ctx.lineTo(cx - 38, cy + 16);
+            ctx.stroke();
+            // Right chevron ▶
+            ctx.beginPath();
+            ctx.moveTo(cx + 38, cy - 12);
+            ctx.lineTo(cx + 52, cy + 2);
+            ctx.lineTo(cx + 38, cy + 16);
+            ctx.stroke();
+        } else {
+            // Forward chevron ▲
+            ctx.beginPath();
+            ctx.moveTo(cx - 14, cy - 24);
+            ctx.lineTo(cx, cy - 38);
+            ctx.lineTo(cx + 14, cy - 24);
+            ctx.stroke();
+            // Backward chevron ▼
+            ctx.beginPath();
+            ctx.moveTo(cx - 14, cy + 28);
+            ctx.lineTo(cx, cy + 42);
+            ctx.lineTo(cx + 14, cy + 28);
+            ctx.stroke();
+        }
     } else {
         // Head tilted down + floating field map quad.
         ctx.beginPath();
@@ -821,7 +838,6 @@ export class XrHelpPanel {
     ) {
         const tr = (ru: string, en: string, zh: string) => xrText(lang, ru, en, zh);
         const menuHand = dominantHand === 'left' ? tr('правое запястье', 'right wrist', '右手腕') : tr('левое запястье', 'left wrist', '左手腕');
-        const walkHand = dominantHand === 'left' ? tr('правая рука', 'right hand', '右手') : tr('левая рука', 'left hand', '左手');
         const pokeHand = dominantHand === 'left' ? tr('левый палец', 'left finger', '左手食指') : tr('правый палец', 'right finger', '右手食指');
 
         const padX = 32;
@@ -852,15 +868,15 @@ export class XrHelpPanel {
 
         const cardW2 = (HELP_W - padX * 2 - gap) / 2;
         drawHandGestureCard(
-            ctx, padX, y2, cardW2, cardH, 'forward',
-            tr('4. Жест «Вперёд» (вкл. в меню)', '4. Walk Forward (enable in menu)', '4. 前进手势（需在菜单开启）'),
-            tr(`Большой + указательный (${walkHand})`, `Thumb + index pinch (${walkHand})`, `拇指+食指捏合（${walkHand}）`),
+            ctx, padX, y2, cardW2, cardH, 'swipe-turn',
+            tr('4. Поворот ◀ ▶ (микрожест Meta)', '4. Snap Turn ◀ ▶ (Meta Microgesture)', '4. 转向 ◀ ▶（Meta 微手势）'),
+            tr('Свайп большим пальцем влево/вправо по фаланге', 'Swipe thumb left/right on index finger', '拇指沿食指左右轻滑'),
             accent
         );
         drawHandGestureCard(
-            ctx, padX + cardW2 + gap, y2, cardW2, cardH, 'backward',
-            tr('5. Жест «Назад» (вкл. в меню)', '5. Walk Backward (enable in menu)', '5. 后退手势（需在菜单开启）'),
-            tr(`Большой + мизинец (${walkHand})`, `Thumb + pinky pinch (${walkHand})`, `拇指+小指捏合（${walkHand}）`),
+            ctx, padX + cardW2 + gap, y2, cardW2, cardH, 'swipe-walk',
+            tr('5. Шаг ▲ ▼ (микрожест Meta)', '5. Step ▲ ▼ (Meta Microgesture)', '5. 前进/后退 ▲ ▼（Meta 微手势）'),
+            tr('Свайп большим пальцем вперёд/назад по фаланге', 'Swipe thumb forward/back on index finger', '拇指沿食指前后轻滑'),
             accent
         );
     }

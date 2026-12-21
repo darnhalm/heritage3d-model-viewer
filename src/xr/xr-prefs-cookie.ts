@@ -3,8 +3,8 @@ import type { Observer } from '@playcanvas/observer';
 export type XrLang = 'en' | 'ru' | 'zh';
 export type XrDominantHand = 'right' | 'left';
 
-const XR_PREFS_COOKIE = 'model-viewer-xr-prefs-v2';
-const XR_PREFS_COOKIE_PREVIOUS = 'model-viewer-xr-prefs-v1';
+const XR_PREFS_COOKIE = 'model-viewer-xr-prefs-v3';
+const XR_PREFS_COOKIE_PREVIOUS = 'model-viewer-xr-prefs-v2';
 const XR_PREFS_COOKIE_MAX_AGE = 60 * 60 * 24 * 365;
 
 export type XrExtraPrefs = {
@@ -123,10 +123,10 @@ export const loadXrPrefsCookie = (observer: Observer): XrExtraPrefs => {
         if (typeof parsed.ms === 'number' && Number.isFinite(parsed.ms)) {
             observer.set('xr.moveSpeed', Number(clamp(parsed.ms, 0.6, 5.0).toFixed(1)));
         }
-        if (parsed.hg === 0 || parsed.hg === 1) {
+        if (current && (parsed.hg === 0 || parsed.hg === 1)) {
             observer.set('xr.handGestures', parsed.hg === 1);
         }
-        if (current && (parsed.lf === 0 || parsed.lf === 1)) {
+        if (parsed.lf === 0 || parsed.lf === 1) {
             observer.set('xr.lodFade', parsed.lf === 1);
         }
         if (parsed.sp === 0 || parsed.sp === 1) {
@@ -135,7 +135,7 @@ export const loadXrPrefsCookie = (observer: Observer): XrExtraPrefs => {
         if (parsed.dh === 'left' || parsed.dh === 'right') {
             observer.set('xr.dominantHand', parsed.dh);
         }
-        if (current && (parsed.hz === 0 || parsed.hz === 1)) {
+        if (parsed.hz === 0 || parsed.hz === 1) {
             observer.set('xr.haze', parsed.hz === 1);
         }
         if (parsed.aa === 'standard' || parsed.aa === 'high') {
@@ -169,7 +169,7 @@ export const saveXrPrefsCookie = (observer: Observer, extra: XrExtraPrefs) => {
             tm: observer.get('xr.turnMode') === 'snap' ? 'snap' : 'smooth',
             ms: Number(clamp(Number(observer.get('xr.moveSpeed') ?? 1.8), 0.6, 5.0).toFixed(1)),
             ho: Number(clamp(extra.heightOffset, -0.8, 2.0).toFixed(1)),
-            hg: observer.get('xr.handGestures') === true ? 1 : 0,
+            hg: observer.get('xr.handGestures') !== false ? 1 : 0,
             lf: observer.get('xr.lodFade') !== false ? 1 : 0,
             mp: extra.mapEnabled ? 1 : 0,
             sp: observer.get('xr.showPois') !== false ? 1 : 0,
