@@ -10,12 +10,15 @@ const XR_PREFS_COOKIE_MAX_AGE = 60 * 60 * 24 * 365;
 export type XrExtraPrefs = {
     heightOffset: number;
     mapEnabled: boolean;
+    controllerTurnMode: 'smooth' | 'snap';
+    handTurnMode: 'smooth' | 'snap';
 };
 
 type SerializedXrPrefs = {
     v?: number;
     vs?: number;
     tm?: string;
+    htm?: string;
     ms?: number;
     ho?: number;
     hg?: number;
@@ -101,7 +104,9 @@ const readCookie = (name: string): string | undefined => {
 export const loadXrPrefsCookie = (observer: Observer): XrExtraPrefs => {
     const defaults: XrExtraPrefs = {
         heightOffset: 0,
-        mapEnabled: true
+        mapEnabled: true,
+        controllerTurnMode: 'smooth',
+        handTurnMode: 'snap'
     };
     try {
         const current = readCookie(XR_PREFS_COOKIE);
@@ -118,7 +123,11 @@ export const loadXrPrefsCookie = (observer: Observer): XrExtraPrefs => {
             observer.set('xr.vignetteStrength', Number(clamp(parsed.vs, 0.2, 1.0).toFixed(2)));
         }
         if (parsed.tm === 'smooth' || parsed.tm === 'snap') {
+            defaults.controllerTurnMode = parsed.tm;
             observer.set('xr.turnMode', parsed.tm);
+        }
+        if (parsed.htm === 'smooth' || parsed.htm === 'snap') {
+            defaults.handTurnMode = parsed.htm;
         }
         if (typeof parsed.ms === 'number' && Number.isFinite(parsed.ms)) {
             observer.set('xr.moveSpeed', Number(clamp(parsed.ms, 0.6, 5.0).toFixed(1)));
@@ -166,7 +175,8 @@ export const saveXrPrefsCookie = (observer: Observer, extra: XrExtraPrefs) => {
         const payload: SerializedXrPrefs = {
             v: observer.get('xr.comfortVignette') !== false ? 1 : 0,
             vs: Number(clamp(Number(observer.get('xr.vignetteStrength') ?? 0.75), 0.2, 1.0).toFixed(2)),
-            tm: observer.get('xr.turnMode') === 'snap' ? 'snap' : 'smooth',
+            tm: extra.controllerTurnMode,
+            htm: extra.handTurnMode,
             ms: Number(clamp(Number(observer.get('xr.moveSpeed') ?? 1.8), 0.6, 5.0).toFixed(1)),
             ho: Number(clamp(extra.heightOffset, -0.8, 2.0).toFixed(1)),
             hg: observer.get('xr.handGestures') !== false ? 1 : 0,

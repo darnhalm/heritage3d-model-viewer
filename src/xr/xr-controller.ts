@@ -217,6 +217,14 @@ export class XrSessionController {
 
     private microCruiseOpenTimer = 0;
 
+    private controllerTurnMode: 'smooth' | 'snap' = 'smooth';
+
+    private handTurnMode: 'smooth' | 'snap' = 'snap';
+
+    private activeInputIsHands: boolean | null = null;
+
+    private syncingTurnMode = false;
+
     private lastPointingAtUi = false;
 
     private handPinchHoldSec = 0;
@@ -275,14 +283,26 @@ export class XrSessionController {
         const restoredPrefs = loadXrPrefsCookie(opts.observer);
         this.heightOffsetMeters = restoredPrefs.heightOffset;
         this.lookDownMap.setActive(restoredPrefs.mapEnabled);
+        this.controllerTurnMode = restoredPrefs.controllerTurnMode;
+        this.handTurnMode = restoredPrefs.handTurnMode;
         const persistPrefs = () => {
             saveXrPrefsCookie(this.opts.observer, {
                 heightOffset: this.heightOffsetMeters,
-                mapEnabled: this.lookDownMap.active
+                mapEnabled: this.lookDownMap.active,
+                controllerTurnMode: this.controllerTurnMode,
+                handTurnMode: this.handTurnMode
             });
         };
         this.xrPrefObserverHandle = opts.observer.on('*:set', (path: string) => {
-            if (path.startsWith('xr.')) persistPrefs();
+            if (path === 'xr.turnMode' && !this.syncingTurnMode) {
+                const mode = this.opts.observer.get('xr.turnMode') === 'snap' ? 'snap' : 'smooth';
+                if (this.activeInputIsHands === true) {
+                    this.handTurnMode = mode;
+                } else {
+                    this.controllerTurnMode = mode;
+                }
+            }
+            if (path.startsWith('xr.') && !this.syncingTurnMode) persistPrefs();
             if (this.active && (path === 'skybox.value' || path === 'skybox.background' || path === 'skybox.blur' || path === 'skybox.exposure')) {
                 saveXrSceneSkyCookie(this.opts.observer);
             }
@@ -878,6 +898,21 @@ export class XrSessionController {
         const offHandSource = dominantHand === 'left' ? rightSource : leftSource;
         const microgesturesEnabled = this.opts.observer.get('xr.handGestures') !== false;
 
+        // Auto-apply the preferred turn mode per input type (hands default to 'snap', controllers to 'smooth'),
+        // while preserving any explicit user toggle separately for hands and controllers.
+        const hasHands = !!leftSource?.hand?.tracking || !!rightSource?.hand?.tracking;
+        const hasControllers = (!!leftSource && !leftSource.hand) || (!!rightSource && !rightSource.hand);
+        const usingHands: boolean | null = hasHands ? true : (hasControllers ? false : null);
+        if (usingHands !== null && usingHands !== this.activeInputIsHands) {
+            this.activeInputIsHands = usingHands;
+            const targetTurnMode = usingHands ? this.handTurnMode : this.controllerTurnMode;
+            if (this.opts.observer.get('xr.turnMode') !== targetTurnMode) {
+                this.syncingTurnMode = true;
+                this.opts.observer.set('xr.turnMode', targetTurnMode);
+                this.syncingTurnMode = false;
+            }
+        }
+
         const aimStick = readStickAxes(dominantSource);
         const moveStick = readStickAxes(offHandSource);
 
@@ -1279,6 +1314,7 @@ export class XrSessionController {
         this.microCruiseTurnBlend = 0;
         this.microCruiseHandSide = null;
         this.microCruiseOpenTimer = 0;
+        this.activeInputIsHands = null;
         this.handPinchHoldSec = 0;
         this.lastPointingAtUi = false;
     }
