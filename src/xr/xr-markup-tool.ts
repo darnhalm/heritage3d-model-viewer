@@ -27,6 +27,8 @@ export type XrMarkupCallbacks = {
 const tmpRayOrigin = new Vec3();
 const tmpRayDir = new Vec3();
 const tmpRayEnd = new Vec3();
+const tmpLineA = new Vec3();
+const tmpLineB = new Vec3();
 const tmpColor = new Color(0.94, 0.27, 0.27, 1);
 
 const isBtnPressed = (source: XrInputSource | null, index: number): boolean => {
@@ -303,8 +305,31 @@ export class XrMarkupTool {
             }
         }
 
+        this.drawLiveDraftPreview(rigScale);
         this.wasTriggerHeld = triggerHeld;
         return true;
+    }
+
+    private drawLiveDraftPreview(rigScale: number) {
+        if (!this.draft || this.draft.points.length === 0) return;
+        const pts = this.draft.points;
+        const norms = this.draft.normals;
+        const lift = 0.015 * rigScale;
+        for (let i = 0; i < pts.length - 1; i++) {
+            const n0 = norms[i] ?? Vec3.UP;
+            const n1 = norms[i + 1] ?? n0;
+            tmpLineA.copy(pts[i]).addScaled(n0, lift);
+            tmpLineB.copy(pts[i + 1]).addScaled(n1, lift);
+            this.app.drawLine(tmpLineA, tmpLineB, tmpColor);
+        }
+        if (this.draft.previewPoint && pts.length > 0) {
+            const lastIdx = pts.length - 1;
+            const n0 = norms[lastIdx] ?? Vec3.UP;
+            const n1 = this.draft.previewNormal ?? n0;
+            tmpLineA.copy(pts[lastIdx]).addScaled(n0, lift);
+            tmpLineB.copy(this.draft.previewPoint).addScaled(n1, lift);
+            this.app.drawLine(tmpLineA, tmpLineB, tmpColor);
+        }
     }
 
     destroy() {

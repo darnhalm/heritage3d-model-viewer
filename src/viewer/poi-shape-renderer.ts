@@ -4,13 +4,11 @@ import {
     CULLFACE_NONE,
     LAYERID_WORLD,
     PRIMITIVE_TRIANGLES,
-    SEMANTIC_COLOR,
-    SEMANTIC_POSITION,
     Color,
     Entity,
     Mesh,
     MeshInstance,
-    ShaderMaterial,
+    StandardMaterial,
     Vec3,
     createMesh,
     type AppBase
@@ -34,59 +32,29 @@ type ParsedPoiWithShape = {
     shape: PoiShape;
 };
 
-const vertexGLSL = /* glsl */`
-attribute vec3 vertex_position;
-attribute vec4 vertex_color;
-
-varying vec4 vColor;
-
-uniform mat4 matrix_model;
-uniform mat4 matrix_viewProjection;
-
-void main(void) {
-    vColor = vertex_color;
-    gl_Position = matrix_viewProjection * matrix_model * vec4(vertex_position, 1.0);
-}
-`;
-
-const fragmentGLSL = /* glsl */`
-precision highp float;
-
-varying vec4 vColor;
-
-void main(void) {
-    gl_FragColor = vColor;
-}
-`;
-
-const vertexWGSL = /* wgsl */`
-attribute vertex_position: vec3f;
-attribute vertex_color: vec4f;
-
-varying vColor: vec4f;
-
-uniform matrix_model: mat4x4f;
-uniform matrix_viewProjection: mat4x4f;
-
-@vertex
-fn vertexMain(input: VertexInput) -> VertexOutput {
-    var output: VertexOutput;
-    output.vColor = vertex_color;
-    output.position = uniform.matrix_viewProjection * uniform.matrix_model * vec4f(vertex_position, 1.0);
-    return output;
-}
-`;
-
-const fragmentWGSL = /* wgsl */`
-varying vColor: vec4f;
-
-@fragment
-fn fragmentMain(input: FragmentInput) -> FragmentOutput {
-    var output: FragmentOutput;
-    output.color = input.vColor;
-    return output;
-}
-`;
+const createVertexColorMaterial = (name: string, depthBias: number): StandardMaterial => {
+    const mat = new StandardMaterial();
+    mat.name = name;
+    mat.useLighting = false;
+    mat.useSkybox = false;
+    mat.useFog = false;
+    mat.useTonemap = false;
+    mat.diffuse = new Color(0, 0, 0);
+    mat.emissive = new Color(1, 1, 1);
+    mat.emissiveVertexColor = true;
+    mat.emissiveVertexColorChannel = 'rgb';
+    mat.opacity = 1;
+    mat.opacityVertexColor = true;
+    mat.opacityVertexColorChannel = 'a';
+    mat.blendType = BLEND_NORMAL;
+    mat.depthTest = true;
+    mat.depthWrite = false;
+    mat.cull = CULLFACE_NONE;
+    mat.depthBias = depthBias;
+    mat.slopeDepthBias = -2;
+    mat.update();
+    return mat;
+};
 
 const tmpP0 = new Vec3();
 const tmpP1 = new Vec3();
@@ -187,9 +155,9 @@ export class PoiShapeRenderer {
 
     private readonly root: Entity;
 
-    private readonly ribbonMaterial: ShaderMaterial;
+    private readonly ribbonMaterial: StandardMaterial;
 
-    private readonly fillMaterial: ShaderMaterial;
+    private readonly fillMaterial: StandardMaterial;
 
     private ribbonMesh: Mesh | null = null;
 
@@ -225,39 +193,8 @@ export class PoiShapeRenderer {
         this.root = new Entity('PoiShapeMarkupRoot');
         this.app.root.addChild(this.root);
 
-        this.ribbonMaterial = new ShaderMaterial({
-            uniqueName: 'PoiShapeRibbonMat',
-            attributes: {
-                vertex_position: SEMANTIC_POSITION,
-                vertex_color: SEMANTIC_COLOR
-            },
-            vertexGLSL,
-            fragmentGLSL,
-            vertexWGSL,
-            fragmentWGSL
-        });
-        this.ribbonMaterial.blendType = BLEND_NORMAL;
-        this.ribbonMaterial.depthTest = true;
-        this.ribbonMaterial.depthWrite = false;
-        this.ribbonMaterial.cull = CULLFACE_NONE;
-        this.ribbonMaterial.update();
-
-        this.fillMaterial = new ShaderMaterial({
-            uniqueName: 'PoiShapeFillMat',
-            attributes: {
-                vertex_position: SEMANTIC_POSITION,
-                vertex_color: SEMANTIC_COLOR
-            },
-            vertexGLSL,
-            fragmentGLSL,
-            vertexWGSL,
-            fragmentWGSL
-        });
-        this.fillMaterial.blendType = BLEND_NORMAL;
-        this.fillMaterial.depthTest = true;
-        this.fillMaterial.depthWrite = false;
-        this.fillMaterial.cull = CULLFACE_NONE;
-        this.fillMaterial.update();
+        this.ribbonMaterial = createVertexColorMaterial('PoiShapeRibbonMat', -6);
+        this.fillMaterial = createVertexColorMaterial('PoiShapeFillMat', -3);
     }
 
     /**

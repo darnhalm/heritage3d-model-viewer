@@ -434,6 +434,8 @@ export class XrHelpPanel {
 
     private layer: Layer | null = null;
 
+    private ownsLayer = false;
+
     private rootEntity: Entity | null = null;
 
     private quadEntity: Entity | null = null;
@@ -460,10 +462,14 @@ export class XrHelpPanel {
 
     private disposed = false;
 
-    constructor(app: AppBase, observer: Observer, cameraEntity: Entity) {
+    constructor(app: AppBase, observer: Observer, cameraEntity: Entity, sharedUiLayer?: Layer) {
         this.app = app;
         this.observer = observer;
         this.cameraEntity = cameraEntity;
+        if (sharedUiLayer) {
+            this.layer = sharedUiLayer;
+            this.ownsLayer = false;
+        }
     }
 
     get isOpen(): boolean {
@@ -558,15 +564,18 @@ export class XrHelpPanel {
         if (this.initialized) return;
         this.initialized = true;
 
-        this.layer = new Layer({
-            name: 'XrHelpPanel',
-            opaqueSortMode: SORTMODE_NONE,
-            transparentSortMode: SORTMODE_NONE
-        });
-        this.app.scene.layers.pushTransparent(this.layer);
-        const cam = this.cameraEntity.camera;
-        if (cam && !cam.layers.includes(this.layer.id)) {
-            cam.layers = [...cam.layers, this.layer.id];
+        if (!this.layer) {
+            this.layer = new Layer({
+                name: 'XrHelpPanel',
+                opaqueSortMode: SORTMODE_NONE,
+                transparentSortMode: SORTMODE_NONE
+            });
+            this.ownsLayer = true;
+            this.app.scene.layers.pushTransparent(this.layer);
+            const cam = this.cameraEntity.camera;
+            if (cam && !cam.layers.includes(this.layer.id)) {
+                cam.layers = [...cam.layers, this.layer.id];
+            }
         }
 
         this.canvas = document.createElement('canvas');
@@ -600,9 +609,10 @@ export class XrHelpPanel {
         this.material.opacityMap = this.texture;
         this.material.opacityMapChannel = 'a';
         this.material.opacity = 0.98;
+        this.material.alphaTest = 0.05;
         this.material.blendType = BLEND_NORMAL;
-        this.material.depthTest = false;
-        this.material.depthWrite = false;
+        this.material.depthTest = true;
+        this.material.depthWrite = true;
         this.material.cull = CULLFACE_NONE;
         this.material.update();
 
@@ -918,13 +928,13 @@ export class XrHelpPanel {
         this.rootEntity?.destroy();
         this.material?.destroy();
         this.texture?.destroy();
-        if (this.layer) {
+        if (this.layer && this.ownsLayer) {
             const cam = this.cameraEntity.camera;
             if (cam) {
                 cam.layers = cam.layers.filter(id => id !== this.layer!.id);
             }
             this.app.scene.layers.remove(this.layer);
-            this.layer = null;
         }
+        this.layer = null;
     }
 }

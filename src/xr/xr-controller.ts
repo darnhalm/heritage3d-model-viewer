@@ -259,7 +259,6 @@ export class XrSessionController {
             opts.camera,
             poi => this.jumpToPoi(poi)
         );
-        this.helpPanel = new XrHelpPanel(opts.app, opts.observer, opts.camera);
         this.galleryWall = new XrGalleryWall(opts.app, opts.observer, opts.vrOrigin);
         const restoredPrefs = loadXrPrefsCookie(opts.observer);
         this.heightOffsetMeters = restoredPrefs.heightOffset;
@@ -356,6 +355,7 @@ export class XrSessionController {
                 this.helpPanel.toggle(rigScale, anyHand ? 'hands' : 'controllers');
             }
         });
+        this.helpPanel = new XrHelpPanel(opts.app, opts.observer, opts.camera, this.wristMenu.uiLayer);
         this.vignette = new XrComfortVignette(opts.app, opts.camera);
         this.teleport = new XrTeleportHelper(opts.app);
 
@@ -430,6 +430,10 @@ export class XrSessionController {
             this.opts.observer.set('runtime.xrActive', true);
             this.opts.observer.set('runtime.xrMode', mode);
             this.opts.onSessionStart(mode);
+        });
+
+        xr.on('error', () => {
+            this.pendingMode = null;
         });
 
         xr.on('end', () => {
@@ -516,7 +520,7 @@ export class XrSessionController {
      */
     start(mode: XrSessionMode) {
         const xr = this.opts.app.xr;
-        if (!xr || this.active) return;
+        if (!xr || this.active || xr.active || this.pendingMode !== null) return;
 
         const xrType = mode === 'mr' ? XRTYPE_AR : XRTYPE_VR;
         const nativeAvailable = mode === 'mr' ? this.nativeArAvailable : this.nativeVrAvailable;
@@ -524,6 +528,15 @@ export class XrSessionController {
 
         if (!nativeAvailable) {
             if (this.opts.app.graphicsDevice.isWebGPU && webglAvailable) {
+                try {
+                    const rec = Boolean(this.opts.observer.get('debug.tileRecording'));
+                    const dbg = Boolean(this.opts.observer.get('debug.tileDebug'));
+                    if (rec || dbg) {
+                        window.sessionStorage.setItem('h3d_xr_resume_debug', JSON.stringify({ rec, dbg }));
+                    }
+                } catch {
+                    // Ignore storage restrictions.
+                }
                 const nextUrl = new URL(window.location.href);
                 nextUrl.searchParams.delete('webgpu');
                 nextUrl.searchParams.set('webgl', '1');
@@ -549,12 +562,17 @@ export class XrSessionController {
                 optionalFeatures: ['hand-tracking'],
                 callback: (err: Error | null) => {
                     if (!err) return;
-                    if (allowLocalFallback && spaceType === XRSPACE_LOCALFLOOR) {
+                    const msg = String(err.message || '');
+                    if (/already started/i.test(msg) || xr.active) {
+                        this.pendingMode = null;
+                        return;
+                    }
+                    if (allowLocalFallback && spaceType === XRSPACE_LOCALFLOOR && !/not allowed|user|cancel|denied/i.test(msg)) {
                         startSession(XRSPACE_LOCAL, false);
                         return;
                     }
                     this.pendingMode = null;
-                    this.opts.onError(err.message || 'Failed to start WebXR session.');
+                    this.opts.onError(msg || 'Failed to start WebXR session.');
                 }
             });
         };

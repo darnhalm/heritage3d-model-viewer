@@ -516,7 +516,7 @@ class App extends React.Component<{ observer: Observer }> {
         const currentPoiIndex = activePoiIndex >= 0 ? activePoiIndex : (poiList.length > 0 ? 0 : -1);
         const currentPoi = currentPoiIndex >= 0 ? poiList[currentPoiIndex] : null;
         const xrActive = !!this.state?.runtime?.xrActive;
-        const showLeftPanel = !xrActive && !(embed?.enabled && !embed?.panel);
+        const mountLeftPanel = !(embed?.enabled && !embed?.panel);
         const activePopup = this.state.ui.active;
         const showViewerBackdrop = this.state.scene.nodes !== '[]' && (activePopup === 'info' || activePopup === 'view');
         const showLoadControls = !embed?.enabled && (this.state?.ui?.cta ?? true);
@@ -539,8 +539,8 @@ class App extends React.Component<{ observer: Observer }> {
             rgbToCssColor(this.state.skybox.backgroundColor) :
             DEFAULT_LOADING_BACKGROUND_COLOR;
         return <div id="application-container" className={showViewerBackdrop ? 'has-viewer-backdrop' : undefined}>
-            {showLeftPanel && (
-                <Container id="panel-left" width={32} flex resizable='right' resizeMin={220} resizeMax={800}>
+            {mountLeftPanel && (
+                <Container id="panel-left" width={32} flex resizable='right' resizeMin={220} resizeMax={800} hidden={xrActive}>
                     <div className="header" style={{ display: 'none' }}>
                         <div id="title">
                             <div>HERITAGE3D Viewer v1.0</div>

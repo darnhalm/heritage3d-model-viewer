@@ -104,8 +104,10 @@ uniform float uHandOutlineThickness;
 const HAND_DEPTH_MASK_END_VS = `
 #ifdef NORMALS
 {
-    vPositionW -= normalize(vNormalW) * uHandOutlineThickness;
-    gl_Position = matrix_viewProjection * vec4(vPositionW, 1.0);
+    vec3 nW = normalize(getNormal());
+    vec3 pW = dPositionW - nW * uHandOutlineThickness;
+    vPositionW = pW;
+    gl_Position = matrix_viewProjection * vec4(pW, 1.0);
 }
 #endif
 `;
@@ -452,7 +454,7 @@ export class XrHandsVisuals {
                         // Exact Meta `animated-hand.ts` scale & per-hand shader uniforms.
                         const handScale = rigScale * 1.03;
                         visual.entity.setLocalScale(handScale, handScale, handScale);
-                        const thickness = 0.0014 * rigScale;
+                        const thickness = 0.0018 * rigScale;
                         for (const mi of visual.depthInstances) {
                             mi.setParameter('uHandOutlineThickness', thickness);
                         }
@@ -871,17 +873,23 @@ export class XrHandsVisuals {
         depthOut: MeshInstance[],
         outlineOut: MeshInstance[]
     ) {
-        const renders = root.findComponents('render') as unknown as Array<{ meshInstances?: MeshInstance[] }>;
+        // IMPORTANT: never reassign `r.meshInstances = ...` on an existing RenderComponent —
+        // PlayCanvas's setter calls `destroyMeshInstances()` first, which destroys `mi.mesh`
+        // and `mi.skinInstance`! Keep the original MeshInstance in place for Pass 1 and attach
+        // Pass 2 on a dedicated sibling child Entity sharing the same mesh & GPU skinInstance.
+        const renders = root.findComponents('render') as unknown as Array<{
+            entity: Entity;
+            meshInstances?: MeshInstance[];
+        }>;
+        const outlineList: MeshInstance[] = [];
         for (const r of renders) {
             if (!r.meshInstances?.length) continue;
-            const combined: MeshInstance[] = [];
             for (const mi of r.meshInstances) {
                 // Pass 1: FrontSide depth-only mask (opaque sub-layer) preventing internal finger overlap.
                 mi.material = this.handDepthMaskMat;
                 mi.castShadow = false;
                 mi.receiveShadow = false;
                 mi.cull = false;
-                combined.push(mi);
                 depthOut.push(mi);
 
                 // Pass 2: BackSide crisp white silhouette sharing the exact same mesh & GPU skinInstance.
@@ -890,10 +898,18 @@ export class XrHandsVisuals {
                 outlineMi.castShadow = false;
                 outlineMi.receiveShadow = false;
                 outlineMi.cull = false;
-                combined.push(outlineMi);
+                outlineList.push(outlineMi);
                 outlineOut.push(outlineMi);
             }
-            r.meshInstances = combined;
+        }
+        if (outlineList.length > 0) {
+            const outlineEntity = new Entity('MetaHandOutline');
+            outlineEntity.addComponent('render', {
+                meshInstances: outlineList,
+                castShadows: false,
+                receiveShadows: false
+            });
+            root.addChild(outlineEntity);
         }
     }
 
