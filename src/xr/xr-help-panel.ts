@@ -137,142 +137,86 @@ const drawCallout = (
     ctx.restore();
 };
 
-/**
- * Draw a clean IKEA-style technical line-art diagram of a ringless Meta Quest 3 Touch Plus controller.
- *
- * @param ctx - 2D canvas context.
- * @param cx - Center X.
- * @param cy - Center Y.
- * @param side - `'left'` or `'right'` physical controller.
- * @param accent - Active theme accent color.
- */
-const drawTouchPlusController = (
-    ctx: CanvasRenderingContext2D,
-    cx: number,
-    cy: number,
-    side: 'left' | 'right',
-    accent: string
-) => {
-    const dir = side === 'left' ? -1 : 1;
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.strokeStyle = INK;
-    ctx.lineWidth = 3;
-    ctx.lineJoin = 'round';
-    ctx.lineCap = 'round';
+type HelpArtKey = 'controllers' | 'handsBasics' | 'handsMicro';
 
-    // Handle silhouette (slight ergonomic tilt outward).
-    ctx.beginPath();
-    ctx.moveTo(dir * -26, 20);
-    ctx.quadraticCurveTo(dir * -42, 95, dir * -20, 155);
-    ctx.quadraticCurveTo(dir * 2, 168, dir * 24, 152);
-    ctx.quadraticCurveTo(dir * 38, 95, dir * 32, 22);
-    ctx.stroke();
+const HELP_ART_URLS: Record<HelpArtKey, string> = {
+    controllers: './static/xr-help/controllers.jpg',
+    handsBasics: './static/xr-help/hands-basics.jpg',
+    handsMicro: './static/xr-help/hands-micro.jpg'
+};
 
-    // Index trigger outline tucked behind top edge.
-    ctx.save();
-    ctx.strokeStyle = accent;
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(dir * -14, -76);
-    ctx.quadraticCurveTo(dir * 4, -98, dir * 24, -74);
-    ctx.stroke();
-    ctx.restore();
-
-    // Grip button notch on inner handle side.
-    ctx.beginPath();
-    ctx.moveTo(dir * -32, 48);
-    ctx.lineTo(dir * -40, 62);
-    ctx.lineTo(dir * -35, 96);
-    ctx.lineTo(dir * -26, 102);
-    ctx.stroke();
-
-    // Iconic ringless Touch Plus flat oval faceplate.
-    ctx.beginPath();
-    ctx.ellipse(0, -18, 56, 62, dir * -0.18, 0, Math.PI * 2);
-    ctx.fillStyle = '#1e2025';
-    ctx.fill();
-    ctx.stroke();
-
-    // Subtle inner rim on faceplate.
-    ctx.beginPath();
-    ctx.ellipse(0, -18, 46, 51, dir * -0.18, 0, Math.PI * 2);
-    ctx.strokeStyle = 'rgba(241, 243, 247, 0.25)';
-    ctx.lineWidth = 1.8;
-    ctx.stroke();
-
-    // Thumbstick (outer-upper position).
-    const stickX = dir * -14;
-    const stickY = -36;
-    ctx.beginPath();
-    ctx.arc(stickX, stickY, 18, 0, Math.PI * 2);
-    ctx.fillStyle = '#2a2d34';
-    ctx.fill();
-    ctx.strokeStyle = accent;
-    ctx.lineWidth = 3;
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(stickX, stickY, 9, 0, Math.PI * 2);
-    ctx.strokeStyle = 'rgba(241, 243, 247, 0.45)';
-    ctx.lineWidth = 1.6;
-    ctx.stroke();
-
-    // Two face buttons: X/Y on left controller, A/B on right controller.
-    const btnTopX = dir * 22;
-    const btnTopY = -38;
-    const btnBotX = dir * 18;
-    const btnBotY = -6;
-    const topLabel = side === 'left' ? 'Y' : 'B';
-    const botLabel = side === 'left' ? 'X' : 'A';
-
-    for (const [bx, by, lbl] of [[btnTopX, btnTopY, topLabel], [btnBotX, btnBotY, botLabel]] as const) {
-        ctx.beginPath();
-        ctx.arc(bx, by, 12.5, 0, Math.PI * 2);
-        ctx.fillStyle = '#2a2d34';
-        ctx.fill();
-        ctx.strokeStyle = INK;
-        ctx.lineWidth = 2.4;
-        ctx.stroke();
-        ctx.font = '700 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-        ctx.fillStyle = INK;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(lbl, bx, by + 1);
-    }
-
-    // Menu / Meta flat button near lower center of faceplate.
-    ctx.beginPath();
-    ctx.arc(dir * -12, 10, 8, 0, Math.PI * 2);
-    ctx.strokeStyle = 'rgba(241, 243, 247, 0.55)';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-
-    ctx.restore();
+type CropRect = {
+    u0: number;
+    v0: number;
+    u1: number;
+    v1: number;
 };
 
 /**
- * Draw an IKEA-style minimalist hand-tracking gesture card (line-art icon + title + caption).
+ * Draw a cropped region from a dark-backdrop technical illustration into a destination box
+ * while preserving exact aspect ratio and blending seamlessly into dark panels via `lighten`.
  *
  * @param ctx - 2D canvas context.
- * @param x - Card left X.
- * @param y - Card top Y.
- * @param w - Card width.
- * @param h - Card height.
- * @param kind - Gesture diagram type.
- * @param title - Card title.
- * @param caption - Short instruction text.
- * @param accent - Active theme accent color.
+ * @param img - Loaded HTMLImageElement.
+ * @param crop - Normalized source crop rect (`0..1`).
+ * @param dx - Destination box X.
+ * @param dy - Destination box Y.
+ * @param dw - Destination box width.
+ * @param dh - Destination box height.
+ * @param flipX - Optional horizontal mirror (e.g. for left-handed wrist illustration).
  */
-const drawHandGestureCard = (
+const drawTechnicalArt = (
+    ctx: CanvasRenderingContext2D,
+    img: HTMLImageElement,
+    crop: CropRect,
+    dx: number,
+    dy: number,
+    dw: number,
+    dh: number,
+    flipX = false
+) => {
+    const iw = img.naturalWidth;
+    const ih = img.naturalHeight;
+    if (iw <= 0 || ih <= 0) return;
+
+    const sx = crop.u0 * iw;
+    const sy = crop.v0 * ih;
+    const sw = (crop.u1 - crop.u0) * iw;
+    const sh = (crop.v1 - crop.v0) * ih;
+    if (sw <= 0 || sh <= 0) return;
+
+    const scale = Math.min(dw / sw, dh / sh);
+    const rw = sw * scale;
+    const rh = sh * scale;
+    const rx = dx + (dw - rw) * 0.5;
+    const ry = dy + (dh - rh) * 0.5;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(dx, dy, dw, dh);
+    ctx.clip();
+    ctx.globalCompositeOperation = 'lighten';
+    if (flipX) {
+        ctx.translate(rx + rw, ry);
+        ctx.scale(-1, 1);
+        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, rw, rh);
+    } else {
+        ctx.drawImage(img, sx, sy, sw, sh, rx, ry, rw, rh);
+    }
+    ctx.restore();
+};
+
+const drawArtCard = (
     ctx: CanvasRenderingContext2D,
     x: number,
     y: number,
     w: number,
     h: number,
-    kind: 'wrist' | 'poke' | 'swipe-turn' | 'swipe-walk' | 'map',
+    img: HTMLImageElement | null,
+    crop: CropRect,
     title: string,
     caption: string,
-    accent: string
+    flipX = false
 ) => {
     drawRoundedRect(ctx, x, y, w, h, 16);
     ctx.fillStyle = BG_CARD;
@@ -281,136 +225,20 @@ const drawHandGestureCard = (
     ctx.strokeStyle = BORDER;
     ctx.stroke();
 
-    const cx = x + w * 0.5;
-    const cy = y + 76;
-    ctx.save();
-    ctx.strokeStyle = INK;
-    ctx.lineWidth = 3;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-
-    if (kind === 'wrist') {
-        // Forearm + wrist-watch dial facing viewer.
-        ctx.beginPath();
-        ctx.moveTo(cx - 58, cy + 28);
-        ctx.lineTo(cx + 42, cy + 28);
-        ctx.moveTo(cx - 58, cy - 8);
-        ctx.lineTo(cx + 42, cy - 8);
-        ctx.stroke();
-        // Watch face floating above wrist.
-        drawRoundedRect(ctx, cx - 22, cy - 42, 44, 30, 6);
-        ctx.fillStyle = '#1b1c1f';
-        ctx.fill();
-        ctx.strokeStyle = accent;
-        ctx.stroke();
-        // Gaze eye rays down to watch.
-        ctx.setLineDash([4, 5]);
-        ctx.strokeStyle = INK_DIM;
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(cx, cy - 58);
-        ctx.lineTo(cx, cy - 44);
-        ctx.stroke();
-        ctx.setLineDash([]);
-    } else if (kind === 'poke') {
-        // Button quad + extended index finger poking it.
-        drawRoundedRect(ctx, cx + 12, cy - 32, 34, 64, 8);
-        ctx.strokeStyle = accent;
-        ctx.stroke();
-        // Finger silhouette.
-        ctx.strokeStyle = INK;
-        ctx.beginPath();
-        ctx.moveTo(cx - 52, cy + 16);
-        ctx.lineTo(cx - 18, cy + 16);
-        ctx.lineTo(cx - 18, cy - 8);
-        ctx.lineTo(cx + 12, cy - 8);
-        ctx.lineTo(cx + 12, cy + 6);
-        ctx.lineTo(cx - 12, cy + 6);
-        ctx.stroke();
-        // Tap ripple.
-        ctx.beginPath();
-        ctx.arc(cx + 16, cy - 1, 10, -1.1, 1.1);
-        ctx.strokeStyle = accent;
-        ctx.lineWidth = 2.5;
-        ctx.stroke();
-    } else if (kind === 'swipe-turn' || kind === 'swipe-walk') {
-        // Meta Horizon OS Microgestures: index-finger phalanx with thumb swipe arrows.
-        const col = kind === 'swipe-turn' ? accent : '#38bdf8';
-        // Minimalist curled index-finger phalanx silhouette.
-        drawRoundedRect(ctx, cx - 22, cy - 10, 44, 24, 11);
-        ctx.fillStyle = 'rgba(138, 186, 245, 0.18)';
-        ctx.fill();
-        ctx.strokeStyle = INK;
-        ctx.lineWidth = 2.8;
-        ctx.stroke();
-
-        // Thumb contact dot on the phalanx.
-        ctx.beginPath();
-        ctx.arc(cx, cy + 2, 6, 0, Math.PI * 2);
-        ctx.fillStyle = col;
-        ctx.fill();
-
-        // Bold directional microgesture arrows (left/right for turn, up/down for walk).
-        ctx.strokeStyle = col;
-        ctx.lineWidth = 3.8;
-        if (kind === 'swipe-turn') {
-            // Left chevron ◀
-            ctx.beginPath();
-            ctx.moveTo(cx - 38, cy - 12);
-            ctx.lineTo(cx - 52, cy + 2);
-            ctx.lineTo(cx - 38, cy + 16);
-            ctx.stroke();
-            // Right chevron ▶
-            ctx.beginPath();
-            ctx.moveTo(cx + 38, cy - 12);
-            ctx.lineTo(cx + 52, cy + 2);
-            ctx.lineTo(cx + 38, cy + 16);
-            ctx.stroke();
-        } else {
-            // Forward chevron ▲
-            ctx.beginPath();
-            ctx.moveTo(cx - 14, cy - 24);
-            ctx.lineTo(cx, cy - 38);
-            ctx.lineTo(cx + 14, cy - 24);
-            ctx.stroke();
-            // Backward chevron ▼
-            ctx.beginPath();
-            ctx.moveTo(cx - 14, cy + 28);
-            ctx.lineTo(cx, cy + 42);
-            ctx.lineTo(cx + 14, cy + 28);
-            ctx.stroke();
-        }
-    } else {
-        // Head tilted down + floating field map quad.
-        ctx.beginPath();
-        ctx.arc(cx - 24, cy - 22, 18, 0, Math.PI * 2);
-        ctx.stroke();
-        // Downward gaze arrow.
-        ctx.strokeStyle = accent;
-        ctx.beginPath();
-        ctx.moveTo(cx - 12, cy - 8);
-        ctx.lineTo(cx + 16, cy + 18);
-        ctx.stroke();
-        // Map rectangle below.
-        drawRoundedRect(ctx, cx + 6, cy + 16, 46, 30, 5);
-        ctx.strokeStyle = INK;
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.arc(cx + 29, cy + 31, 4, 0, Math.PI * 2);
-        ctx.fillStyle = accent;
-        ctx.fill();
+    if (img && img.complete && img.naturalWidth > 0) {
+        drawTechnicalArt(ctx, img, crop, x + 8, y + 6, w - 16, h - 72, flipX);
     }
-    ctx.restore();
 
+    const cx = x + w * 0.5;
     ctx.font = '700 18px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
     ctx.fillStyle = INK;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(title, cx, y + 148);
+    ctx.fillText(title, cx, y + h - 48);
 
     ctx.font = '500 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
     ctx.fillStyle = INK_DIM;
-    ctx.fillText(caption, cx, y + 174);
+    ctx.fillText(caption, cx, y + h - 22);
 };
 
 /**
@@ -457,6 +285,14 @@ export class XrHelpPanel {
     private cursorY = -1;
 
     private lastRenderKey = '';
+
+    private readonly artImages: Record<HelpArtKey, HTMLImageElement | null> = {
+        controllers: null,
+        handsBasics: null,
+        handsMicro: null
+    };
+
+    private artVersion = 0;
 
     private wasTriggerHeld = false;
 
@@ -550,7 +386,7 @@ export class XrHelpPanel {
         if (!this.visible) return pointing;
 
         const cursorKey = this.cursorX >= 0 ? `${Math.round(this.cursorX / 3)},${Math.round(this.cursorY / 3)}` : '';
-        const key = `${this.activeTab}|${lang}|${dominantHand}|${accent}|${this.hoveredId ?? ''}|${cursorKey}`;
+        const key = `${this.activeTab}|${lang}|${dominantHand}|${accent}|${this.hoveredId ?? ''}|${cursorKey}|${this.artVersion}`;
         if (key !== this.lastRenderKey) {
             this.lastRenderKey = key;
             this.render(lang, dominantHand, accent);
@@ -629,6 +465,21 @@ export class XrHelpPanel {
         this.rootEntity.addChild(this.quadEntity);
         this.rootEntity.enabled = false;
         this.app.root.addChild(this.rootEntity);
+
+        this.loadArtImages();
+    }
+
+    private loadArtImages() {
+        for (const key of ['controllers', 'handsBasics', 'handsMicro'] as const) {
+            const img = new Image();
+            img.decoding = 'async';
+            img.onload = () => {
+                if (this.disposed) return;
+                this.artVersion++;
+            };
+            img.src = HELP_ART_URLS[key];
+            this.artImages[key] = img;
+        }
     }
 
     private placeInFrontOfUser(rigScale: number) {
@@ -740,7 +591,7 @@ export class XrHelpPanel {
         if (this.activeTab === 'controllers') {
             this.renderControllersTab(ctx, lang, dominantHand, accent);
         } else {
-            this.renderHandsTab(ctx, lang, dominantHand, accent);
+            this.renderHandsTab(ctx, lang, dominantHand);
         }
 
         // Footer bar showing active handedness + quick toggle.
@@ -790,104 +641,138 @@ export class XrHelpPanel {
         const tr = (ru: string, en: string, zh: string) => xrText(lang, ru, en, zh);
         const leftIsAim = dominantHand === 'left';
 
-        const leftCx = 355;
-        const rightCx = HELP_W - 355;
-        const ctrlCy = 385;
+        const crop: CropRect = { u0: 0.21, v0: 0.11, u1: 0.79, v1: 0.89 };
+        const artX = 264;
+        const artY = 160;
+        const artW = 496;
+        const artH = 375;
 
-        // Subtle IKEA step titles above each controller.
+        const pt = (u: number, v: number): [number, number] => [
+            artX + ((u - crop.u0) / (crop.u1 - crop.u0)) * artW,
+            artY + ((v - crop.v0) / (crop.v1 - crop.v0)) * artH
+        ];
+
+        const [leftCenterX] = pt(0.36, 0.5);
+        const [rightCenterX] = pt(0.64, 0.5);
+
+        // Clean IKEA step titles above each physical controller.
         ctx.font = '700 17px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
         ctx.fillStyle = INK_DIM;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(
             `${tr('ЛЕВЫЙ', 'LEFT', '左手柄')} · ${leftIsAim ? tr('ПРИЦЕЛ И ПОВОРОТ', 'AIM & TURN', '瞄准与转向') : tr('ХОДЬБА И МЕНЮ', 'WALK & MENU', '移动与菜单')}`,
-            leftCx,
-            132
+            leftCenterX,
+            126
         );
         ctx.fillText(
             `${tr('ПРАВЫЙ', 'RIGHT', '右手柄')} · ${leftIsAim ? tr('ХОДЬБА И МЕНЮ', 'WALK & MENU', '移动与菜单') : tr('ПРИЦЕЛ И ПОВОРОТ', 'AIM & TURN', '瞄准与转向')}`,
-            rightCx,
-            132
+            rightCenterX,
+            126
         );
 
-        drawTouchPlusController(ctx, leftCx, ctrlCy, 'left', accent);
-        drawTouchPlusController(ctx, rightCx, ctrlCy, 'right', accent);
-
-        // Callouts for Left controller (pointing outward to left margin x=255).
-        if (!leftIsAim) {
-            drawCallout(ctx, leftCx + 14, ctrlCy - 36, 250, 250, 'left', tr('Стик — Ходьба', 'Stick — Walk', '摇杆 — 移动'), tr('Клик стика — бег ×2.2', 'Click stick — sprint ×2.2', '按下加速 ×2.2'), accent);
-            drawCallout(ctx, leftCx - 18, ctrlCy - 6, 250, 350, 'left', tr('X — Меню', 'X — Menu', 'X — 菜单'), tr('Показать / скрыть панель', 'Show / hide VR panel', '显示 / 隐藏面板'), accent);
-            drawCallout(ctx, leftCx - 22, ctrlCy - 38, 250, 445, 'left', tr('Y — Выйти из VR', 'Y — Exit VR', 'Y — 退出 VR'), tr('Возврат в обычный плеер', 'Return to 2D viewer', '返回普通视图'), accent);
-            drawCallout(ctx, leftCx, ctrlCy + 110, 250, 540, 'left', tr('Взгляд вниз — Карта', 'Look down — Map', '低头 — 地图'), tr('Клик по точке = телепорт', 'Click pin to teleport', '点击标记传送'), accent);
-        } else {
-            drawCallout(ctx, leftCx + 10, ctrlCy - 86, 250, 240, 'left', tr('Триггер — Телепорт / Клик', 'Trigger — Teleport / Click', '扳机 — 传送 / 点击'), tr('Удерживать для дуги', 'Hold to aim teleport arc', '按住瞄准传送'), accent);
-            drawCallout(ctx, leftCx + 14, ctrlCy - 36, 250, 340, 'left', tr('Стик — Поворот', 'Stick — Turn', '摇杆 — 转向'), tr('Плавный или шаговый', 'Smooth or snap turning', '平滑或分段转向'), accent);
-            drawCallout(ctx, leftCx - 22, ctrlCy - 38, 250, 445, 'left', tr('Y — Выйти из VR', 'Y — Exit VR', 'Y — 退出 VR'), tr('Возврат в обычный плеер', 'Return to 2D viewer', '返回普通视图'), accent);
-            drawCallout(ctx, leftCx, ctrlCy + 110, 250, 540, 'left', tr('Клик по маркеру POI', 'Click POI Pin', '点击导览点'), tr('Открыть карточку / телепорт', 'Open info card / teleport', '打开卡片 / 传送'), accent);
+        const ctrlImg = this.artImages.controllers;
+        if (ctrlImg && ctrlImg.complete && ctrlImg.naturalWidth > 0) {
+            drawTechnicalArt(ctx, ctrlImg, crop, artX, artY, artW, artH);
         }
 
-        // Callouts for Right controller (pointing outward to right margin x=HELP_W-255).
+        // Exact real-hardware Quest 3 Touch Plus anchor coordinates on `controllers.jpg`:
+        // Left: Stick (upper-left), Y (upper-inner), X (lower-inner), Trigger (top edge), Grip (inner handle).
+        const [lTrigX, lTrigY] = pt(0.368, 0.165);
+        const [lStickX, lStickY] = pt(0.302, 0.285);
+        const [lYX, lYY] = pt(0.365, 0.285);
+        const [lXX, lXY] = pt(0.339, 0.358);
+        const [lGripX, lGripY] = pt(0.402, 0.525);
+        const [lBotX, lBotY] = pt(0.360, 0.750);
+
+        // Right (exact mirror): Stick (upper-right), B (upper-inner), A (lower-inner), Trigger, Grip.
+        const [rTrigX, rTrigY] = pt(0.632, 0.165);
+        const [rStickX, rStickY] = pt(0.698, 0.285);
+        const [rBX, rBY] = pt(0.635, 0.285);
+        const [rAX, rAY] = pt(0.661, 0.358);
+        const [rGripX, rGripY] = pt(0.598, 0.525);
+        const [rBotX, rBotY] = pt(0.640, 0.750);
+
+        // Left controller callouts (strictly top-to-bottom so leader lines never cross).
         if (!leftIsAim) {
-            drawCallout(ctx, rightCx - 10, ctrlCy - 86, HELP_W - 250, 240, 'right', tr('Триггер — Телепорт / Клик', 'Trigger — Teleport / Click', '扳机 — 传送 / 点击'), tr('Удерживать для дуги', 'Hold to aim teleport arc', '按住瞄准传送'), accent);
-            drawCallout(ctx, rightCx - 14, ctrlCy - 36, HELP_W - 250, 340, 'right', tr('Стик — Поворот', 'Stick — Turn', '摇杆 — 转向'), tr('Плавный или шаговый', 'Smooth or snap turning', '平滑或分段转向'), accent);
-            drawCallout(ctx, rightCx + 22, ctrlCy - 38, HELP_W - 250, 445, 'right', tr('B — Выйти из VR', 'B — Exit VR', 'B — 退出 VR'), tr('Возврат в обычный плеер', 'Return to 2D viewer', '返回普通视图'), accent);
-            drawCallout(ctx, rightCx, ctrlCy + 110, HELP_W - 250, 540, 'right', tr('Клик по маркеру POI', 'Click POI Pin', '点击导览点'), tr('Открыть карточку / телепорт', 'Open info card / teleport', '打开卡片 / 传送'), accent);
+            drawCallout(ctx, lStickX, lStickY, 250, 228, 'left', tr('Стик — Ходьба', 'Stick — Walk', '摇杆 — 移动'), tr('Клик стика — бег ×2.2', 'Click stick — sprint ×2.2', '按下加速 ×2.2'), accent);
+            drawCallout(ctx, lYX, lYY, 250, 326, 'left', tr('Y — Выйти из VR', 'Y — Exit VR', 'Y — 退出 VR'), tr('Возврат в обычный плеер', 'Return to 2D viewer', '返回普通视图'), accent);
+            drawCallout(ctx, lXX, lXY, 250, 424, 'left', tr('X — Меню', 'X — Menu', 'X — 菜单'), tr('Показать / скрыть панель', 'Show / hide VR panel', '显示 / 隐藏面板'), accent);
+            drawCallout(ctx, lBotX, lBotY, 250, 526, 'left', tr('Взгляд вниз — Карта', 'Look down — Map', '低头 — 地图'), tr('Клик по точке = телепорт', 'Click pin to teleport', '点击标记传送'), accent);
         } else {
-            drawCallout(ctx, rightCx - 14, ctrlCy - 36, HELP_W - 250, 250, 'right', tr('Стик — Ходьба', 'Stick — Walk', '摇杆 — 移动'), tr('Клик стика — бег ×2.2', 'Click stick — sprint ×2.2', '按下加速 ×2.2'), accent);
-            drawCallout(ctx, rightCx + 18, ctrlCy - 6, HELP_W - 250, 350, 'right', tr('A — Меню', 'A — Menu', 'A — 菜单'), tr('Показать / скрыть панель', 'Show / hide VR panel', '显示 / 隐藏面板'), accent);
-            drawCallout(ctx, rightCx + 22, ctrlCy - 38, HELP_W - 250, 445, 'right', tr('B — Выйти из VR', 'B — Exit VR', 'B — 退出 VR'), tr('Возврат в обычный плеер', 'Return to 2D viewer', '返回普通视图'), accent);
-            drawCallout(ctx, rightCx, ctrlCy + 110, HELP_W - 250, 540, 'right', tr('Взгляд вниз — Карта', 'Look down — Map', '低头 — 地图'), tr('Клик по точке = телепорт', 'Click pin to teleport', '点击标记传送'), accent);
+            drawCallout(ctx, lTrigX, lTrigY, 250, 224, 'left', tr('Триггер — Телепорт / Клик', 'Trigger — Teleport / Click', '扳机 — 传送 / 点击'), tr('Удерживать для дуги', 'Hold to aim teleport arc', '按住瞄准传送'), accent);
+            drawCallout(ctx, lStickX, lStickY, 250, 324, 'left', tr('Стик — Поворот', 'Stick — Turn', '摇杆 — 转向'), tr('Плавный или шаговый', 'Smooth or snap turning', '平滑或分段转向'), accent);
+            drawCallout(ctx, lYX, lYY, 250, 424, 'left', tr('Y — Выйти из VR', 'Y — Exit VR', 'Y — 退出 VR'), tr('Возврат в обычный плеер', 'Return to 2D viewer', '返回普通视图'), accent);
+            drawCallout(ctx, lGripX, lGripY, 250, 526, 'left', tr('Хват — Замкнуть область', 'Grip — Close Polygon', '握持 — 闭合区域'), tr('В режиме разметки модели', 'While drawing surface markup', '在标注模式下闭合多边形'), accent);
+        }
+
+        // Right controller callouts (strictly top-to-bottom).
+        if (!leftIsAim) {
+            drawCallout(ctx, rTrigX, rTrigY, HELP_W - 250, 224, 'right', tr('Триггер — Телепорт / Клик', 'Trigger — Teleport / Click', '扳机 — 传送 / 点击'), tr('Удерживать для дуги', 'Hold to aim teleport arc', '按住瞄准传送'), accent);
+            drawCallout(ctx, rStickX, rStickY, HELP_W - 250, 324, 'right', tr('Стик — Поворот', 'Stick — Turn', '摇杆 — 转向'), tr('Плавный или шаговый', 'Smooth or snap turning', '平滑或分段转向'), accent);
+            drawCallout(ctx, rBX, rBY, HELP_W - 250, 424, 'right', tr('B — Выйти из VR', 'B — Exit VR', 'B — 退出 VR'), tr('Возврат в обычный плеер', 'Return to 2D viewer', '返回普通视图'), accent);
+            drawCallout(ctx, rGripX, rGripY, HELP_W - 250, 526, 'right', tr('Хват — Замкнуть область', 'Grip — Close Polygon', '握持 — 闭合区域'), tr('В режиме разметки модели', 'While drawing surface markup', '在标注模式下闭合多边形'), accent);
+        } else {
+            drawCallout(ctx, rStickX, rStickY, HELP_W - 250, 228, 'right', tr('Стик — Ходьба', 'Stick — Walk', '摇杆 — 移动'), tr('Клик стика — бег ×2.2', 'Click stick — sprint ×2.2', '按下加速 ×2.2'), accent);
+            drawCallout(ctx, rBX, rBY, HELP_W - 250, 326, 'right', tr('B — Выйти из VR', 'B — Exit VR', 'B — 退出 VR'), tr('Возврат в обычный плеер', 'Return to 2D viewer', '返回普通视图'), accent);
+            drawCallout(ctx, rAX, rAY, HELP_W - 250, 424, 'right', tr('A — Меню', 'A — Menu', 'A — 菜单'), tr('Показать / скрыть панель', 'Show / hide VR panel', '显示 / 隐藏面板'), accent);
+            drawCallout(ctx, rBotX, rBotY, HELP_W - 250, 526, 'right', tr('Взгляд вниз — Карта', 'Look down — Map', '低头 — 地图'), tr('Клик по точке = телепорт', 'Click pin to teleport', '点击标记传送'), accent);
         }
     }
 
     private renderHandsTab(
         ctx: CanvasRenderingContext2D,
         lang: XrLang,
-        dominantHand: XrDominantHand,
-        accent: string
+        dominantHand: XrDominantHand
     ) {
         const tr = (ru: string, en: string, zh: string) => xrText(lang, ru, en, zh);
-        const menuHand = dominantHand === 'left' ? tr('правое запястье', 'right wrist', '右手腕') : tr('левое запястье', 'left wrist', '左手腕');
-        const pokeHand = dominantHand === 'left' ? tr('левый палец', 'left finger', '左手食指') : tr('правый палец', 'right finger', '右手食指');
+        const leftIsAim = dominantHand === 'left';
+        const menuHand = leftIsAim ? tr('правое запястье', 'right wrist', '右手腕') : tr('левое запястье', 'left wrist', '左手腕');
+        const pokeHand = leftIsAim ? tr('левый палец', 'left finger', '左手食指') : tr('правый палец', 'right finger', '右手食指');
 
-        const padX = 32;
-        const gap = 18;
+        const padX = 30;
+        const gap = 16;
         const cardW3 = (HELP_W - padX * 2 - gap * 2) / 3;
-        const cardH = 212;
-        const y1 = 122;
+        const cardH = 224;
+        const y1 = 114;
         const y2 = y1 + cardH + gap;
 
-        drawHandGestureCard(
-            ctx, padX, y1, cardW3, cardH, 'wrist',
+        const basicsImg = this.artImages.handsBasics;
+        const microImg = this.artImages.handsMicro;
+
+        drawArtCard(
+            ctx, padX, y1, cardW3, cardH, basicsImg,
+            { u0: 0.03, v0: 0.24, u1: 0.34, v1: 0.74 },
             tr('1. Меню «как часы»', '1. Wrist-Watch Menu', '1. 手腕菜单'),
             tr(`Посмотрите на ${menuHand}`, `Glance at ${menuHand}`, `看一眼${menuHand}`),
-            accent
+            leftIsAim
         );
-        drawHandGestureCard(
-            ctx, padX + cardW3 + gap, y1, cardW3, cardH, 'poke',
+        drawArtCard(
+            ctx, padX + cardW3 + gap, y1, cardW3, cardH, basicsImg,
+            { u0: 0.36, v0: 0.24, u1: 0.63, v1: 0.74 },
             tr('2. Нажатие пальцем', '2. Direct Finger Poke', '2. 手指直触'),
             tr(`Касайтесь кнопок (${pokeHand})`, `Tap buttons (${pokeHand})`, `用${pokeHand}点击按钮`),
-            accent
+            leftIsAim
         );
-        drawHandGestureCard(
-            ctx, padX + (cardW3 + gap) * 2, y1, cardW3, cardH, 'map',
+        drawArtCard(
+            ctx, padX + (cardW3 + gap) * 2, y1, cardW3, cardH, basicsImg,
+            { u0: 0.66, v0: 0.24, u1: 0.96, v1: 0.74 },
             tr('3. Карта под ногами', '3. Look-Down Map', '3. 低头看地图'),
-            tr('Опустите голову вниз', 'Tilt head down to open', '低头打开地形地图'),
-            accent
+            tr('Опустите голову вниз', 'Tilt head down to open', '低头打开地形地图')
         );
 
         const cardW2 = (HELP_W - padX * 2 - gap) / 2;
-        drawHandGestureCard(
-            ctx, padX, y2, cardW2, cardH, 'swipe-turn',
+        drawArtCard(
+            ctx, padX, y2, cardW2, cardH, microImg,
+            { u0: 0.04, v0: 0.14, u1: 0.48, v1: 0.88 },
             tr('4. Поворот ◀ ▶ (микрожест Meta)', '4. Snap Turn ◀ ▶ (Meta Microgesture)', '4. 转向 ◀ ▶（Meta 微手势）'),
-            tr('Свайп большим пальцем влево/вправо по фаланге', 'Swipe thumb left/right on index finger', '拇指沿食指左右轻滑'),
-            accent
+            tr('Свайп большим пальцем влево/вправо по фаланге', 'Swipe thumb left/right on index finger', '拇指沿食指左右轻滑')
         );
-        drawHandGestureCard(
-            ctx, padX + cardW2 + gap, y2, cardW2, cardH, 'swipe-walk',
+        drawArtCard(
+            ctx, padX + cardW2 + gap, y2, cardW2, cardH, microImg,
+            { u0: 0.52, v0: 0.14, u1: 0.96, v1: 0.88 },
             tr('5. Шаг ▲ ▼ (микрожест Meta)', '5. Step ▲ ▼ (Meta Microgesture)', '5. 前进/后退 ▲ ▼（Meta 微手势）'),
-            tr('Свайп большим пальцем вперёд/назад по фаланге', 'Swipe thumb forward/back on index finger', '拇指沿食指前后轻滑'),
-            accent
+            tr('Свайп большим пальцем вперёд/назад по фаланге', 'Swipe thumb forward/back on index finger', '拇指沿食指前后轻滑')
         );
     }
 
