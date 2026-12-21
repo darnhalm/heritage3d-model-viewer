@@ -681,7 +681,6 @@ export class XrHelpPanel {
         const [lStickX, lStickY] = pt(0.302, 0.285);
         const [lYX, lYY] = pt(0.365, 0.285);
         const [lXX, lXY] = pt(0.339, 0.358);
-        const [lGripX, lGripY] = pt(0.402, 0.525);
         const [lBotX, lBotY] = pt(0.360, 0.750);
 
         // Right (exact mirror): Stick (upper-right), B (upper-inner), A (lower-inner), Trigger, Grip.
@@ -689,7 +688,6 @@ export class XrHelpPanel {
         const [rStickX, rStickY] = pt(0.698, 0.285);
         const [rBX, rBY] = pt(0.635, 0.285);
         const [rAX, rAY] = pt(0.661, 0.358);
-        const [rGripX, rGripY] = pt(0.598, 0.525);
         const [rBotX, rBotY] = pt(0.640, 0.750);
 
         // Left controller callouts (strictly top-to-bottom so leader lines never cross).
@@ -702,7 +700,7 @@ export class XrHelpPanel {
             drawCallout(ctx, lTrigX, lTrigY, 250, 224, 'left', tr('Триггер — Телепорт / Клик', 'Trigger — Teleport / Click', '扳机 — 传送 / 点击'), tr('Удерживать для дуги', 'Hold to aim teleport arc', '按住瞄准传送'), accent);
             drawCallout(ctx, lStickX, lStickY, 250, 324, 'left', tr('Стик — Поворот', 'Stick — Turn', '摇杆 — 转向'), tr('Плавный или шаговый', 'Smooth or snap turning', '平滑或分段转向'), accent);
             drawCallout(ctx, lYX, lYY, 250, 424, 'left', tr('Y — Выйти из VR', 'Y — Exit VR', 'Y — 退出 VR'), tr('Возврат в обычный плеер', 'Return to 2D viewer', '返回普通视图'), accent);
-            drawCallout(ctx, lGripX, lGripY, 250, 526, 'left', tr('Хват — Замкнуть область', 'Grip — Close Polygon', '握持 — 闭合区域'), tr('В режиме разметки модели', 'While drawing surface markup', '在标注模式下闭合多边形'), accent);
+            drawCallout(ctx, lBotX, lBotY, 250, 526, 'left', tr('Точки интереса (POI)', 'Points of Interest', '兴趣点 (POI)'), tr('«Добавить POI» в меню', 'Use «Add POI Pin» in menu', '在菜单中放置新标记点'), accent);
         }
 
         // Right controller callouts (strictly top-to-bottom).
@@ -710,7 +708,7 @@ export class XrHelpPanel {
             drawCallout(ctx, rTrigX, rTrigY, HELP_W - 250, 224, 'right', tr('Триггер — Телепорт / Клик', 'Trigger — Teleport / Click', '扳机 — 传送 / 点击'), tr('Удерживать для дуги', 'Hold to aim teleport arc', '按住瞄准传送'), accent);
             drawCallout(ctx, rStickX, rStickY, HELP_W - 250, 324, 'right', tr('Стик — Поворот', 'Stick — Turn', '摇杆 — 转向'), tr('Плавный или шаговый', 'Smooth or snap turning', '平滑或分段转向'), accent);
             drawCallout(ctx, rBX, rBY, HELP_W - 250, 424, 'right', tr('B — Выйти из VR', 'B — Exit VR', 'B — 退出 VR'), tr('Возврат в обычный плеер', 'Return to 2D viewer', '返回普通视图'), accent);
-            drawCallout(ctx, rGripX, rGripY, HELP_W - 250, 526, 'right', tr('Хват — Замкнуть область', 'Grip — Close Polygon', '握持 — 闭合区域'), tr('В режиме разметки модели', 'While drawing surface markup', '在标注模式下闭合多边形'), accent);
+            drawCallout(ctx, rBotX, rBotY, HELP_W - 250, 526, 'right', tr('Точки интереса (POI)', 'Points of Interest', '兴趣点 (POI)'), tr('«Добавить POI» в меню', 'Use «Add POI Pin» in menu', '在菜单中放置新标记点'), accent);
         } else {
             drawCallout(ctx, rStickX, rStickY, HELP_W - 250, 228, 'right', tr('Стик — Ходьба', 'Stick — Walk', '摇杆 — 移动'), tr('Клик стика — бег ×2.2', 'Click stick — sprint ×2.2', '按下加速 ×2.2'), accent);
             drawCallout(ctx, rBX, rBY, HELP_W - 250, 326, 'right', tr('B — Выйти из VR', 'B — Exit VR', 'B — 退出 VR'), tr('Возврат в обычный плеер', 'Return to 2D viewer', '返回普通视图'), accent);

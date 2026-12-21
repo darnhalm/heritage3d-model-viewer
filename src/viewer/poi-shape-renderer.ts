@@ -463,7 +463,7 @@ export class PoiShapeRenderer {
         if (positions.length === 0 || indices.length === 0) return;
 
         const mesh = createMesh(this.app.graphicsDevice, positions, {
-            colors,
+            colors: colors.map(c => Math.max(0, Math.min(255, Math.round(c * 255)))),
             indices
         });
         mesh.primitive[0].type = PRIMITIVE_TRIANGLES;

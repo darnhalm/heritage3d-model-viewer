@@ -27,8 +27,6 @@ export type XrMarkupCallbacks = {
 const tmpRayOrigin = new Vec3();
 const tmpRayDir = new Vec3();
 const tmpRayEnd = new Vec3();
-const tmpLineA = new Vec3();
-const tmpLineB = new Vec3();
 const tmpColor = new Color(0.94, 0.27, 0.27, 1);
 
 const isBtnPressed = (source: XrInputSource | null, index: number): boolean => {
@@ -37,10 +35,10 @@ const isBtnPressed = (source: XrInputSource | null, index: number): boolean => {
 };
 
 /**
- * Interactive VR surface markup tool (`Pin` / `Stroke` / `Polygon Area`) for both
- * 3D Tiles/models and 2D GeoTIFFs in Museum Wall / Dark Grid mode.
+ * Interactive VR POI Pin placement tool for both 3D Tiles/models and 2D GeoTIFFs
+ * in Museum Wall / Dark Grid mode.
  *
- * Writes directly into the shared `poi.list` via callbacks so every mark authored in VR
+ * Writes directly into the shared `poi.list` via callbacks so every pin authored in VR
  * appears identically in Desktop UI, VR POI Tour, and the universal Settings JSON export.
  */
 export class XrMarkupTool {
@@ -58,13 +56,7 @@ export class XrMarkupTool {
 
     private enabled = false;
 
-    private draft: LiveShapeDraft | null = null;
-
-    private drawingStroke = false;
-
     private wasTriggerHeld = false;
-
-    private wasGripHeld = false;
 
     private lastColorHex = DEFAULT_MARKUP_COLOR;
 
@@ -101,12 +93,10 @@ export class XrMarkupTool {
     }
 
     get draftPointCount(): number {
-        return this.draft?.points.length ?? 0;
+        return 0;
     }
 
     get tool(): PoiDrawTool {
-        const raw = this.observer.get('poi.drawTool');
-        if (raw === 'stroke' || raw === 'polygon') return raw;
         return 'pin';
     }
 
@@ -118,59 +108,33 @@ export class XrMarkupTool {
     setActive(active: boolean) {
         if (this.enabled === active) return;
         this.enabled = active;
-        if (!active) {
-            this.cancelDraft();
+        if (active) {
+            this.observer.set('poi.drawTool', 'pin');
+        } else {
             this.cursorMarker.enabled = false;
             this.wasTriggerHeld = false;
-            this.wasGripHeld = false;
         }
     }
 
-    setTool(tool: PoiDrawTool) {
-        this.observer.set('poi.drawTool', tool);
-        this.cancelDraft();
+    setTool(_tool: PoiDrawTool) {
+        this.observer.set('poi.drawTool', 'pin');
     }
 
     setColor(hex: string) {
         if (!/^#[0-9a-f]{6}$/i.test(hex)) return;
         this.observer.set('poi.drawColor', hex);
-        if (this.draft) {
-            this.draft.color = hex;
-            this.callbacks.onDraftChange(this.draft);
-        }
     }
 
-    /** Commit any active polygon draft with >= 3 vertices into `poi.list`. */
     finishDraft() {
-        const draft = this.draft;
-        this.draft = null;
-        this.drawingStroke = false;
         this.callbacks.onDraftChange(null);
-        if (!draft) return;
-        const minPts = draft.kind === 'polygon' ? 3 : 2;
-        if (draft.points.length < minPts) return;
-        this.callbacks.onCommitShape(draft.kind, draft.points, draft.normals, draft.color);
     }
 
-    /** Discard any active draft without saving. */
     cancelDraft() {
-        this.drawingStroke = false;
-        if (!this.draft) return;
-        this.draft = null;
         this.callbacks.onDraftChange(null);
     }
 
-    /** Undo last polygon vertex (if drawing) or remove the most recently created POI. */
+    /** Remove the most recently created POI pin. */
     undo() {
-        if (this.draft && this.draft.kind === 'polygon' && this.draft.points.length > 0) {
-            this.draft.points.pop();
-            this.draft.normals.pop();
-            if (this.draft.points.length === 0) {
-                this.draft = null;
-            }
-            this.callbacks.onDraftChange(this.draft);
-            return;
-        }
         this.callbacks.onUndoLast();
     }
 
@@ -179,14 +143,14 @@ export class XrMarkupTool {
     }
 
     /**
-     * Per-frame VR markup raycast, laser indicator, and trigger/grip authoring.
+     * Per-frame VR POI pin raycast, laser indicator, and trigger/pinch placement.
      *
      * @param dominantSource - Dominant controller / tracked hand.
      * @param pointingAtUi - True when aiming at any 2D VR panel (menu, help, map).
      * @param rigScale - Active XR rig scale (world units per physical meter).
      * @param maxDistance - Max raycast distance in world units.
      * @param probeSurface - Surface probe (3D mesh/tileset or 2D painting plane).
-     * @returns True while markup tool is active and consuming the dominant controller ray.
+     * @returns True while POI pin placement is active and consuming the dominant ray.
      */
     update(
         dominantSource: XrInputSource | null,
@@ -212,11 +176,7 @@ export class XrMarkupTool {
 
         if (pointingAtUi || !dominantSource) {
             this.cursorMarker.enabled = false;
-            if (this.drawingStroke) {
-                this.finishDraft();
-            }
             this.wasTriggerHeld = false;
-            this.wasGripHeld = false;
             return false;
         }
 
@@ -238,98 +198,13 @@ export class XrMarkupTool {
 
         const triggerHeld = !!dominantSource.selecting || isBtnPressed(dominantSource, 0);
         const triggerJustPressed = triggerHeld && !this.wasTriggerHeld;
-        const triggerJustReleased = !triggerHeld && this.wasTriggerHeld;
 
-        // Squeeze/grip (buttons[1]) closes an active polygon draft with >= 3 vertices.
-        const gripHeld = !!dominantSource.squeezing || isBtnPressed(dominantSource, 1);
-        if (gripHeld && !this.wasGripHeld && this.draft?.kind === 'polygon' && this.draft.points.length >= 3) {
-            this.finishDraft();
-        }
-        this.wasGripHeld = gripHeld;
-
-        const tool = this.tool;
-        if (tool === 'pin') {
-            if (triggerJustPressed && hit) {
-                this.callbacks.onAddPin(hit.point.clone(), hit.normal.clone(), colorHex);
-            }
-        } else if (tool === 'stroke') {
-            if (triggerJustPressed && hit) {
-                this.drawingStroke = true;
-                this.draft = {
-                    kind: 'stroke',
-                    color: colorHex,
-                    points: [hit.point.clone()],
-                    normals: [hit.normal.clone()]
-                };
-                this.callbacks.onDraftChange(this.draft);
-            } else if (this.drawingStroke && triggerHeld && hit && this.draft) {
-                const last = this.draft.points[this.draft.points.length - 1];
-                const minStep = Math.max(0.008 * rigScale, hit.distance * 0.008);
-                if (!last || last.distance(hit.point) >= minStep) {
-                    this.draft.points.push(hit.point.clone());
-                    this.draft.normals.push(hit.normal.clone());
-                    this.callbacks.onDraftChange(this.draft);
-                }
-            } else if (this.drawingStroke && triggerJustReleased) {
-                this.finishDraft();
-            }
-        } else if (tool === 'polygon') {
-            if (this.draft?.kind === 'polygon') {
-                this.draft.previewPoint = hit?.point.clone() ?? null;
-                this.draft.previewNormal = hit?.normal.clone() ?? null;
-                this.callbacks.onDraftChange(this.draft);
-            }
-            if (triggerJustPressed && hit) {
-                if (!this.draft || this.draft.kind !== 'polygon') {
-                    this.draft = {
-                        kind: 'polygon',
-                        color: colorHex,
-                        points: [hit.point.clone()],
-                        normals: [hit.normal.clone()]
-                    };
-                    this.callbacks.onDraftChange(this.draft);
-                } else {
-                    // Clicking near vertex #0 closes the polygon cleanly.
-                    const closeRadius = Math.max(0.055 * rigScale, hit.distance * 0.035);
-                    if (this.draft.points.length >= 3 && hit.point.distance(this.draft.points[0]) <= closeRadius) {
-                        this.finishDraft();
-                    } else {
-                        const last = this.draft.points[this.draft.points.length - 1];
-                        if (!last || last.distance(hit.point) >= 0.005 * rigScale) {
-                            this.draft.points.push(hit.point.clone());
-                            this.draft.normals.push(hit.normal.clone());
-                            this.callbacks.onDraftChange(this.draft);
-                        }
-                    }
-                }
-            }
+        if (triggerJustPressed && hit) {
+            this.callbacks.onAddPin(hit.point.clone(), hit.normal.clone(), colorHex);
         }
 
-        this.drawLiveDraftPreview(rigScale);
         this.wasTriggerHeld = triggerHeld;
         return true;
-    }
-
-    private drawLiveDraftPreview(rigScale: number) {
-        if (!this.draft || this.draft.points.length === 0) return;
-        const pts = this.draft.points;
-        const norms = this.draft.normals;
-        const lift = 0.015 * rigScale;
-        for (let i = 0; i < pts.length - 1; i++) {
-            const n0 = norms[i] ?? Vec3.UP;
-            const n1 = norms[i + 1] ?? n0;
-            tmpLineA.copy(pts[i]).addScaled(n0, lift);
-            tmpLineB.copy(pts[i + 1]).addScaled(n1, lift);
-            this.app.drawLine(tmpLineA, tmpLineB, tmpColor);
-        }
-        if (this.draft.previewPoint && pts.length > 0) {
-            const lastIdx = pts.length - 1;
-            const n0 = norms[lastIdx] ?? Vec3.UP;
-            const n1 = this.draft.previewNormal ?? n0;
-            tmpLineA.copy(pts[lastIdx]).addScaled(n0, lift);
-            tmpLineB.copy(this.draft.previewPoint).addScaled(n1, lift);
-            this.app.drawLine(tmpLineA, tmpLineB, tmpColor);
-        }
     }
 
     destroy() {

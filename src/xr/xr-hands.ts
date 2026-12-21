@@ -1,9 +1,7 @@
 import {
     ADDRESS_CLAMP_TO_EDGE,
-    BLEND_NONE,
     BLEND_NORMAL,
     CULLFACE_BACK,
-    CULLFACE_FRONT,
     CULLFACE_NONE,
     FILTER_LINEAR,
     PIXELFORMAT_RGBA8,
@@ -13,7 +11,6 @@ import {
     Entity,
     Layer,
     Mat4,
-    MeshInstance,
     Quat,
     StandardMaterial,
     Texture,
@@ -23,6 +20,7 @@ import {
     type AppBase,
     type Asset,
     type ContainerResource,
+    type MeshInstance,
     type XrInputSource,
     type XrJoint
 } from 'playcanvas';
@@ -63,8 +61,7 @@ type PhalanxHud = {
 type ControllerVisual = {
     entity: Entity;
     jointMap: Map<XrJoint, Entity>;
-    depthInstances: MeshInstance[];
-    outlineInstances: MeshInstance[];
+    handInstances: MeshInstance[];
     asset: Asset | null;
     isFallback: boolean;
     phalanxHud: PhalanxHud | null;
@@ -94,81 +91,48 @@ const tmpMat = new Mat4();
 const tmpRot = new Quat();
 const tmpPointerColor = new Color(0.95, 0.95, 0.95, 0.72);
 
-// Direct PlayCanvas port of Meta `immersive-web-sdk` `animated-hand.ts` 2-pass silhouette shader:
-// Pass 1 (opaque depth-only FrontSide mask inset slightly inward) prevents internal back-finger overlap.
-// Pass 2 (transparent BackSide inverted hull) renders a crisp white contour that fades smoothly at the wrist.
-const HAND_DEPTH_MASK_DECL_VS = `
-uniform float uHandOutlineThickness;
-`;
-
-const HAND_DEPTH_MASK_END_VS = `
-#ifdef NORMALS
-{
-    vec3 nW = normalize(getNormal());
-    vec3 pW = dPositionW - nW * uHandOutlineThickness;
-    vPositionW = pW;
-    gl_Position = matrix_viewProjection * vec4(pW, 1.0);
-}
-#endif
-`;
-
-const HAND_OUTLINE_DECL_PS = `
+// Single-pass translucent Meta-style contour shader on PlayCanvas StandardMaterial:
+// - Keeps 100% stock PlayCanvas GPU bone skinning (ZERO vertex shader overrides, ZERO shared skinInstances).
+// - Uses `depthWrite = true` so back fingers never bleed through front fingers.
+// - Renders a clean subtle interior + crisp bright white rim fading smoothly at the wrist.
+const HAND_CONTOUR_DECL_PS = `
 uniform vec3 uWristPosW;
 uniform vec2 uHandFadeRange;
 `;
 
-const HAND_OUTLINE_END_PS = `
-#ifdef FORWARD_PASS
+const HAND_CONTOUR_END_PS = `
+#if defined(FORWARD_PASS) && defined(LIT_NEEDS_NORMAL)
 {
-    float wristDist = distance(vPositionW, uWristPosW);
-    float alpha = clamp(smoothstep(uHandFadeRange.x, uHandFadeRange.y, wristDist), 0.0, 1.0);
-    gl_FragColor = vec4(1.0, 1.0, 1.0, alpha * 0.92);
+    float ndv = clamp(abs(dot(normalize(dVertexNormalW), normalize(dViewDirW))), 0.0, 1.0);
+    float rim = pow(1.0 - ndv, 2.2);
+    float wristFade = clamp(smoothstep(uHandFadeRange.x, uHandFadeRange.y, distance(vPositionW, uWristPosW)), 0.0, 1.0);
+    vec3 coreCol = vec3(0.72, 0.82, 0.95);
+    vec3 rimCol = vec3(1.0, 1.0, 1.0);
+    gl_FragColor.rgb = mix(coreCol, rimCol, rim);
+    gl_FragColor.a = clamp((0.14 + rim * 0.78) * wristFade, 0.0, 0.92);
 }
 #endif
 `;
 
-const createHandDepthMaskMaterial = (): StandardMaterial => {
+const createCleanHandMaterial = (): StandardMaterial => {
     const mat = new StandardMaterial();
-    mat.name = 'XrMetaHandDepthMaskMat';
+    mat.name = 'XrMetaHandContourMat';
     mat.useLighting = true;
     mat.useSkybox = false;
     mat.useFog = false;
     mat.useTonemap = false;
-    mat.blendType = BLEND_NONE;
+    mat.diffuse = new Color(0.72, 0.82, 0.95);
+    mat.emissive = new Color(0.45, 0.56, 0.7);
+    mat.opacity = 0.25;
+    mat.blendType = BLEND_NORMAL;
     mat.cull = CULLFACE_BACK;
     mat.depthTest = true;
     mat.depthWrite = true;
-    mat.redWrite = false;
-    mat.greenWrite = false;
-    mat.blueWrite = false;
-    mat.alphaWrite = false;
     mat.shaderChunksVersion = '2.21';
-    mat.getShaderChunks(SHADERLANGUAGE_GLSL).set('litUserDeclarationVS', HAND_DEPTH_MASK_DECL_VS);
-    mat.getShaderChunks(SHADERLANGUAGE_GLSL).set('litUserMainEndVS', HAND_DEPTH_MASK_END_VS);
-    mat.setParameter('uHandOutlineThickness', 0.0014);
-    mat.update();
-    return mat;
-};
-
-const createHandOutlineMaterial = (): StandardMaterial => {
-    const mat = new StandardMaterial();
-    mat.name = 'XrMetaHandOutlineMat';
-    mat.useLighting = true;
-    mat.useSkybox = false;
-    mat.useFog = false;
-    mat.useTonemap = false;
-    mat.diffuse = new Color(1, 1, 1);
-    mat.emissive = new Color(1, 1, 1);
-    mat.opacity = 0.92;
-    mat.blendType = BLEND_NORMAL;
-    mat.cull = CULLFACE_FRONT;
-    mat.depthTest = true;
-    mat.depthWrite = false;
-    mat.shaderChunksVersion = '2.21';
-    mat.getShaderChunks(SHADERLANGUAGE_GLSL).set('litUserDeclarationPS', HAND_OUTLINE_DECL_PS);
-    mat.getShaderChunks(SHADERLANGUAGE_GLSL).set('litUserMainEndPS', HAND_OUTLINE_END_PS);
+    mat.getShaderChunks(SHADERLANGUAGE_GLSL).set('litUserDeclarationPS', HAND_CONTOUR_DECL_PS);
+    mat.getShaderChunks(SHADERLANGUAGE_GLSL).set('litUserMainEndPS', HAND_CONTOUR_END_PS);
     mat.setParameter('uWristPosW', [0, 0, 0]);
-    mat.setParameter('uHandFadeRange', [0.03, 0.08]);
+    mat.setParameter('uHandFadeRange', [0.025, 0.075]);
     mat.update();
     return mat;
 };
@@ -211,7 +175,6 @@ const drawMinimalArrow = (
         }
     };
 
-    // Subtle dark halo behind the chevron so crisp white arrows stay readable against bright sky.
     ctx.strokeStyle = 'rgba(10, 14, 20, 0.55)';
     ctx.lineWidth = active ? 13 : 10;
     trace();
@@ -228,15 +191,6 @@ const drawMinimalArrow = (
     ctx.restore();
 };
 
-/**
- * Render Meta-minimalist floating microgesture arrows with zero opaque box background:
- * - Idle in microgesture posture: only clean `◀` and `▶` chevrons (matching Meta IWSDK TurnSystem).
- * - On `swipe-forward` / `swipe-backward`: briefly illuminates `▲` or `▼` during the pulse.
- *
- * @param ctx - 2D canvas context.
- * @param activeAction - Active pulsing microgesture action or null when idle.
- * @param accent - Active theme accent color.
- */
 const renderPhalanxHudCanvas = (
     ctx: CanvasRenderingContext2D,
     activeAction: XrMicrogestureAction | null,
@@ -246,11 +200,9 @@ const renderPhalanxHudCanvas = (
     const cx = HUD_W * 0.5;
     const cy = HUD_H * 0.5;
 
-    // Clean Meta-style left/right turn arrows with no background pill or clutter.
     drawMinimalArrow(ctx, 56, cy, 'left', 22, activeAction === 'swipe-left', accent);
     drawMinimalArrow(ctx, HUD_W - 56, cy, 'right', 22, activeAction === 'swipe-right', accent);
 
-    // Show vertical step chevron only on active forward/backward swipe pulse.
     if (activeAction === 'swipe-forward') {
         drawMinimalArrow(ctx, cx, 40, 'up', 19, true, accent);
     } else if (activeAction === 'swipe-backward') {
@@ -260,9 +212,8 @@ const renderPhalanxHudCanvas = (
 
 /**
  * Controller & hand-tracking visuals built on the official WebXR Input Profiles registry
- * (`@webxr-input-profiles/assets`), rendering bare hands with Meta IWSDK's 2-pass depth-masked
- * crisp white contour (`animated-hand.ts`) and posture-gated minimal `◀ ▶` microgesture arrows
- * (`ProjectFlowerbed` / `TurnSystem`).
+ * (`@webxr-input-profiles/assets`), rendering bare hands with a clean single-pass depth-written
+ * Fresnel contour and posture-gated minimal `◀ ▶` microgesture arrows (`ProjectFlowerbed`).
  */
 export class XrHandsVisuals {
     private readonly app: AppBase;
@@ -277,9 +228,7 @@ export class XrHandsVisuals {
 
     private readonly fallbackHandMat: StandardMaterial;
 
-    private readonly handDepthMaskMat: StandardMaterial;
-
-    private readonly handOutlineMat: StandardMaterial;
+    private readonly cleanHandMat: StandardMaterial;
 
     private readonly onAdd: (source: XrInputSource) => void;
 
@@ -318,11 +267,10 @@ export class XrHandsVisuals {
         this.fallbackHandMat.emissive = new Color(0.85, 0.9, 0.98);
         this.fallbackHandMat.opacity = 0.35;
         this.fallbackHandMat.blendType = BLEND_NORMAL;
-        this.fallbackHandMat.depthWrite = false;
+        this.fallbackHandMat.depthWrite = true;
         this.fallbackHandMat.update();
 
-        this.handDepthMaskMat = createHandDepthMaskMaterial();
-        this.handOutlineMat = createHandOutlineMaterial();
+        this.cleanHandMat = createCleanHandMaterial();
 
         this.onAdd = (source: XrInputSource) => {
             this.handleInputSourceAdd(source).catch(() => {});
@@ -339,8 +287,7 @@ export class XrHandsVisuals {
     }
 
     /**
-     * Trigger a brief feedback pulse on the specified hand's minimal microgesture arrows
-     * when Meta Horizon OS fires a thumb swipe.
+     * Trigger a brief feedback pulse on the specified hand's minimal microgesture arrows.
      *
      * @param handedness - Hand that performed the microgesture (`'left'` or `'right'`).
      * @param action - Recognized Meta microgesture action.
@@ -375,7 +322,7 @@ export class XrHandsVisuals {
     }
 
     /**
-     * Update controller poses, Meta 2-pass contour hand silhouettes, and posture-gated microgesture arrows.
+     * Update controller poses, translucent hand silhouettes, and posture-gated microgesture arrows.
      *
      * @param suppressDominantRay - True when menu, ruler, markup, or teleport is active on the dominant hand.
      * @param rigScale - Active XR rig scale (scene units per physical meter) so hands/controllers stay 1:1 real size.
@@ -413,8 +360,6 @@ export class XrHandsVisuals {
         const minEyeDist = 0.16 * rigScale;
         const aimHand = dominantHand === 'left' ? XRHAND_LEFT : XRHAND_RIGHT;
 
-        // Track which handedness currently has an actively tracked bare hand, so stale
-        // controller sources for the same hand are immediately hidden during hand-tracking switch.
         const activeBareHands = new Set<string>();
         for (const source of this.controllers.keys()) {
             if (source.hand?.tracking && source.handedness) {
@@ -429,7 +374,6 @@ export class XrHandsVisuals {
                 const wristPos = wrist?.getPosition();
                 const tipPos = tip?.getPosition();
 
-                // Verify the hand skeleton is genuinely tracked (not collapsed at origin or stuck at eye level).
                 const validHand = !!source.hand.tracking &&
                     !!wristPos &&
                     wristPos.lengthSq() > 1e-4 &&
@@ -451,16 +395,10 @@ export class XrHandsVisuals {
                         }
                     }
                     if (!visual.isFallback) {
-                        // Exact Meta `animated-hand.ts` scale & per-hand shader uniforms.
-                        const handScale = rigScale * 1.03;
-                        visual.entity.setLocalScale(handScale, handScale, handScale);
-                        const thickness = 0.0018 * rigScale;
-                        for (const mi of visual.depthInstances) {
-                            mi.setParameter('uHandOutlineThickness', thickness);
-                        }
+                        visual.entity.setLocalScale(rigScale, rigScale, rigScale);
                         const wristArr = [wristPos.x, wristPos.y, wristPos.z];
-                        const fadeArr = [0.03 * rigScale, 0.08 * rigScale];
-                        for (const mi of visual.outlineInstances) {
+                        const fadeArr = [0.025 * rigScale, 0.075 * rigScale];
+                        for (const mi of visual.handInstances) {
                             mi.setParameter('uWristPosW', wristArr);
                             mi.setParameter('uHandFadeRange', fadeArr);
                         }
@@ -498,7 +436,6 @@ export class XrHandsVisuals {
                     visual.entity.setRotation(rot);
                     visual.entity.setLocalScale(rigScale, rigScale, rigScale);
 
-                    // Short subtle aiming stub ONLY on physical Touch Plus controllers (never on bare hands).
                     if (!suppressDominantRay && source.handedness === aimHand) {
                         getScaledRayOrigin(source, this.cameraEntity, tmpRayOrigin);
                         const dir = source.getDirection();
@@ -512,16 +449,6 @@ export class XrHandsVisuals {
         }
     }
 
-    /**
-     * Exact Meta `ProjectFlowerbed` microgesture posture check with hysteresis:
-     * returns true only when the hand is held sideways on its edge (`|palmNormal · up| < 0.50..0.65`)
-     * AND middle/ring/pinky fingertips are loosely curled toward the palm (`reach < 6.5..8.0 cm`).
-     *
-     * @param source - Tracked bare-hand XR input source.
-     * @param side - `'left'` or `'right'`.
-     * @param rigScale - Active XR rig scale.
-     * @returns `true` while the hand is held ready for a thumb microgesture swipe.
-     */
     private isMicrogesturePosture(source: XrInputSource, side: 'left' | 'right', rigScale: number): boolean {
         const hand = source.hand;
         if (!hand || !hand.tracking) {
@@ -537,7 +464,6 @@ export class XrHandsVisuals {
             return false;
         }
 
-        // WebXR wrist palm normal is local -Y.
         wristRot.transformVector(DOWN, tmpPalmNormal);
         const edge = Math.abs(tmpPalmNormal.dot(tmpRigUp));
 
@@ -677,8 +603,6 @@ export class XrHandsVisuals {
         const isDominant = side === dominantHand;
         const inPosture = isDominant && !suppressDominantRay && this.isMicrogesturePosture(source, side, rigScale);
 
-        // Exact Meta behavior: arrows stay completely hidden when hand is relaxed/open/pointing,
-        // appearing ONLY when folded into the microgesture posture or during an active swipe pulse.
         if (!isPulsing && !inPosture) {
             hud.entity.enabled = false;
             return;
@@ -748,7 +672,6 @@ export class XrHandsVisuals {
     private async handleInputSourceAdd(source: XrInputSource) {
         if (this.disposed) return;
 
-        // Show lightweight fallback immediately so hands/controllers are visible on frame 1.
         this.attachFallbackVisual(source);
 
         const profiles = source.profiles;
@@ -775,15 +698,13 @@ export class XrHandsVisuals {
             return;
         }
 
-        // Replace procedural fallback with the official WebXR Input Profiles GLB model.
         this.destroyController(source);
 
         const entity = container.instantiateRenderEntity();
         this.disableShadows(entity);
-        const depthInstances: MeshInstance[] = [];
-        const outlineInstances: MeshInstance[] = [];
+        const handInstances: MeshInstance[] = [];
         if (source.hand) {
-            this.applyMetaTwoPassHandOutline(entity, depthInstances, outlineInstances);
+            this.applyCleanHandMaterial(entity, handInstances);
         }
         entity.enabled = false;
         this.app.root.addChild(entity);
@@ -801,8 +722,7 @@ export class XrHandsVisuals {
         this.controllers.set(source, {
             entity,
             jointMap,
-            depthInstances,
-            outlineInstances,
+            handInstances,
             asset: loaded.asset,
             isFallback: false,
             phalanxHud: source.hand ? this.createPhalanxHud(source.handedness || 'hand') : null
@@ -830,7 +750,6 @@ export class XrHandsVisuals {
                 jointMap.set(joint, dot);
             }
         } else {
-            // Minimalist dark-graphite handle + tip approximating a Touch Plus grip.
             const handle = new Entity('Handle');
             handle.addComponent('render', {
                 type: 'capsule',
@@ -860,56 +779,24 @@ export class XrHandsVisuals {
         this.controllers.set(source, {
             entity: root,
             jointMap,
-            depthInstances: [],
-            outlineInstances: [],
+            handInstances: [],
             asset: null,
             isFallback: true,
             phalanxHud: source.hand ? this.createPhalanxHud(source.handedness || 'hand') : null
         });
     }
 
-    private applyMetaTwoPassHandOutline(
-        root: Entity,
-        depthOut: MeshInstance[],
-        outlineOut: MeshInstance[]
-    ) {
-        // IMPORTANT: never reassign `r.meshInstances = ...` on an existing RenderComponent —
-        // PlayCanvas's setter calls `destroyMeshInstances()` first, which destroys `mi.mesh`
-        // and `mi.skinInstance`! Keep the original MeshInstance in place for Pass 1 and attach
-        // Pass 2 on a dedicated sibling child Entity sharing the same mesh & GPU skinInstance.
-        const renders = root.findComponents('render') as unknown as Array<{
-            entity: Entity;
-            meshInstances?: MeshInstance[];
-        }>;
-        const outlineList: MeshInstance[] = [];
+    private applyCleanHandMaterial(root: Entity, outInstances: MeshInstance[]) {
+        const renders = root.findComponents('render') as unknown as Array<{ meshInstances?: MeshInstance[] }>;
         for (const r of renders) {
             if (!r.meshInstances?.length) continue;
             for (const mi of r.meshInstances) {
-                // Pass 1: FrontSide depth-only mask (opaque sub-layer) preventing internal finger overlap.
-                mi.material = this.handDepthMaskMat;
+                mi.material = this.cleanHandMat;
                 mi.castShadow = false;
                 mi.receiveShadow = false;
                 mi.cull = false;
-                depthOut.push(mi);
-
-                // Pass 2: BackSide crisp white silhouette sharing the exact same mesh & GPU skinInstance.
-                const outlineMi = new MeshInstance(mi.mesh, this.handOutlineMat, mi.node);
-                outlineMi.skinInstance = mi.skinInstance;
-                outlineMi.castShadow = false;
-                outlineMi.receiveShadow = false;
-                outlineMi.cull = false;
-                outlineList.push(outlineMi);
-                outlineOut.push(outlineMi);
+                outInstances.push(mi);
             }
-        }
-        if (outlineList.length > 0) {
-            const outlineEntity = new Entity('MetaHandOutline');
-            outlineEntity.addComponent('render', {
-                meshInstances: outlineList,
-                castShadows: false,
-                receiveShadows: false
-            });
-            root.addChild(outlineEntity);
         }
     }
 
@@ -998,7 +885,6 @@ export class XrHandsVisuals {
         }
         this.fallbackControllerMat.destroy();
         this.fallbackHandMat.destroy();
-        this.handDepthMaskMat.destroy();
-        this.handOutlineMat.destroy();
+        this.cleanHandMat.destroy();
     }
 }
