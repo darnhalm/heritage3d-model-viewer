@@ -390,7 +390,8 @@ export interface ObserverData {
         turnMode: 'smooth' | 'snap',
         snapAngle: number,
         moveSpeed: number,
-        turnSpeed: number
+        turnSpeed: number,
+        handGestures?: boolean
     },
     poi: {
         enabled: boolean,

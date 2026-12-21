@@ -453,14 +453,6 @@ export class XrPoiTour {
 
     private cardMaterial: StandardMaterial | null = null;
 
-    private reticleRoot: Entity | null = null;
-
-    private reticleQuad: Entity | null = null;
-
-    private reticleTexture: Texture | null = null;
-
-    private reticleMaterial: StandardMaterial | null = null;
-
     private pins: PinVisual[] = [];
 
     private lastPoiListRaw = '';
@@ -529,7 +521,6 @@ export class XrPoiTour {
         this.closeCard();
         if (this.rootEntity) this.rootEntity.enabled = false;
         if (this.tooltipRoot) this.tooltipRoot.enabled = false;
-        if (this.reticleRoot) this.reticleRoot.enabled = false;
     }
 
     /**
@@ -687,7 +678,6 @@ export class XrPoiTour {
 
         if (bestPin && rightSource) {
             pointing = true;
-            if (this.reticleRoot) this.reticleRoot.enabled = false;
             const pinPos = bestPin.root.getPosition();
             const rgb = parseRgb(bestPin.poi.color || accent);
             if (rgb) tmpLaserColor.set(rgb[0], rgb[1], rgb[2]);
@@ -723,18 +713,6 @@ export class XrPoiTour {
             }
         } else {
             this.tooltipRoot.enabled = false;
-            // Show a subtle, unobtrusive aim dot ONLY when POIs exist and trigger is not held for teleport.
-            if (this.reticleRoot && rightSource && !pointing && !triggerHeld) {
-                const reticleDist = 2.4 * rigScale;
-                tmpHit.copy(tmpDir).mulScalar(reticleDist).add(tmpOrigin);
-                this.reticleRoot.enabled = true;
-                this.reticleRoot.setPosition(tmpHit);
-                this.orientBillboard(this.reticleRoot, camPos);
-                const dotSize = 0.048 * rigScale;
-                this.reticleQuad?.setLocalScale(dotSize, 1, dotSize);
-            } else if (this.reticleRoot) {
-                this.reticleRoot.enabled = false;
-            }
         }
 
         return pointing;
@@ -826,51 +804,6 @@ export class XrPoiTour {
         this.cardRoot.addChild(this.cardQuad);
         this.cardRoot.enabled = false;
         this.app.root.addChild(this.cardRoot);
-
-        // Subtle translucent aim reticle dot (only visible when POIs exist and not teleporting).
-        const retCanvas = document.createElement('canvas');
-        retCanvas.width = 64;
-        retCanvas.height = 64;
-        const rCtx = retCanvas.getContext('2d');
-        if (rCtx) {
-            rCtx.clearRect(0, 0, 64, 64);
-            rCtx.beginPath();
-            rCtx.arc(32, 32, 22, 0, Math.PI * 2);
-            rCtx.strokeStyle = 'rgba(255, 255, 255, 0.42)';
-            rCtx.lineWidth = 4;
-            rCtx.stroke();
-            rCtx.beginPath();
-            rCtx.arc(32, 32, 6, 0, Math.PI * 2);
-            rCtx.fillStyle = 'rgba(255, 255, 255, 0.72)';
-            rCtx.fill();
-        }
-        this.reticleTexture = new Texture(this.app.graphicsDevice, {
-            name: 'XrPoiReticleTex',
-            width: 64,
-            height: 64,
-            format: PIXELFORMAT_RGBA8,
-            mipmaps: false,
-            flipY: false,
-            minFilter: FILTER_LINEAR,
-            magFilter: FILTER_LINEAR,
-            addressU: ADDRESS_CLAMP_TO_EDGE,
-            addressV: ADDRESS_CLAMP_TO_EDGE
-        });
-        this.reticleTexture.setSource(retCanvas);
-        this.reticleMaterial = this.createOverlayMaterial('XrPoiReticleMat', this.reticleTexture, false);
-        this.reticleRoot = new Entity('XrPoiReticleRoot');
-        this.reticleQuad = new Entity('XrPoiReticleQuad');
-        this.reticleQuad.addComponent('render', {
-            type: 'plane',
-            material: this.reticleMaterial,
-            castShadows: false,
-            receiveShadows: false,
-            layers: [this.layer.id]
-        });
-        this.reticleQuad.setLocalEulerAngles(90, 0, 0);
-        this.reticleRoot.addChild(this.reticleQuad);
-        this.reticleRoot.enabled = false;
-        this.app.root.addChild(this.reticleRoot);
     }
 
     private createOverlayMaterial(name: string, texture: Texture, depthTest = false): StandardMaterial {
@@ -1617,9 +1550,6 @@ export class XrPoiTour {
         this.cardRoot?.destroy();
         this.cardMaterial?.destroy();
         this.cardTexture?.destroy();
-        this.reticleRoot?.destroy();
-        this.reticleMaterial?.destroy();
-        this.reticleTexture?.destroy();
         if (this.layer) {
             const cam = this.cameraEntity.camera;
             if (cam) {

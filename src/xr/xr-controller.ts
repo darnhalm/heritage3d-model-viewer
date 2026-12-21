@@ -207,6 +207,8 @@ export class XrSessionController {
 
     private lastPointingAtUi = false;
 
+    private handPinchHoldSec = 0;
+
     private wasTriggerHeld = false;
 
     private wasExitButtonHeld = false;
@@ -845,6 +847,12 @@ export class XrSessionController {
         const aimStick = readStickAxes(dominantSource);
         const moveStick = readStickAxes(offHandSource);
 
+        if (!microgesturesEnabled) {
+            this.microGlideDir = 0;
+            this.microGlideTotalM = 0;
+            this.microGlideElapsed = 0;
+        }
+
         // Read Meta Horizon OS hand-tracking microgestures (`buttons[5..9]`) via rising-edge detection.
         const microEvents: Array<{ side: 'left' | 'right'; action: XrMicrogestureAction }> = [];
         for (const [side, source] of [['left', leftSource], ['right', rightSource]] as const) {
@@ -1036,30 +1044,43 @@ export class XrSessionController {
             rigScale
         );
 
-        // 3. Teleport (hold Dominant Trigger to aim, release on valid floor to jump).
-        // Suppressed while aiming at any 2D panel, look-down map, POI tour, using the 3D ruler/markup, or in MR tabletop.
+        // 3. Teleport:
+        // - Physical controllers: hold Dominant Trigger immediately to aim, release on valid floor to jump.
+        // - Bare hands (Meta IWSDK `hand-teleport` pattern): require a deliberate pinch hold (>= 0.25 s)
+        //   before showing the teleport arc so quick pinches / casual finger touches never trigger teleport.
         if (pointingAtMenu || pointingAtHelp || pointingAtMap || pointingAtPoi || rulerActive || markupActive || isMrTabletop) {
             this.teleport.clear();
             this.teleportCandidate = null;
             this.wasTriggerHeld = false;
+            this.handPinchHoldSec = 0;
         } else {
             const triggerHeld = isButtonPressed(dominantSource, 0);
+            const isBareHand = !!dominantSource?.hand;
             if (triggerHeld && dominantSource) {
-                getScaledRayOrigin(dominantSource, this.opts.camera, tmpRayOrigin);
-                tmpRayDir.copy(dominantSource.getDirection()).normalize();
-                readThemeAccentColor(this.opts.observer.get('theme.primaryColor'), tmpAccentColor);
-                const teleportMetersPerUnit = isGalleryWall ? (1 / rigScale) : metersPerSceneUnit;
-                const teleportProbe: WalkSurfaceProbeFn = isGalleryWall ?
-                    (o, d, m) => this.galleryWall.probeFloorSurface(o, d, m) :
-                    this.opts.probeWalkSurface;
-                this.teleportCandidate = this.teleport.aim(
-                    tmpRayOrigin,
-                    tmpRayDir,
-                    teleportMetersPerUnit,
-                    teleportProbe,
-                    tmpAccentColor,
-                    isGalleryWall ? this.galleryWall.wallUp : Vec3.UP
-                );
+                if (isBareHand) {
+                    this.handPinchHoldSec += stepDt;
+                }
+                const teleportArmed = !isBareHand || this.handPinchHoldSec >= 0.25;
+                if (teleportArmed) {
+                    getScaledRayOrigin(dominantSource, this.opts.camera, tmpRayOrigin);
+                    tmpRayDir.copy(dominantSource.getDirection()).normalize();
+                    readThemeAccentColor(this.opts.observer.get('theme.primaryColor'), tmpAccentColor);
+                    const teleportMetersPerUnit = isGalleryWall ? (1 / rigScale) : metersPerSceneUnit;
+                    const teleportProbe: WalkSurfaceProbeFn = isGalleryWall ?
+                        (o, d, m) => this.galleryWall.probeFloorSurface(o, d, m) :
+                        this.opts.probeWalkSurface;
+                    this.teleportCandidate = this.teleport.aim(
+                        tmpRayOrigin,
+                        tmpRayDir,
+                        teleportMetersPerUnit,
+                        teleportProbe,
+                        tmpAccentColor,
+                        isGalleryWall ? this.galleryWall.wallUp : Vec3.UP
+                    );
+                } else {
+                    this.teleport.clear();
+                    this.teleportCandidate = null;
+                }
             } else {
                 if (this.wasTriggerHeld && this.teleportCandidate) {
                     if (isGalleryWall) {
@@ -1071,6 +1092,7 @@ export class XrSessionController {
                 }
                 this.teleport.clear();
                 this.teleportCandidate = null;
+                this.handPinchHoldSec = 0;
             }
             this.wasTriggerHeld = triggerHeld;
         }
@@ -1102,6 +1124,7 @@ export class XrSessionController {
         this.microGlideDir = 0;
         this.microGlideTotalM = 0;
         this.microGlideElapsed = 0;
+        this.handPinchHoldSec = 0;
         this.lastPointingAtUi = false;
     }
 

@@ -399,7 +399,8 @@ const observerData: ObserverData = {
         turnMode: 'smooth',
         snapAngle: 45,
         moveSpeed: 1.8,
-        turnSpeed: 90
+        turnSpeed: 90,
+        handGestures: true
     },
     poi: {
         enabled: false,

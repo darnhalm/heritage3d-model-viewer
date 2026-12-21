@@ -1,17 +1,19 @@
 import {
     ADDRESS_CLAMP_TO_EDGE,
+    BLEND_NONE,
     BLEND_NORMAL,
     CULLFACE_BACK,
+    CULLFACE_FRONT,
     CULLFACE_NONE,
     FILTER_LINEAR,
     PIXELFORMAT_RGBA8,
     SHADERLANGUAGE_GLSL,
-    SHADERLANGUAGE_WGSL,
     SORTMODE_NONE,
     Color,
     Entity,
     Layer,
     Mat4,
+    MeshInstance,
     Quat,
     StandardMaterial,
     Texture,
@@ -21,12 +23,11 @@ import {
     type AppBase,
     type Asset,
     type ContainerResource,
-    type MeshInstance,
     type XrInputSource,
     type XrJoint
 } from 'playcanvas';
 
-import { getScaledRayOrigin } from './xr-ray-utils';
+import { getRigUp, getScaledRayOrigin } from './xr-ray-utils';
 
 const PROFILES_BASE_URL = 'https://cdn.jsdelivr.net/npm/@webxr-input-profiles/assets/dist/profiles';
 
@@ -37,11 +38,18 @@ export type XrMicrogestureAction =
     | 'swipe-backward'
     | 'tap-thumb';
 
+// Exact Meta ProjectFlowerbed microgesture posture thresholds (palm on edge + 3 fingers curled) with hysteresis:
+const POSTURE_EDGE_SHOW = 0.50;
+const POSTURE_EDGE_HIDE = 0.65;
+const POSTURE_CURL_SHOW = 0.065;
+const POSTURE_CURL_HIDE = 0.080;
+const CURLED_TIPS = ['middle-finger-tip', 'ring-finger-tip', 'pinky-finger-tip'] as const;
+
 const HUD_W = 256;
 const HUD_H = 192;
-const HUD_WORLD_W = 0.044;
+const HUD_WORLD_W = 0.048;
 const HUD_WORLD_H = HUD_WORLD_W * (HUD_H / HUD_W);
-const PULSE_DURATION = 0.42;
+const PULSE_DURATION = 0.36;
 
 type PhalanxHud = {
     entity: Entity;
@@ -55,6 +63,8 @@ type PhalanxHud = {
 type ControllerVisual = {
     entity: Entity;
     jointMap: Map<XrJoint, Entity>;
+    depthInstances: MeshInstance[];
+    outlineInstances: MeshInstance[];
     asset: Asset | null;
     isFallback: boolean;
     phalanxHud: PhalanxHud | null;
@@ -70,6 +80,7 @@ type PulseState = {
     remaining: number;
 };
 
+const DOWN = new Vec3(0, -1, 0);
 const tmpRayOrigin = new Vec3();
 const tmpRayEnd = new Vec3();
 const tmpHudPos = new Vec3();
@@ -77,78 +88,90 @@ const tmpToThumb = new Vec3();
 const tmpToCam = new Vec3();
 const tmpRight = new Vec3();
 const tmpUp = new Vec3();
+const tmpRigUp = new Vec3();
+const tmpPalmNormal = new Vec3();
 const tmpMat = new Mat4();
 const tmpRot = new Quat();
 const tmpPointerColor = new Color(0.95, 0.95, 0.95, 0.72);
 
-// Meta Horizon OS style translucent frosted-glass Fresnel shader chunk for skinned hand meshes.
-// Preserves full 25-joint GPU bone skinning via StandardMaterial while replacing the final
-// forward color with a clean cool-blue interior + crisp bright contour rim.
-const HAND_FRESNEL_GLSL = `
-#if defined(FORWARD_PASS) && defined(LIT_NEEDS_NORMAL)
+// Direct PlayCanvas port of Meta `immersive-web-sdk` `animated-hand.ts` 2-pass silhouette shader:
+// Pass 1 (opaque depth-only FrontSide mask inset slightly inward) prevents internal back-finger overlap.
+// Pass 2 (transparent BackSide inverted hull) renders a crisp white contour that fades smoothly at the wrist.
+const HAND_DEPTH_MASK_DECL_VS = `
+uniform float uHandOutlineThickness;
+`;
+
+const HAND_DEPTH_MASK_END_VS = `
+#ifdef NORMALS
 {
-    float ndv = clamp(abs(dot(normalize(dVertexNormalW), normalize(dViewDirW))), 0.0, 1.0);
-    float rim = pow(1.0 - ndv, 2.15);
-    vec3 coreCol = vec3(0.54, 0.73, 0.96);
-    vec3 rimCol = vec3(0.95, 0.98, 1.0);
-    gl_FragColor.rgb = mix(coreCol, rimCol, rim);
-    gl_FragColor.a = clamp(0.11 + rim * 0.78, 0.0, 0.92);
+    vPositionW -= normalize(vNormalW) * uHandOutlineThickness;
+    gl_Position = matrix_viewProjection * vec4(vPositionW, 1.0);
 }
 #endif
 `;
 
-const HAND_FRESNEL_WGSL = `
-#if defined(FORWARD_PASS) && defined(LIT_NEEDS_NORMAL)
+const HAND_OUTLINE_DECL_PS = `
+uniform vec3 uWristPosW;
+uniform vec2 uHandFadeRange;
+`;
+
+const HAND_OUTLINE_END_PS = `
+#ifdef FORWARD_PASS
 {
-    let ndv: f32 = clamp(abs(dot(normalize(dVertexNormalW), normalize(dViewDirW))), 0.0, 1.0);
-    let rim: f32 = pow(1.0 - ndv, 2.15);
-    let coreCol: vec3f = vec3f(0.54, 0.73, 0.96);
-    let rimCol: vec3f = vec3f(0.95, 0.98, 1.0);
-    output.color = vec4f(mix(coreCol, rimCol, rim), clamp(0.11 + rim * 0.78, 0.0, 0.92));
+    float wristDist = distance(vPositionW, uWristPosW);
+    float alpha = clamp(smoothstep(uHandFadeRange.x, uHandFadeRange.y, wristDist), 0.0, 1.0);
+    gl_FragColor = vec4(1.0, 1.0, 1.0, alpha * 0.92);
 }
 #endif
 `;
 
-const createTranslucentHandMaterial = (name: string): StandardMaterial => {
+const createHandDepthMaskMaterial = (): StandardMaterial => {
     const mat = new StandardMaterial();
-    mat.name = name;
+    mat.name = 'XrMetaHandDepthMaskMat';
     mat.useLighting = true;
     mat.useSkybox = false;
     mat.useFog = false;
     mat.useTonemap = false;
-    mat.diffuse = new Color(0.54, 0.73, 0.96);
-    mat.emissive = new Color(0.36, 0.52, 0.74);
-    mat.opacity = 0.25;
-    mat.blendType = BLEND_NORMAL;
-    mat.depthTest = true;
-    mat.depthWrite = false;
+    mat.blendType = BLEND_NONE;
     mat.cull = CULLFACE_BACK;
+    mat.depthTest = true;
+    mat.depthWrite = true;
+    mat.redWrite = false;
+    mat.greenWrite = false;
+    mat.blueWrite = false;
+    mat.alphaWrite = false;
     mat.shaderChunksVersion = '2.21';
-    mat.getShaderChunks(SHADERLANGUAGE_GLSL).set('litUserMainEndPS', HAND_FRESNEL_GLSL);
-    mat.getShaderChunks(SHADERLANGUAGE_WGSL).set('litUserMainEndPS', HAND_FRESNEL_WGSL);
+    mat.getShaderChunks(SHADERLANGUAGE_GLSL).set('litUserDeclarationVS', HAND_DEPTH_MASK_DECL_VS);
+    mat.getShaderChunks(SHADERLANGUAGE_GLSL).set('litUserMainEndVS', HAND_DEPTH_MASK_END_VS);
+    mat.setParameter('uHandOutlineThickness', 0.0014);
     mat.update();
     return mat;
 };
 
-const drawRoundedPill = (
-    ctx: CanvasRenderingContext2D,
-    x: number,
-    y: number,
-    w: number,
-    h: number,
-    r: number
-) => {
-    const radius = Math.min(r, w * 0.5, h * 0.5);
-    ctx.beginPath();
-    ctx.moveTo(x + radius, y);
-    ctx.arcTo(x + w, y, x + w, y + h, radius);
-    ctx.arcTo(x + w, y + h, x, y + h, radius);
-    ctx.arcTo(x, y + h, x, y, radius);
-    ctx.arcTo(x, y, x + w, y, radius);
-    ctx.closePath();
+const createHandOutlineMaterial = (): StandardMaterial => {
+    const mat = new StandardMaterial();
+    mat.name = 'XrMetaHandOutlineMat';
+    mat.useLighting = true;
+    mat.useSkybox = false;
+    mat.useFog = false;
+    mat.useTonemap = false;
+    mat.diffuse = new Color(1, 1, 1);
+    mat.emissive = new Color(1, 1, 1);
+    mat.opacity = 0.92;
+    mat.blendType = BLEND_NORMAL;
+    mat.cull = CULLFACE_FRONT;
+    mat.depthTest = true;
+    mat.depthWrite = false;
+    mat.shaderChunksVersion = '2.21';
+    mat.getShaderChunks(SHADERLANGUAGE_GLSL).set('litUserDeclarationPS', HAND_OUTLINE_DECL_PS);
+    mat.getShaderChunks(SHADERLANGUAGE_GLSL).set('litUserMainEndPS', HAND_OUTLINE_END_PS);
+    mat.setParameter('uWristPosW', [0, 0, 0]);
+    mat.setParameter('uHandFadeRange', [0.03, 0.08]);
+    mat.update();
+    return mat;
 };
 
-const drawChevron = (
+const drawMinimalArrow = (
     ctx: CanvasRenderingContext2D,
     cx: number,
     cy: number,
@@ -160,97 +183,84 @@ const drawChevron = (
     ctx.save();
     ctx.translate(cx, cy);
     if (active) {
-        ctx.scale(1.18, 1.18);
+        ctx.scale(1.38, 1.38);
     }
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    ctx.lineWidth = active ? 9 : 6;
-    ctx.strokeStyle = active ? accent : 'rgba(235, 244, 255, 0.78)';
+
+    const trace = () => {
+        ctx.beginPath();
+        if (dir === 'left') {
+            ctx.moveTo(size * 0.42, -size * 0.72);
+            ctx.lineTo(-size * 0.48, 0);
+            ctx.lineTo(size * 0.42, size * 0.72);
+        } else if (dir === 'right') {
+            ctx.moveTo(-size * 0.42, -size * 0.72);
+            ctx.lineTo(size * 0.48, 0);
+            ctx.lineTo(-size * 0.42, size * 0.72);
+        } else if (dir === 'up') {
+            ctx.moveTo(-size * 0.72, size * 0.42);
+            ctx.lineTo(0, -size * 0.48);
+            ctx.lineTo(size * 0.72, size * 0.42);
+        } else {
+            ctx.moveTo(-size * 0.72, -size * 0.42);
+            ctx.lineTo(0, size * 0.48);
+            ctx.lineTo(size * 0.72, -size * 0.42);
+        }
+    };
+
+    // Subtle dark halo behind the chevron so crisp white arrows stay readable against bright sky.
+    ctx.strokeStyle = 'rgba(10, 14, 20, 0.55)';
+    ctx.lineWidth = active ? 13 : 10;
+    trace();
+    ctx.stroke();
+
+    ctx.strokeStyle = active ? accent : 'rgba(255, 255, 255, 0.92)';
+    ctx.lineWidth = active ? 8 : 6;
     if (active) {
         ctx.shadowColor = accent;
-        ctx.shadowBlur = 16;
+        ctx.shadowBlur = 14;
     }
-
-    ctx.beginPath();
-    if (dir === 'left') {
-        ctx.moveTo(size * 0.42, -size * 0.78);
-        ctx.lineTo(-size * 0.45, 0);
-        ctx.lineTo(size * 0.42, size * 0.78);
-    } else if (dir === 'right') {
-        ctx.moveTo(-size * 0.42, -size * 0.78);
-        ctx.lineTo(size * 0.45, 0);
-        ctx.lineTo(-size * 0.42, size * 0.78);
-    } else if (dir === 'up') {
-        ctx.moveTo(-size * 0.78, size * 0.42);
-        ctx.lineTo(0, -size * 0.45);
-        ctx.lineTo(size * 0.78, size * 0.42);
-    } else {
-        ctx.moveTo(-size * 0.78, -size * 0.42);
-        ctx.lineTo(0, size * 0.45);
-        ctx.lineTo(size * 0.78, -size * 0.42);
-    }
+    trace();
     ctx.stroke();
     ctx.restore();
 };
 
+/**
+ * Render Meta-minimalist floating microgesture arrows with zero opaque box background:
+ * - Idle in microgesture posture: only clean `◀` and `▶` chevrons (matching Meta IWSDK TurnSystem).
+ * - On `swipe-forward` / `swipe-backward`: briefly illuminates `▲` or `▼` during the pulse.
+ *
+ * @param ctx - 2D canvas context.
+ * @param activeAction - Active pulsing microgesture action or null when idle.
+ * @param accent - Active theme accent color.
+ */
 const renderPhalanxHudCanvas = (
     ctx: CanvasRenderingContext2D,
     activeAction: XrMicrogestureAction | null,
-    pulseStrength: number,
     accent: string
 ) => {
     ctx.clearRect(0, 0, HUD_W, HUD_H);
     const cx = HUD_W * 0.5;
     const cy = HUD_H * 0.5;
-    const pulsing = activeAction !== null && pulseStrength > 0.01;
 
-    // Sleek frosted pill behind horizontal turn arrows + subtle vertical step chevrons.
-    drawRoundedPill(ctx, 18, 52, HUD_W - 36, 88, 44);
-    ctx.fillStyle = pulsing ? 'rgba(14, 18, 26, 0.74)' : 'rgba(14, 18, 26, 0.42)';
-    ctx.fill();
-    ctx.lineWidth = pulsing ? 3 : 2;
-    ctx.strokeStyle = pulsing ? 'rgba(235, 245, 255, 0.55)' : 'rgba(220, 236, 255, 0.26)';
-    ctx.stroke();
+    // Clean Meta-style left/right turn arrows with no background pill or clutter.
+    drawMinimalArrow(ctx, 56, cy, 'left', 22, activeAction === 'swipe-left', accent);
+    drawMinimalArrow(ctx, HUD_W - 56, cy, 'right', 22, activeAction === 'swipe-right', accent);
 
-    // Subtle vertical extension pill for forward/backward microgestures.
-    drawRoundedPill(ctx, cx - 34, 12, 68, HUD_H - 24, 34);
-    ctx.fillStyle = (activeAction === 'swipe-forward' || activeAction === 'swipe-backward') ?
-        'rgba(14, 18, 26, 0.72)' :
-        'rgba(14, 18, 26, 0.28)';
-    ctx.fill();
-    ctx.lineWidth = 1.8;
-    ctx.strokeStyle = (activeAction === 'swipe-forward' || activeAction === 'swipe-backward') ?
-        'rgba(235, 245, 255, 0.5)' :
-        'rgba(220, 236, 255, 0.18)';
-    ctx.stroke();
-
-    // Center thumb anchor dot.
-    const tapActive = pulsing && activeAction === 'tap-thumb';
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(cx, cy, tapActive ? 11 : 6.5, 0, Math.PI * 2);
-    ctx.fillStyle = tapActive ? accent : 'rgba(235, 244, 255, 0.55)';
-    if (tapActive) {
-        ctx.shadowColor = accent;
-        ctx.shadowBlur = 14;
+    // Show vertical step chevron only on active forward/backward swipe pulse.
+    if (activeAction === 'swipe-forward') {
+        drawMinimalArrow(ctx, cx, 40, 'up', 19, true, accent);
+    } else if (activeAction === 'swipe-backward') {
+        drawMinimalArrow(ctx, cx, HUD_H - 40, 'down', 19, true, accent);
     }
-    ctx.fill();
-    ctx.restore();
-
-    // Primary left/right turn arrows (matching Meta Horizon OS index-phalanx arrows).
-    drawChevron(ctx, 64, cy, 'left', 22, pulsing && activeAction === 'swipe-left', accent);
-    drawChevron(ctx, HUD_W - 64, cy, 'right', 22, pulsing && activeAction === 'swipe-right', accent);
-
-    // Secondary forward/backward step arrows.
-    drawChevron(ctx, cx, 38, 'up', 16, pulsing && activeAction === 'swipe-forward', accent);
-    drawChevron(ctx, cx, HUD_H - 38, 'down', 16, pulsing && activeAction === 'swipe-backward', accent);
 };
 
 /**
- * Lightweight controller & hand-tracking visuals built on the official WebXR Input Profiles
- * registry (`@webxr-input-profiles/assets`, same mechanism as PlayCanvas `xr-controllers.mjs`),
- * styled with Meta-inspired translucent Fresnel bare-hand silhouettes and index-phalanx
- * microgesture arrows, with an instant procedural fallback if the CDN is slow or unreachable.
+ * Controller & hand-tracking visuals built on the official WebXR Input Profiles registry
+ * (`@webxr-input-profiles/assets`), rendering bare hands with Meta IWSDK's 2-pass depth-masked
+ * crisp white contour (`animated-hand.ts`) and posture-gated minimal `◀ ▶` microgesture arrows
+ * (`ProjectFlowerbed` / `TurnSystem`).
  */
 export class XrHandsVisuals {
     private readonly app: AppBase;
@@ -263,7 +273,11 @@ export class XrHandsVisuals {
 
     private readonly fallbackControllerMat: StandardMaterial;
 
-    private readonly translucentHandMat: StandardMaterial;
+    private readonly fallbackHandMat: StandardMaterial;
+
+    private readonly handDepthMaskMat: StandardMaterial;
+
+    private readonly handOutlineMat: StandardMaterial;
 
     private readonly onAdd: (source: XrInputSource) => void;
 
@@ -272,6 +286,11 @@ export class XrHandsVisuals {
     private readonly pulses: Record<'left' | 'right', PulseState> = {
         left: { action: null, remaining: 0 },
         right: { action: null, remaining: 0 }
+    };
+
+    private readonly postured: Record<'left' | 'right', boolean> = {
+        left: false,
+        right: false
     };
 
     private hudLayer: Layer | null = null;
@@ -289,7 +308,19 @@ export class XrHandsVisuals {
         this.fallbackControllerMat.gloss = 0.45;
         this.fallbackControllerMat.update();
 
-        this.translucentHandMat = createTranslucentHandMaterial('XrTranslucentHandMat');
+        this.fallbackHandMat = new StandardMaterial();
+        this.fallbackHandMat.name = 'XrFallbackHandMat';
+        this.fallbackHandMat.useLighting = false;
+        this.fallbackHandMat.useSkybox = false;
+        this.fallbackHandMat.useFog = false;
+        this.fallbackHandMat.emissive = new Color(0.85, 0.9, 0.98);
+        this.fallbackHandMat.opacity = 0.35;
+        this.fallbackHandMat.blendType = BLEND_NORMAL;
+        this.fallbackHandMat.depthWrite = false;
+        this.fallbackHandMat.update();
+
+        this.handDepthMaskMat = createHandDepthMaskMaterial();
+        this.handOutlineMat = createHandOutlineMaterial();
 
         this.onAdd = (source: XrInputSource) => {
             this.handleInputSourceAdd(source).catch(() => {});
@@ -306,8 +337,8 @@ export class XrHandsVisuals {
     }
 
     /**
-     * Trigger a brief illuminated feedback pulse on the specified hand's index-phalanx
-     * microgesture arrows when Meta Horizon OS fires a thumb swipe or tap.
+     * Trigger a brief feedback pulse on the specified hand's minimal microgesture arrows
+     * when Meta Horizon OS fires a thumb swipe.
      *
      * @param handedness - Hand that performed the microgesture (`'left'` or `'right'`).
      * @param action - Recognized Meta microgesture action.
@@ -334,20 +365,22 @@ export class XrHandsVisuals {
         this.pulses.left.remaining = 0;
         this.pulses.right.action = null;
         this.pulses.right.remaining = 0;
+        this.postured.left = false;
+        this.postured.right = false;
         for (const source of Array.from(this.controllers.keys())) {
             this.destroyController(source);
         }
     }
 
     /**
-     * Update controller, translucent hand joint poses, and index-phalanx microgesture arrows.
+     * Update controller poses, Meta 2-pass contour hand silhouettes, and posture-gated microgesture arrows.
      *
-     * @param suppressDominantRay - True when menu, ruler, markup, or teleport is already drawing a dominant-hand ray.
+     * @param suppressDominantRay - True when menu, ruler, markup, or teleport is active on the dominant hand.
      * @param rigScale - Active XR rig scale (scene units per physical meter) so hands/controllers stay 1:1 real size.
      * @param dominantHand - Active dominant hand (`'right'` or `'left'`).
      * @param dt - Frame delta time in seconds for microgesture pulse decay.
-     * @param microgesturesEnabled - Whether Meta hand microgestures are currently enabled.
-     * @param accentCss - Active theme accent CSS color string for highlighted microgesture arrows.
+     * @param microgesturesEnabled - Whether Meta hand microgestures are enabled.
+     * @param accentCss - Active theme accent CSS color string for illuminated arrows.
      */
     update(
         suppressDominantRay: boolean,
@@ -360,7 +393,11 @@ export class XrHandsVisuals {
         if (this.disposed || !this.app.xr?.active) return;
 
         for (const side of ['left', 'right'] as const) {
-            if (this.pulses[side].remaining > 0) {
+            if (!microgesturesEnabled) {
+                this.pulses[side].action = null;
+                this.pulses[side].remaining = 0;
+                this.postured[side] = false;
+            } else if (this.pulses[side].remaining > 0) {
                 this.pulses[side].remaining = Math.max(0, this.pulses[side].remaining - dt);
                 if (this.pulses[side].remaining === 0) {
                     this.pulses[side].action = null;
@@ -370,6 +407,7 @@ export class XrHandsVisuals {
 
         const camPos = this.cameraEntity.getPosition();
         const camUp = this.cameraEntity.up;
+        getRigUp(this.cameraEntity, tmpRigUp);
         const minEyeDist = 0.16 * rigScale;
         const aimHand = dominantHand === 'left' ? XRHAND_LEFT : XRHAND_RIGHT;
 
@@ -397,7 +435,7 @@ export class XrHandsVisuals {
                     (!tipPos || tipPos.distance(wristPos) > 0.02 * rigScale);
 
                 visual.entity.enabled = validHand;
-                if (validHand) {
+                if (validHand && wristPos) {
                     for (const [joint, jointEntity] of visual.jointMap) {
                         const jPos = joint.getPosition();
                         const jRot = joint.getRotation();
@@ -406,20 +444,24 @@ export class XrHandsVisuals {
                             jointEntity.setRotation(jRot);
                         }
                         if (visual.isFallback) {
-                            const r = Math.max(0.006, Math.min(0.016, joint.radius || 0.009)) * 2 * rigScale;
+                            const r = Math.max(0.005, Math.min(0.013, joint.radius || 0.008)) * 1.6 * rigScale;
                             jointEntity.setLocalScale(r, r, r);
                         }
                     }
                     if (!visual.isFallback) {
-                        visual.entity.setLocalScale(rigScale, rigScale, rigScale);
-                    }
-
-                    // Subtle aiming pointer ray from dominant bare hand when idle.
-                    if (!suppressDominantRay && source.handedness === aimHand) {
-                        getScaledRayOrigin(source, this.cameraEntity, tmpRayOrigin);
-                        const dir = source.getDirection();
-                        tmpRayEnd.copy(tmpRayOrigin).addScaled(dir, 0.42 * rigScale);
-                        this.app.drawLine(tmpRayOrigin, tmpRayEnd, tmpPointerColor);
+                        // Exact Meta `animated-hand.ts` scale & per-hand shader uniforms.
+                        const handScale = rigScale * 1.03;
+                        visual.entity.setLocalScale(handScale, handScale, handScale);
+                        const thickness = 0.0014 * rigScale;
+                        for (const mi of visual.depthInstances) {
+                            mi.setParameter('uHandOutlineThickness', thickness);
+                        }
+                        const wristArr = [wristPos.x, wristPos.y, wristPos.z];
+                        const fadeArr = [0.03 * rigScale, 0.08 * rigScale];
+                        for (const mi of visual.outlineInstances) {
+                            mi.setParameter('uWristPosW', wristArr);
+                            mi.setParameter('uHandFadeRange', fadeArr);
+                        }
                     }
                 }
 
@@ -454,8 +496,7 @@ export class XrHandsVisuals {
                     visual.entity.setRotation(rot);
                     visual.entity.setLocalScale(rigScale, rigScale, rigScale);
 
-                    // Draw a short, subtle aiming indicator from the dominant controller so the user
-                    // can always see where they are pointing before pressing the trigger.
+                    // Short subtle aiming stub ONLY on physical Touch Plus controllers (never on bare hands).
                     if (!suppressDominantRay && source.handedness === aimHand) {
                         getScaledRayOrigin(source, this.cameraEntity, tmpRayOrigin);
                         const dir = source.getDirection();
@@ -467,6 +508,57 @@ export class XrHandsVisuals {
                 }
             }
         }
+    }
+
+    /**
+     * Exact Meta `ProjectFlowerbed` microgesture posture check with hysteresis:
+     * returns true only when the hand is held sideways on its edge (`|palmNormal · up| < 0.50..0.65`)
+     * AND middle/ring/pinky fingertips are loosely curled toward the palm (`reach < 6.5..8.0 cm`).
+     *
+     * @param source - Tracked bare-hand XR input source.
+     * @param side - `'left'` or `'right'`.
+     * @param rigScale - Active XR rig scale.
+     * @returns `true` while the hand is held ready for a thumb microgesture swipe.
+     */
+    private isMicrogesturePosture(source: XrInputSource, side: 'left' | 'right', rigScale: number): boolean {
+        const hand = source.hand;
+        if (!hand || !hand.tracking) {
+            this.postured[side] = false;
+            return false;
+        }
+        const wrist = hand.getJointById('wrist');
+        const palm = hand.getJointById('middle-finger-metacarpal') ?? wrist;
+        const wristRot = wrist?.getRotation();
+        const palmPos = palm?.getPosition();
+        if (!wristRot || !palmPos) {
+            this.postured[side] = false;
+            return false;
+        }
+
+        // WebXR wrist palm normal is local -Y.
+        wristRot.transformVector(DOWN, tmpPalmNormal);
+        const edge = Math.abs(tmpPalmNormal.dot(tmpRigUp));
+
+        const invScale = 1 / Math.max(1e-4, rigScale);
+        let reachSum = 0;
+        let tipCount = 0;
+        for (const jointId of CURLED_TIPS) {
+            const tipPos = hand.getJointById(jointId)?.getPosition();
+            if (tipPos) {
+                reachSum += tipPos.distance(palmPos) * invScale;
+                tipCount++;
+            }
+        }
+        if (tipCount === 0) {
+            this.postured[side] = false;
+            return false;
+        }
+        const reach = reachSum / tipCount;
+        const wasPostured = this.postured[side];
+        this.postured[side] = wasPostured ?
+            (edge < POSTURE_EDGE_HIDE && reach < POSTURE_CURL_HIDE) :
+            (edge < POSTURE_EDGE_SHOW && reach < POSTURE_CURL_SHOW);
+        return this.postured[side];
     }
 
     private ensureHudLayer(): Layer {
@@ -516,7 +608,7 @@ export class XrHandsVisuals {
         material.emissiveMap = texture;
         material.opacityMap = texture;
         material.opacityMapChannel = 'a';
-        material.opacity = 0.88;
+        material.opacity = 0.92;
         material.blendType = BLEND_NORMAL;
         material.depthTest = false;
         material.depthWrite = false;
@@ -581,11 +673,11 @@ export class XrHandsVisuals {
         const pulse = this.pulses[side];
         const isPulsing = pulse.remaining > 0 && pulse.action !== null;
         const isDominant = side === dominantHand;
+        const inPosture = isDominant && !suppressDominantRay && this.isMicrogesturePosture(source, side, rigScale);
 
-        // Show subtle arrows on the dominant hand (when not interacting with 2D panels/tools),
-        // and briefly illuminate the off-hand arrows whenever a microgesture triggers on it.
-        const shouldShow = isPulsing || (isDominant && !suppressDominantRay);
-        if (!shouldShow) {
+        // Exact Meta behavior: arrows stay completely hidden when hand is relaxed/open/pointing,
+        // appearing ONLY when folded into the microgesture posture or during an active swipe pulse.
+        if (!isPulsing && !inPosture) {
             hud.entity.enabled = false;
             return;
         }
@@ -601,26 +693,23 @@ export class XrHandsVisuals {
 
         tmpHudPos.copy(phalanxPos);
 
-        // Nudge gently toward the thumb side of the index phalanx + slightly above finger silhouette.
         const thumbJoint = source.hand.getJointById('thumb-tip') ?? source.hand.getJointById('thumb-phalanx-distal');
         const thumbPos = thumbJoint?.getPosition();
         if (thumbPos) {
             tmpToThumb.sub2(thumbPos, phalanxPos);
             const len = tmpToThumb.length();
             if (len > 1e-4) {
-                tmpHudPos.addScaled(tmpToThumb, (0.011 * rigScale) / len);
+                tmpHudPos.addScaled(tmpToThumb, (0.010 * rigScale) / len);
             }
         }
-        tmpHudPos.addScaled(camUp, 0.022 * rigScale);
+        tmpHudPos.addScaled(camUp, 0.020 * rigScale);
 
-        // Billboard cleanly toward the user's headset so left/right arrows always match view orientation.
         tmpToCam.sub2(camPos, tmpHudPos);
         if (tmpToCam.lengthSq() < 1e-6) {
             hud.entity.enabled = false;
             return;
         }
         tmpToCam.normalize();
-        // Slight offset toward camera prevents clipping with translucent skin fingers.
         tmpHudPos.addScaled(tmpToCam, 0.014 * rigScale);
 
         tmpRight.cross(camUp, tmpToCam);
@@ -642,15 +731,14 @@ export class XrHandsVisuals {
 
         const quad = hud.entity.children[0] as Entity | undefined;
         const pulseNorm = isPulsing ? Math.min(1, pulse.remaining / PULSE_DURATION) : 0;
-        const scaleBoost = isPulsing ? 1 + pulseNorm * 0.14 : 1;
+        const scaleBoost = isPulsing ? 1 + pulseNorm * 0.16 : 1;
         quad?.setLocalScale(HUD_WORLD_W * rigScale * scaleBoost, 1, HUD_WORLD_H * rigScale * scaleBoost);
-
-        hud.material.opacity = isPulsing ? 0.96 : 0.72;
+        hud.material.opacity = isPulsing ? 0.98 : 0.85;
 
         const key = `${isPulsing ? pulse.action : 'idle'}|${accentCss}`;
         if (key !== hud.lastKey && hud.ctx) {
             hud.lastKey = key;
-            renderPhalanxHudCanvas(hud.ctx, isPulsing ? pulse.action : null, pulseNorm, accentCss);
+            renderPhalanxHudCanvas(hud.ctx, isPulsing ? pulse.action : null, accentCss);
             hud.texture.upload();
         }
     }
@@ -690,8 +778,10 @@ export class XrHandsVisuals {
 
         const entity = container.instantiateRenderEntity();
         this.disableShadows(entity);
+        const depthInstances: MeshInstance[] = [];
+        const outlineInstances: MeshInstance[] = [];
         if (source.hand) {
-            this.applyTranslucentHandMaterial(entity);
+            this.applyMetaTwoPassHandOutline(entity, depthInstances, outlineInstances);
         }
         entity.enabled = false;
         this.app.root.addChild(entity);
@@ -709,6 +799,8 @@ export class XrHandsVisuals {
         this.controllers.set(source, {
             entity,
             jointMap,
+            depthInstances,
+            outlineInstances,
             asset: loaded.asset,
             isFallback: false,
             phalanxHud: source.hand ? this.createPhalanxHud(source.handedness || 'hand') : null
@@ -726,11 +818,11 @@ export class XrHandsVisuals {
                 const dot = new Entity(joint.id);
                 dot.addComponent('render', {
                     type: 'sphere',
-                    material: this.translucentHandMat,
+                    material: this.fallbackHandMat,
                     castShadows: false,
                     receiveShadows: false
                 });
-                const r = Math.max(0.006, Math.min(0.016, joint.radius || 0.009)) * 2;
+                const r = Math.max(0.005, Math.min(0.013, joint.radius || 0.008)) * 1.6;
                 dot.setLocalScale(r, r, r);
                 root.addChild(dot);
                 jointMap.set(joint, dot);
@@ -766,19 +858,42 @@ export class XrHandsVisuals {
         this.controllers.set(source, {
             entity: root,
             jointMap,
+            depthInstances: [],
+            outlineInstances: [],
             asset: null,
             isFallback: true,
             phalanxHud: source.hand ? this.createPhalanxHud(source.handedness || 'hand') : null
         });
     }
 
-    private applyTranslucentHandMaterial(root: Entity) {
+    private applyMetaTwoPassHandOutline(
+        root: Entity,
+        depthOut: MeshInstance[],
+        outlineOut: MeshInstance[]
+    ) {
         const renders = root.findComponents('render') as unknown as Array<{ meshInstances?: MeshInstance[] }>;
         for (const r of renders) {
-            if (!r.meshInstances) continue;
+            if (!r.meshInstances?.length) continue;
+            const combined: MeshInstance[] = [];
             for (const mi of r.meshInstances) {
-                mi.material = this.translucentHandMat;
+                // Pass 1: FrontSide depth-only mask (opaque sub-layer) preventing internal finger overlap.
+                mi.material = this.handDepthMaskMat;
+                mi.castShadow = false;
+                mi.receiveShadow = false;
+                mi.cull = false;
+                combined.push(mi);
+                depthOut.push(mi);
+
+                // Pass 2: BackSide crisp white silhouette sharing the exact same mesh & GPU skinInstance.
+                const outlineMi = new MeshInstance(mi.mesh, this.handOutlineMat, mi.node);
+                outlineMi.skinInstance = mi.skinInstance;
+                outlineMi.castShadow = false;
+                outlineMi.receiveShadow = false;
+                outlineMi.cull = false;
+                combined.push(outlineMi);
+                outlineOut.push(outlineMi);
             }
+            r.meshInstances = combined;
         }
     }
 
@@ -866,6 +981,8 @@ export class XrHandsVisuals {
             this.hudLayer = null;
         }
         this.fallbackControllerMat.destroy();
-        this.translucentHandMat.destroy();
+        this.fallbackHandMat.destroy();
+        this.handDepthMaskMat.destroy();
+        this.handOutlineMat.destroy();
     }
 }
