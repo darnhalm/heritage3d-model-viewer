@@ -29,6 +29,7 @@ export type XrRichPoi = XrPoiTarget & {
     description: string;
     color: string;
     isTeleport: boolean;
+    normal?: Vec3 | null;
     shape?: PoiShape;
 };
 
@@ -54,6 +55,7 @@ const tmpOrigin = new Vec3();
 const tmpDir = new Vec3();
 const tmpRight = new Vec3();
 const tmpUp = new Vec3();
+const tmpRigUp = new Vec3();
 const tmpToCam = new Vec3();
 const tmpVec = new Vec3();
 const tmpHit = new Vec3();
@@ -526,14 +528,15 @@ export class XrPoiTour {
     /**
      * Per-frame VR update for 3D POI markers, hover tooltip, and open Markdown card.
      *
-     * @param active - Whether VR POI tour overlay should be visible and interactive.
-     * @param rightSource - Right-hand XR input source (controller or hand ray).
+     * @param visible - Whether 3D POI markers should be rendered in the scene.
+     * @param interactive - Whether the dominant ray can hover/click pins and open cards.
+     * @param rightSource - Dominant XR input source (controller or hand ray).
      * @param rigScale - Current XR rig scale.
      * @returns `true` if the user is pointing at a POI pin or the open Markdown card.
      */
-    update(active: boolean, rightSource: XrInputSource | null, rigScale: number): boolean {
+    update(visible: boolean, interactive: boolean, rightSource: XrInputSource | null, rigScale: number): boolean {
         if (this.disposed) return false;
-        if (!active) {
+        if (!visible) {
             if (this.rootEntity?.enabled) this.hide();
             this.wasTriggerHeld = false;
             return false;
@@ -563,11 +566,13 @@ export class XrPoiTour {
         const lang = normalizeXrLang(this.observer.get('ui.language'));
         const accent = parseAccent(this.observer.get('theme.primaryColor'));
         const camPos = this.cameraEntity.getPosition();
+        const rigUp = getRigUp(this.cameraEntity, tmpRigUp);
 
-        const triggerBtn = rightSource?.gamepad?.buttons?.[0];
-        const triggerHeld = !!rightSource?.selecting || (!!triggerBtn && (triggerBtn.pressed || triggerBtn.value > 0.5));
-        const clickedNow = triggerHeld && !this.wasTriggerHeld;
-        this.wasTriggerHeld = triggerHeld;
+        const activeSource = interactive ? rightSource : null;
+        const triggerBtn = activeSource?.gamepad?.buttons?.[0];
+        const triggerHeld = !!activeSource?.selecting || (!!triggerBtn && (triggerBtn.pressed || triggerBtn.value > 0.5));
+        const clickedNow = interactive && triggerHeld && !this.wasTriggerHeld;
+        this.wasTriggerHeld = interactive ? triggerHeld : false;
 
         let pointing = false;
 
@@ -582,9 +587,9 @@ export class XrPoiTour {
             const cardH = CARD_WORLD_H * rigScale;
             this.cardQuad?.setLocalScale(cardW, 1, cardH);
 
-            if (rightSource) {
-                getScaledRayOrigin(rightSource, this.cameraEntity, tmpOrigin);
-                tmpDir.copy(rightSource.getDirection()).normalize();
+            if (activeSource) {
+                getScaledRayOrigin(activeSource, this.cameraEntity, tmpOrigin);
+                tmpDir.copy(activeSource.getDirection()).normalize();
                 const hit = this.intersectCardPlane(tmpOrigin, tmpDir, cardW, cardH);
                 if (hit) {
                     pointing = true;
@@ -622,13 +627,13 @@ export class XrPoiTour {
         let bestPin: PinVisual | null = null;
         let bestDist = Infinity;
 
-        if (!pointing && rightSource) {
-            getScaledRayOrigin(rightSource, this.cameraEntity, tmpOrigin);
-            tmpDir.copy(rightSource.getDirection()).normalize();
+        if (!pointing && activeSource) {
+            getScaledRayOrigin(activeSource, this.cameraEntity, tmpOrigin);
+            tmpDir.copy(activeSource.getDirection()).normalize();
         }
 
         const maxPinDist = 120 * rigScale;
-        const minPinDist = 0.45 * rigScale;
+        const minPinDist = 0.15 * rigScale;
         for (const pin of this.pins) {
             const worldPos = pin.poi.position;
             const distToCam = camPos.distance(worldPos);
@@ -640,17 +645,32 @@ export class XrPoiTour {
             pin.root.enabled = true;
 
             // Keep pin readable at any distance (similar to desktop screen-space pins).
-            const clampedDist = Math.max(0.5 * rigScale, distToCam);
-            const basePinSize = Math.max(0.16 * rigScale, Math.min(2.2 * rigScale, clampedDist * 0.048));
-            const hoverOffsetY = (pin.poi.isTeleport ? 0.14 : 0.35) * rigScale;
-            const pinCenterY = worldPos.y + Math.max(hoverOffsetY, basePinSize * 0.65);
+            const clampedDist = Math.max(0.4 * rigScale, distToCam);
+            const basePinSize = Math.max(0.12 * rigScale, Math.min(2.2 * rigScale, clampedDist * 0.048));
+            const hoverOffset = (pin.poi.isTeleport ? 0.14 : 0.22) * rigScale;
+            const normal = pin.poi.normal;
 
-            pin.root.setPosition(worldPos.x, pinCenterY, worldPos.z);
+            // Pull pin slightly off the surface along its normal & toward the viewer so
+            // depth-tested billboards placed on walls, columns, or 2D paintings never clip.
+            tmpToCam.sub2(camPos, worldPos);
+            const toCamLen = tmpToCam.length();
+            if (toCamLen > 1e-4) tmpToCam.mulScalar(1 / toCamLen);
+            else tmpToCam.set(0, 0, 1);
+
+            const camPull = Math.min(distToCam * 0.08, basePinSize * 0.55);
+            const normPush = normal ? Math.max(0.03 * rigScale, basePinSize * 0.35) : 0;
+            const upLift = normal ? Math.max(0, normal.dot(rigUp)) * Math.max(hoverOffset, basePinSize * 0.4) : Math.max(hoverOffset, basePinSize * 0.65);
+
+            const px = worldPos.x + (normal ? normal.x * normPush : 0) + rigUp.x * upLift + tmpToCam.x * camPull;
+            const py = worldPos.y + (normal ? normal.y * normPush : 0) + rigUp.y * upLift + tmpToCam.y * camPull;
+            const pz = worldPos.z + (normal ? normal.z * normPush : 0) + rigUp.z * upLift + tmpToCam.z * camPull;
+
+            pin.root.setPosition(px, py, pz);
             this.orientBillboard(pin.root, camPos);
 
-            if (!pointing && rightSource) {
+            if (!pointing && activeSource) {
                 // Generous magnetic ray-sphere intersection so aiming at distant pins feels effortless.
-                tmpVec.set(worldPos.x - tmpOrigin.x, pinCenterY - tmpOrigin.y, worldPos.z - tmpOrigin.z);
+                tmpVec.set(px - tmpOrigin.x, py - tmpOrigin.y, pz - tmpOrigin.z);
                 const proj = tmpVec.dot(tmpDir);
                 if (proj > 0.05 * rigScale && proj < bestDist) {
                     const perpSq = tmpVec.lengthSq() - proj * proj;
@@ -662,7 +682,7 @@ export class XrPoiTour {
                 }
             }
 
-            const isHovered = this.hoveredPinId === pin.poi.id;
+            const isHovered = interactive && this.hoveredPinId === pin.poi.id;
             const finalSize = basePinSize * (isHovered || isOpen ? 1.24 : 1.0);
             pin.quad.setLocalScale(finalSize, 1, finalSize);
 
@@ -676,7 +696,7 @@ export class XrPoiTour {
 
         this.hoveredPinId = bestPin ? bestPin.poi.id : null;
 
-        if (bestPin && rightSource) {
+        if (bestPin && activeSource) {
             pointing = true;
             const pinPos = bestPin.root.getPosition();
             const rgb = parseRgb(bestPin.poi.color || accent);
@@ -727,7 +747,13 @@ export class XrPoiTour {
             opaqueSortMode: SORTMODE_NONE,
             transparentSortMode: SORTMODE_NONE
         });
-        this.app.scene.layers.pushTransparent(this.layer);
+        const wristLayer = this.app.scene.layers.getLayerByName('XrWristMenu');
+        const wristIdx = wristLayer ? this.app.scene.layers.getTransparentIndex(wristLayer) : -1;
+        if (wristIdx >= 0) {
+            this.app.scene.layers.insertTransparent(this.layer, wristIdx);
+        } else {
+            this.app.scene.layers.pushTransparent(this.layer);
+        }
         const cam = this.cameraEntity.camera;
         if (cam && !cam.layers.includes(this.layer.id)) {
             cam.layers = [...cam.layers, this.layer.id];
@@ -859,6 +885,9 @@ export class XrPoiTour {
                 const shape = parsePoiShape(item.shape) ?? undefined;
                 const teleport = !shape && isTeleportPoi(color, description);
 
+                const rawNormal = parseVec3Like(item.normal);
+                const normal = rawNormal && rawNormal.lengthSq() > 1e-6 ? rawNormal.normalize() : null;
+
                 const poi: XrRichPoi = {
                     id: String(item.id ?? i),
                     number: num,
@@ -868,6 +897,7 @@ export class XrPoiTour {
                     color,
                     isTeleport: teleport,
                     position: pos,
+                    normal,
                     lookAt: parseVec3Like(camObj?.focus),
                     ...(shape ? { shape } : {})
                 };

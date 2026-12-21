@@ -1068,9 +1068,14 @@ export class XrSessionController {
         );
 
         // 2e. 3D VR POI Tour markers (purple = teleport, other colors = Markdown info card).
+        // Keep markers visible while placing new POI pins or pointing at UI; only disable ray
+        // interaction so pins never vanish when authoring new points or opening the wrist menu.
         const showPois = this.opts.observer.get('xr.showPois') !== false;
+        const poisVisible = this.activeMode === 'vr' && (showPois || markupActive) && !isMrTabletop;
+        const poisInteractive = poisVisible && !pointingAtMenu && !pointingAtHelp && !pointingAtMap && !rulerActive && !markupActive;
         const pointingAtPoi = this.poiTour.update(
-            this.activeMode === 'vr' && showPois && !pointingAtMenu && !pointingAtHelp && !pointingAtMap && !rulerActive && !markupActive && !isMrTabletop,
+            poisVisible,
+            poisInteractive,
             dominantSource,
             rigScale
         );
