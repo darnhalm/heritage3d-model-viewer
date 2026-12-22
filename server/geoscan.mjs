@@ -50,10 +50,11 @@ export function parseSource(value) {
         throw new GeoscanError('invalid_link', 400);
     }
     const shared = new RegExp(`^/shared/projects/(${UUID})/?$`, 'i').exec(url.pathname);
+    const sharedSite = new RegExp(`^/shared/sites/(${UUID})(?:/view)?/?$`, 'i').exec(url.pathname);
     const embedded = new RegExp(`^/embedded/projects/(${UUID})/(${UUID})/?$`, 'i').exec(url.pathname);
-    if (!shared && !embedded) throw new GeoscanError('invalid_link', 400);
+    if (!shared && !sharedSite && !embedded) throw new GeoscanError('invalid_link', 400);
     return {
-        access: (shared?.[1] ?? embedded[2]).toLowerCase(),
+        access: (shared?.[1] ?? sharedSite?.[1] ?? embedded[2]).toLowerCase(),
         project: embedded?.[1].toLowerCase(),
         source: `${url.origin}${url.pathname.replace(/\/$/, '')}`
     };
@@ -135,6 +136,34 @@ export function createGeoscanHandler({
         try { return JSON.parse(new TextDecoder().decode(bytes)); } catch { throw new GeoscanError('upstream_unavailable'); }
     };
 
+    const extractProjectEntries = (projectBase, projectJson, labelPrefix = '') => {
+        const rawDatasets = projectJson.structure?.datasets ?? [];
+        const crsList = projectJson.projectInfo?.coordinateSystemInfo ?? [];
+        const datasets = rawDatasets.filter(dataset =>
+            uuidPattern.test(dataset.datasetUid) && uuidPattern.test(dataset.visualData?.dataUid) &&
+            ['CESIUM_TILES_3TZ', 'CESIUM_TILES', 'COPC_LAZ', 'RASTER_MAP_COG'].includes(dataset.visualData?.type) && dataset.visualData?.status === 'COMPLETED'
+        ).map((dataset) => {
+            const rawName = dataset.properties?.name || dataset.name || 'Geoscan';
+            return {
+                id: dataset.datasetUid,
+                name: labelPrefix ? `${labelPrefix} / ${rawName}` : rawName,
+                dataId: dataset.visualData.dataUid,
+                type: dataset.visualData.type,
+                localCoordinates: crsList.some(crs => crs.uid === dataset.coordinateSystemUid && crs.type === 'LOCALCS'),
+                size: Number(dataset.visualData.sizeInBytes) || 0,
+                projectBase
+            };
+        });
+        const tours = rawDatasets.filter(layer =>
+            uuidPattern.test(layer.datasetUid) && uuidPattern.test(layer.visualData?.dataUid) &&
+            layer.sourceData?.type === 'GEOJSON' && layer.visualData?.status === 'COMPLETED' &&
+            [true, 'true'].includes(layer.properties?.isPresentation) &&
+            // GeoJSON defaults to WGS 84; an explicitly different CRS needs a separate conversion.
+            !crsList.some(crs => crs.uid === layer.coordinateSystemUid && Number(crs.epsgCode) !== 4326)
+        ).slice(0, 4).map(layer => ({ id: layer.datasetUid, dataId: layer.visualData.dataUid, color: layer.properties?.color, projectBase }));
+        return { datasets, tours };
+    };
+
     const projectFor = source => cached(projects, source.access, async () => {
         const access = await apiJson(`/api/accesses/${source.access}`);
         if (!uuidPattern.test(access.teamUid) || !uuidPattern.test(access.projectUid) ||
@@ -143,34 +172,40 @@ export function createGeoscanHandler({
         }
         const base = `/api/teams/${access.teamUid}/projects/${access.projectUid}`;
         const project = await apiJson(`${base}?access=${source.access}`);
-        const datasets = (project.structure?.datasets ?? []).filter(dataset =>
-            uuidPattern.test(dataset.datasetUid) && uuidPattern.test(dataset.visualData?.dataUid) &&
-            ['CESIUM_TILES_3TZ', 'CESIUM_TILES', 'COPC_LAZ', 'RASTER_MAP_COG'].includes(dataset.visualData?.type) && dataset.visualData?.status === 'COMPLETED'
-        ).map(dataset => ({
-            id: dataset.datasetUid,
-            name: dataset.properties?.name || dataset.name || 'Geoscan',
-            dataId: dataset.visualData.dataUid,
-            type: dataset.visualData.type,
-            localCoordinates: (project.projectInfo?.coordinateSystemInfo ?? []).some(crs =>
-                crs.uid === dataset.coordinateSystemUid && crs.type === 'LOCALCS'),
-            size: Number(dataset.visualData.sizeInBytes) || 0
-        }));
+        let { datasets, tours } = extractProjectEntries(base, project);
+        let viewBase = base;
+        let version = project.projectInfo?.version ?? '';
+
+        // Geoscan "Sites" (`type: "SITE"`, `/shared/sites/<access>/view`) are containers whose
+        // actual datasets live inside child projects listed under `/api/teams/{team}/sites/{site}`.
+        if (!datasets.length && project.projectInfo?.type === 'SITE') {
+            const site = await apiJson(`/api/teams/${access.teamUid}/sites/${access.projectUid}?access=${source.access}`);
+            const children = (site.projects ?? []).filter(child => uuidPattern.test(child?.uid)).slice(0, 16);
+            const usePrefix = children.length > 1;
+            const loaded = await Promise.all(children.map(async (child) => {
+                const childBase = `/api/teams/${access.teamUid}/projects/${child.uid}`;
+                const childJson = await apiJson(`${childBase}?access=${source.access}`);
+                const prefix = usePrefix ? (child.name || childJson.projectInfo?.name || '') : '';
+                return { childBase, childJson, ...extractProjectEntries(childBase, childJson, prefix) };
+            }));
+            datasets = loaded.flatMap(item => item.datasets);
+            tours = loaded.flatMap(item => item.tours).slice(0, 4);
+            const firstWithModels = loaded.find(item => item.datasets.length > 0);
+            if (firstWithModels) {
+                viewBase = firstWithModels.childBase;
+                version = firstWithModels.childJson.projectInfo?.version ?? version;
+            }
+        }
+
         if (!datasets.length) throw new GeoscanError('no_models', 422);
-        const tours = (project.structure?.datasets ?? []).filter(layer =>
-            uuidPattern.test(layer.datasetUid) && uuidPattern.test(layer.visualData?.dataUid) &&
-            layer.sourceData?.type === 'GEOJSON' && layer.visualData?.status === 'COMPLETED' &&
-            [true, 'true'].includes(layer.properties?.isPresentation) &&
-            // GeoJSON defaults to WGS 84; an explicitly different CRS needs a separate conversion.
-            !(project.projectInfo?.coordinateSystemInfo ?? []).some(crs =>
-                crs.uid === layer.coordinateSystemUid && Number(crs.epsgCode) !== 4326)
-        ).slice(0, 4).map(layer => ({ id: layer.datasetUid, dataId: layer.visualData.dataUid, color: layer.properties?.color }));
-        return { value: { base, name: project.projectInfo?.name || 'Geoscan', version: project.projectInfo?.version ?? '', datasets, tours }, expires: now() + 60000 };
+        return { value: { base, viewBase, name: project.projectInfo?.name || 'Geoscan', version, datasets, tours }, expires: now() + 60000 };
     });
 
     const initialViewFor = (source, project) => cached(initialViews, source.access, async () => {
         let camera = null;
         try {
-            const response = await request(`${API}${project.base}/structures?access=${source.access}`, {
+            const viewBase = project.viewBase ?? project.base;
+            const response = await request(`${API}${viewBase}/structures?access=${source.access}`, {
                 redirect: 'manual', signal: AbortSignal.timeout(5000), headers: { accept: 'application/stream+json' }
             });
             if (!response.ok || response.status >= 300) {
@@ -180,7 +215,7 @@ export function createGeoscanHandler({
                 let rows;
                 try { const json = JSON.parse(text); rows = Array.isArray(json) ? json : [json]; }
                 catch { rows = text.split('\n').filter(line => line.trim()).slice(0, 10000).map(line => JSON.parse(line)); }
-                const root = rows.find(row => row.uid === project.base.split('/').at(-1));
+                const root = rows.find(row => row.uid === viewBase.split('/').at(-1));
                 const value = root?.properties?.defaultPointOfView;
                 const view = typeof value === 'string' && value.length <= 4096 ? JSON.parse(value) : null;
                 const triple = a => Array.isArray(a) && a.length === 3 && a.every(Number.isFinite);
@@ -195,7 +230,8 @@ export function createGeoscanHandler({
 
     const signatureFor = (source, project, dataset) => cached(signatures, `${source.access}:${dataset.id}:${dataset.dataId}`, async () => {
         const filename = dataset.type === 'COPC_LAZ' ? 'tileset.copc.laz' : dataset.type === 'RASTER_MAP_COG' ? 'tileset.cog.tif' : 'tileset.3tz';
-        const result = await apiJson(`${project.base}/datasets/${dataset.id}/tilesets/${dataset.dataId}/download/presign/${filename}?access=${source.access}`);
+        const datasetBase = dataset.projectBase ?? project.base;
+        const result = await apiJson(`${datasetBase}/datasets/${dataset.id}/tilesets/${dataset.dataId}/download/presign/${filename}?access=${source.access}`);
         let url;
         try { url = new URL(result.url); } catch { throw new GeoscanError('upstream_unavailable'); }
         if (url.protocol !== 'https:' || url.username || url.password || url.port ||
@@ -233,7 +269,8 @@ export function createGeoscanHandler({
             if (query.has('version') && query.get('version') !== dataset.dataId) throw new GeoscanError('model_changed', 409);
             if (action === 'tour') {
                 const layers = await Promise.all(project.tours.map(async (layer) => {
-                    const response = await request(`${API}${project.base}/datasets/${layer.id}/layers/${layer.dataId}/geometries?access=${source.access}`, {
+                    const layerBase = layer.projectBase ?? project.base;
+                    const response = await request(`${API}${layerBase}/datasets/${layer.id}/layers/${layer.dataId}/geometries?access=${source.access}`, {
                         redirect: 'manual', signal: AbortSignal.timeout(20000), headers: { accept: 'application/stream+json' }
                     });
                     if (!response.ok || response.status >= 300) {
@@ -248,7 +285,8 @@ export function createGeoscanHandler({
                 throw new GeoscanError('invalid_request', 400);
             }
             const resourcePath = action === 'resource' ? validateResourcePath(query.get('path')) : null;
-            const resourceUrl = resourcePath ? `${API}${project.base}/datasets/${dataset.id}/tilesets/${dataset.dataId}/${resourcePath}?access=${source.access}` : null;
+            const datasetBase = dataset.projectBase ?? project.base;
+            const resourceUrl = resourcePath ? `${API}${datasetBase}/datasets/${dataset.id}/tilesets/${dataset.dataId}/${resourcePath}?access=${source.access}` : null;
             if (resourceUrl && (req.method === 'HEAD' || !range)) {
                 if (req.method === 'GET' && !resourcePath.endsWith('.json')) throw new GeoscanError('invalid_range', 400);
                 const response = await request(resourceUrl, {

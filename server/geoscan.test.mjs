@@ -390,3 +390,62 @@ test('local camera coordinates are selected from the dataset CRS and do not chan
     const legacy = await (await f.handle(requestFor())).json();
     assert.equal(legacy.datasets[0].localCoordinates, undefined);
 });
+
+test('resolves shared SITE links (/shared/sites/<uuid>/view) and reads child project CESIUM_TILES resources', async () => {
+    const childProject = 'eda1746d-42e8-4464-82a6-4cf337103439';
+    const siteSource = `https://cloud.geoscan.ru/shared/sites/${access}/view`;
+    assert.equal(parseSource(siteSource).access, access);
+
+    const fetch = async (value, init) => {
+        const url = new URL(value);
+        if (url.pathname === `/api/accesses/${access}`) {
+            return Response.json({ teamUid: team, projectUid: project });
+        }
+        if (url.pathname === `/api/teams/${team}/projects/${project}`) {
+            return Response.json({ projectInfo: { name: 'Palmira_2019', type: 'SITE' }, structure: { datasets: [] } });
+        }
+        if (url.pathname === `/api/teams/${team}/sites/${project}`) {
+            return Response.json({ uid: project, name: 'Palmira_2019', projects: [{ uid: childProject, name: 'Palmira' }] });
+        }
+        if (url.pathname === `/api/teams/${team}/projects/${childProject}`) {
+            return Response.json({
+                projectInfo: { name: 'Palmira', version: 'v1' },
+                structure: {
+                    datasets: [{
+                        datasetUid: dataset,
+                        name: 'Palmira_2019_merged.zip',
+                        visualData: { dataUid: data, type: 'CESIUM_TILES', status: 'COMPLETED', sizeInBytes: 17000000000 }
+                    }]
+                }
+            });
+        }
+        if (url.pathname === `/api/teams/${team}/projects/${childProject}/datasets/${dataset}/tilesets/${data}/tileset.json`) {
+            return Response.json({ asset: { version: '1.0' }, root: { geometricError: 100 } });
+        }
+        if (url.pathname === `/api/teams/${team}/projects/${childProject}/datasets/${dataset}/tilesets/${data}/Data/a.b3dm`) {
+            const [, startText, endText] = /^bytes=(\d+)-(\d+)$/.exec(init.headers.Range);
+            const start = Number(startText), end = Math.min(Number(endText), bytes.length - 1);
+            return new Response(bytes.slice(start, end + 1), { status: 206, headers: { 'content-range': `bytes ${start}-${end}/${bytes.length}` } });
+        }
+        return new Response('not found', { status: 404 });
+    };
+
+    const handle = createGeoscanHandler({ fetch });
+    const resolved = await handle(requestFor('resolve', undefined, siteSource));
+    assert.equal(resolved.status, 200);
+    const meta = await resolved.json();
+    assert.equal(meta.name, 'Palmira_2019');
+    assert.deepEqual(meta.datasets, [{ id: dataset, name: 'Palmira_2019_merged.zip', type: 'CESIUM_TILES' }]);
+
+    const tileJsonUrl = new URL(requestFor('resource', undefined, siteSource).url);
+    tileJsonUrl.searchParams.set('path', 'tileset.json');
+    const tileJsonRes = await handle(new Request(tileJsonUrl, { headers: { origin } }));
+    assert.equal(tileJsonRes.status, 200);
+    assert.equal((await tileJsonRes.json()).asset.version, '1.0');
+
+    const tileBinUrl = new URL(requestFor('resource', undefined, siteSource).url);
+    tileBinUrl.searchParams.set('path', 'Data/a.b3dm');
+    const tileBinRes = await handle(new Request(tileBinUrl, { headers: { origin, range: 'bytes=0-15' } }));
+    assert.equal(tileBinRes.status, 206);
+    assert.deepEqual(new Uint8Array(await tileBinRes.arrayBuffer()), bytes.slice(0, 16));
+});

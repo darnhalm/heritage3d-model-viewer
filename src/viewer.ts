@@ -8819,7 +8819,7 @@ class Viewer {
         this.observer.set('camera.position', null);
         this.observer.set('camera.focus', null);
         this.observer.set('ui.spinner', true);
-        this.observer.set('ui.loadProgress', 0);
+        this.observer.set('ui.loadProgress', 8);
         this.observer.set('ui.error', null);
         this.observer.set('ui.warnings', []);
         this.clearCta();
@@ -8872,6 +8872,7 @@ class Viewer {
                 });
                 url = file.url;
                 loadAbortController.signal.throwIfAborted();
+                this.observer.set('ui.loadProgress', 22);
             }
             archiveProvider = await this.openTileResource(file);
             loadingOptions = await this.getTileLoadingOptions(file);
@@ -8879,6 +8880,7 @@ class Viewer {
                 await archiveProvider?.close?.();
                 return;
             }
+            this.observer.set('ui.loadProgress', 34);
         } catch (err) {
             if (loadGeneration !== this.tilesetLoadGeneration) return;
             if (err instanceof DOMException && err.name === 'AbortError') {
@@ -8916,6 +8918,7 @@ class Viewer {
 
         try {
             await manager.load(archiveProvider?.tilesetUrl ?? url);
+            this.observer.set('ui.loadProgress', 48);
             if (this.isCopcFilename(file.filename ?? file.url)) await manager.prepareReplacement(loadAbortController.signal, 120000);
 
             // Пока грузился тайлсет, сцену могли сменить.
@@ -8997,6 +9000,11 @@ class Viewer {
                 this.importGeoscanTour(url, manager, loadAbortController.signal, !!file.geoscanLocalCoordinates);
             }
 
+            // Drive the standard load progress bar smoothly to 100% until initial visible tiles
+            // are on screen so users see geometry instead of an empty backdrop on open.
+            await this.waitForInitialTilesetView(manager, loadAbortController.signal, 48, 98, 5000);
+            if (this.tileManager !== manager || loadGeneration !== this.tilesetLoadGeneration) return;
+
             if (warnings.length > 0) {
                 warnings.forEach(w => console.warn(`3D Tiles: ${w}`));
                 this.observer.set('ui.warnings', warnings);
@@ -9014,6 +9022,70 @@ class Viewer {
                 this.observer.set('ui.loadingBackgroundReady', false);
                 this.renderNextFrame();
             }
+        }
+    }
+
+    /**
+     * Wait briefly after `focus()` so the initial visible tiles populate while advancing
+     * the standard `ui.loadProgress` bar monotonically from `startPct` to `endPct`.
+     *
+     * @param manager - Active tileset manager.
+     * @param signal - Abort signal cancelling the wait on scene change.
+     * @param startPct - Initial progress bar percentage.
+     * @param endPct - Ceiling percentage before final 100% completion.
+     * @param timeoutMs - Maximum wait duration in milliseconds.
+     */
+    private async waitForInitialTilesetView(
+        manager: TileManager,
+        signal: AbortSignal,
+        startPct: number,
+        endPct: number,
+        timeoutMs: number
+    ) {
+        const started = Date.now();
+        let firstVisibleAt = 0;
+        let progress = startPct;
+
+        while (!signal.aborted && this.tileManager === manager) {
+            manager.update();
+            this.renderNextFrame();
+
+            const stats = manager.getStats();
+            const pending = stats.loading + stats.queued + stats.hierarchyPending + stats.hierarchyRunning;
+            const elapsed = Date.now() - started;
+
+            if (stats.selected > 0 && firstVisibleAt === 0) {
+                firstVisibleAt = Date.now();
+            }
+
+            const visibleElapsed = firstVisibleAt > 0 ? Date.now() - firstVisibleAt : 0;
+            let target: number;
+            if (stats.selected === 0) {
+                const discoveryFactor = Math.min(1, elapsed / Math.max(1200, timeoutMs * 0.55));
+                const treeBoost = Math.min(0.25, stats.tiles / 200);
+                target = startPct + (endPct - startPct) * Math.min(0.55, discoveryFactor * 0.48 + treeBoost);
+            } else {
+                const readyRatio = stats.ready / Math.max(1, stats.ready + pending);
+                const settleFactor = Math.min(1, visibleElapsed / 1400);
+                const combined = Math.max(readyRatio, settleFactor * 0.85);
+                target = startPct + (endPct - startPct) * (0.55 + combined * 0.45);
+            }
+
+            const rounded = Math.min(endPct, Math.max(progress, Math.round(target)));
+            if (rounded !== progress) {
+                progress = rounded;
+                this.observer.set('ui.loadProgress', progress);
+            }
+
+            if (stats.selected > 0 && pending === 0) break;
+            if (firstVisibleAt > 0 && stats.selected >= 4 && visibleElapsed >= 900) break;
+            if (firstVisibleAt > 0 && visibleElapsed >= 1800) break;
+            if (elapsed >= timeoutMs) break;
+
+            // eslint-disable-next-line no-await-in-loop -- short bounded polling until initial tiles render
+            await new Promise<void>((resolve) => {
+                setTimeout(resolve, 45);
+            });
         }
     }
 

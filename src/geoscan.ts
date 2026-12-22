@@ -4,7 +4,7 @@ import type { File as ViewerFile } from './types';
 declare const __GEOSCAN_PROXY_URL__: string;
 
 const UUID = '[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}';
-const publicPath = new RegExp(`^/(?:shared/projects/${UUID}|embedded/projects/${UUID}/${UUID})/?$`, 'i');
+const publicPath = new RegExp(`^/(?:shared/projects/${UUID}|shared/sites/${UUID}(?:/view)?|embedded/projects/${UUID}/${UUID})/?$`, 'i');
 
 export interface Dataset {
     id: string;
