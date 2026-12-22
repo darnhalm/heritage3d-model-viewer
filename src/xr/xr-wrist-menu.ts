@@ -63,47 +63,13 @@ type XrWristMenuOptions = {
     onOpenHelp: () => void;
 };
 
-type MenuHitbox =
-    | { id: string; kind?: 'rect'; x: number; y: number; w: number; h: number; onClick: () => void }
-    | { id: string; kind: 'circle'; cx: number; cy: number; r: number; onClick: () => void }
-    | { id: string; kind: 'sector'; cx: number; cy: number; rIn: number; rOut: number; a0: number; a1: number; onClick: () => void };
-
-type PetalRing3Item = {
+type MenuHitbox = {
     id: string;
-    label: string;
-    sub?: string;
-    active?: boolean;
-    danger?: boolean;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
     onClick: () => void;
-};
-
-type PetalRing2Item =
-    | {
-        id: string;
-        kind: 'stepper';
-        label: string;
-        value: string;
-        leftGlyph: string;
-        rightGlyph: string;
-        onDec: () => void;
-        onInc: () => void;
-    }
-    | {
-        id: string;
-        kind?: 'action';
-        label: string;
-        sub?: string;
-        active?: boolean;
-        danger?: boolean;
-        children?: PetalRing3Item[];
-        onClick?: () => void;
-    };
-
-type PetalRing1Item = {
-    id: string;
-    label: string;
-    icon: IconName;
-    children: PetalRing2Item[];
 };
 
 type MenuStateSnapshot = {
@@ -198,8 +164,7 @@ const ICONS = {
     cube: 'M21 16.5c0 .38-.21.71-.53.88l-7.9 4.44c-.16.12-.36.18-.57.18-.21 0-.41-.06-.57-.18l-7.9-4.44A.991.991 0 013 16.5v-9c0-.38.21-.71.53-.88l7.9-4.44c.16-.12.36-.18.57-.18.21 0 .41.06.57.18l7.9 4.44c.32.17.53.5.53.88v9zM12 4.15L6.04 7.5 12 10.85l5.96-3.35L12 4.15zM5 15.91l6 3.38v-6.71L5 9.21v6.7zm14 0v-6.7l-6 3.37v6.71l6-3.38z',
     freeze: 'M22 11h-4.17l3.24-3.24-1.41-1.42L15 11h-2V9l4.66-4.66-1.42-1.41L13 6.17V2h-2v4.17L7.76 2.93 6.34 4.34 11 9v2H9L4.34 6.34 2.93 7.76 6.17 11H2v2h4.17l-3.24 3.24 1.41 1.42L9 13h2v2l-4.66 4.66 1.42 1.41L11 17.83V22h2v-4.17l3.24 3.24 1.42-1.41L13 15v-2h2l4.66 4.66 1.41-1.42L17.83 13H22z',
     pause: 'M6 19h4V5H6v14zm8-14v14h4V5h-4z',
-    hand: 'M13 24c-3.26 0-6.19-1.99-7.4-5.02l-3.03-7.61a1.65 1.65 0 01.79-2.1c.76-.37 1.68-.12 2.13.59L7 12.25V4.5C7 3.67 7.67 3 8.5 3S10 3.67 10 4.5V11h1V2.5c0-.83.67-1.5 1.5-1.5s1.5.67 1.5 1.5V11h1V3.5c0-.83.67-1.5 1.5-1.5s1.5.67 1.5 1.5V11h1V6.5c0-.83.67-1.5 1.5-1.5s1.5.67 1.5 1.5V16c0 4.42-3.58 8-8 8z',
-    tools: 'M22.7 19l-9.1-9.1c.9-2.3.4-5-1.5-6.9-2-2-5-2.4-7.4-1.3L9 6 6 9 1.6 4.7C.4 7.1.9 10.1 2.9 12.1c1.9 1.9 4.6 2.4 6.9 1.5l9.1 9.1c.4.4 1 .4 1.4 0l2.3-2.3c.5-.4.5-1.1.1-1.4z'
+    hand: 'M13 24c-3.26 0-6.19-1.99-7.4-5.02l-3.03-7.61a1.65 1.65 0 01.79-2.1c.76-.37 1.68-.12 2.13.59L7 12.25V4.5C7 3.67 7.67 3 8.5 3S10 3.67 10 4.5V11h1V2.5c0-.83.67-1.5 1.5-1.5s1.5.67 1.5 1.5V11h1V3.5c0-.83.67-1.5 1.5-1.5s1.5.67 1.5 1.5V11h1V6.5c0-.83.67-1.5 1.5-1.5s1.5.67 1.5 1.5V16c0 4.42-3.58 8-8 8z'
 } as const;
 
 type IconName = keyof typeof ICONS;
@@ -214,51 +179,17 @@ const getIconPath = (name: IconName): Path2D => {
     return p;
 };
 
-const CANVAS_W = 1024;
-const CANVAS_H = 1024;
+const CANVAS_W = 720;
+const CANVAS_H = 1120;
 const LOD_DOCK_W = 720;
 const LOD_DOCK_H = 312;
 const MARKUP_DOCK_W = 460;
 const MARKUP_DOCK_H = 590;
-const WRIST_WIDTH_M = 0.36;
-const PINNED_WIDTH_M = 0.72;
+const WRIST_WIDTH_M = 0.205;
+const PINNED_WIDTH_M = 0.52;
 const ASPECT = CANVAS_H / CANVAS_W;
 const LOD_DOCK_ASPECT = LOD_DOCK_H / LOD_DOCK_W;
 const MARKUP_DOCK_ASPECT = MARKUP_DOCK_H / MARKUP_DOCK_W;
-
-const normAngle = (a: number): number => {
-    let r = a % (Math.PI * 2);
-    if (r < 0) r += Math.PI * 2;
-    return r;
-};
-
-const tracePetal = (
-    ctx: CanvasRenderingContext2D,
-    cx: number,
-    cy: number,
-    rIn: number,
-    rOut: number,
-    a0: number,
-    a1: number,
-    padRad: number,
-    bulge = 14
-) => {
-    const sa = a0 + padRad;
-    const ea = a1 - padRad;
-    const mid = (sa + ea) * 0.5;
-    ctx.beginPath();
-    ctx.moveTo(cx + Math.cos(sa) * rIn, cy + Math.sin(sa) * rIn);
-    ctx.lineTo(cx + Math.cos(sa) * rOut, cy + Math.sin(sa) * rOut);
-    ctx.quadraticCurveTo(
-        cx + Math.cos(mid) * (rOut + bulge),
-        cy + Math.sin(mid) * (rOut + bulge),
-        cx + Math.cos(ea) * rOut,
-        cy + Math.sin(ea) * rOut
-    );
-    ctx.lineTo(cx + Math.cos(ea) * rIn, cy + Math.sin(ea) * rIn);
-    ctx.arc(cx, cy, rIn, ea, sa, true);
-    ctx.closePath();
-};
 
 const WRIST_SHOW_DOT = 0.48;
 const WRIST_HIDE_DOT = 0.32;
@@ -473,36 +404,6 @@ export class XrWristMenu {
     private wasFingerPoking = false;
 
     private showLodStrip = false;
-
-    private bloomed = true;
-
-    private bloomAnim = 1;
-
-    private activeR1: string | null = null;
-
-    private shownR1: string | null = null;
-
-    private r2Anim = 0;
-
-    private activeR2: string | null = null;
-
-    private shownR2: string | null = null;
-
-    private r3Anim = 0;
-
-    private flowerShiftX = 0;
-
-    private flowerShiftY = 0;
-
-    private flowerShifting = false;
-
-    private flowerCx = CANVAS_W * 0.5;
-
-    private flowerCy = CANVAS_H * 0.5;
-
-    private activeFlowerRadiusPx = 228;
-
-    private lastAnimMs = 0;
 
     private lastLodRenderKey = '';
 
@@ -736,21 +637,6 @@ export class XrWristMenu {
         this.lastRenderKey = '';
         this.lastLodRenderKey = '';
         this.lastMarkupRenderKey = '';
-        this.bloomed = true;
-        this.bloomAnim = 1;
-        this.activeR1 = null;
-        this.shownR1 = null;
-        this.r2Anim = 0;
-        this.activeR2 = null;
-        this.shownR2 = null;
-        this.r3Anim = 0;
-        this.flowerShiftX = 0;
-        this.flowerShiftY = 0;
-        this.flowerShifting = false;
-        this.flowerCx = CANVAS_W * 0.5;
-        this.flowerCy = CANVAS_H * 0.5;
-        this.activeFlowerRadiusPx = 228;
-        this.lastAnimMs = 0;
         this.wasToggleButtonHeld = false;
         this.wasTriggerHeld = false;
         this.wasFingerPoking = false;
@@ -847,24 +733,23 @@ export class XrWristMenu {
 
         const isTilesetNow = Boolean(this.opts.observer.get('scene.isTileset'));
         const showDock = isTilesetNow && this.showLodStrip;
-        const dockWidth = (this.pinned ? 0.52 : 0.24) * rigScale;
-        const dockHeight = dockWidth * LOD_DOCK_ASPECT;
+        const dockHeight = widthUnits * LOD_DOCK_ASPECT;
         const dockGap = 0.012 * rigScale;
-        const dockCenterY = -(heightUnits * 0.44 + dockGap + dockHeight * 0.5);
+        const dockCenterY = -(heightUnits * 0.5 + dockGap + dockHeight * 0.5);
 
         this.lodDockQuad.enabled = showDock;
         if (showDock) {
             this.lodDockQuad.setLocalPosition(0, dockCenterY, 0);
-            this.lodDockQuad.setLocalScale(dockWidth, 1, dockHeight);
+            this.lodDockQuad.setLocalScale(widthUnits, 1, dockHeight);
         }
 
         const showMarkupDock = this.opts.isMarkupActive();
         const dominantHand = this.opts.observer.get('xr.dominantHand') === 'left' ? 'left' : 'right';
-        const markupWidth = (this.pinned ? 0.34 : 0.145) * rigScale;
+        const markupWidth = widthUnits * (MARKUP_DOCK_W / CANVAS_W);
         const markupHeight = markupWidth * MARKUP_DOCK_ASPECT;
         const sideSign = dominantHand === 'left' ? -1 : 1;
-        const markupCenterX = sideSign * (widthUnits * 0.46 + dockGap + markupWidth * 0.5);
-        const markupCenterY = 0;
+        const markupCenterX = sideSign * (widthUnits * 0.5 + dockGap + markupWidth * 0.5);
+        const markupCenterY = heightUnits * 0.5 - markupHeight * 0.5;
         const markupRect = showMarkupDock ? {
             centerX: markupCenterX,
             centerY: markupCenterY,
@@ -895,7 +780,7 @@ export class XrWristMenu {
             rightSource,
             widthUnits,
             heightUnits,
-            showDock ? { centerY: dockCenterY, width: dockWidth, height: dockHeight } : null,
+            showDock ? { centerY: dockCenterY, height: dockHeight } : null,
             markupRect,
             rigScale
         );
@@ -940,7 +825,7 @@ export class XrWristMenu {
                 rayDir,
                 widthUnits,
                 heightUnits,
-                showDock ? { centerY: dockCenterY, width: dockWidth, height: dockHeight } : null,
+                showDock ? { centerY: dockCenterY, height: dockHeight } : null,
                 markupRect
             );
             if (hit) {
@@ -985,59 +870,13 @@ export class XrWristMenu {
         }
         this.wasTriggerHeld = triggerHeld;
 
-        // Advance smooth frame-rate-independent petal bloom animations for all 3 rings.
-        const nowMs = performance.now();
-        const animDt = this.lastAnimMs > 0 ? Math.min(0.05, Math.max(0.004, (nowMs - this.lastAnimMs) * 0.001)) : 0.016;
-        this.lastAnimMs = nowMs;
-        const alpha = 1 - Math.exp(-15 * animDt);
-
-        const tBloom = this.bloomed ? 1 : 0;
-        this.bloomAnim += (tBloom - this.bloomAnim) * alpha;
-        if (Math.abs(tBloom - this.bloomAnim) < 0.004) this.bloomAnim = tBloom;
-
-        const tR2 = this.bloomed && this.activeR1 ? 1 : 0;
-        this.r2Anim += (tR2 - this.r2Anim) * alpha;
-        if (Math.abs(tR2 - this.r2Anim) < 0.004) {
-            this.r2Anim = tR2;
-            if (tR2 === 0) this.shownR1 = null;
-        }
-
-        const tR3 = this.bloomed && this.activeR1 && this.activeR2 ? 1 : 0;
-        this.r3Anim += (tR3 - this.r3Anim) * alpha;
-        if (Math.abs(tR3 - this.r3Anim) < 0.004) {
-            this.r3Anim = tR3;
-            if (tR3 === 0) this.shownR2 = null;
-        }
-
-        const isAnimating =
-            this.bloomAnim !== tBloom ||
-            this.r2Anim !== tR2 ||
-            this.r3Anim !== tR3 ||
-            this.flowerShifting;
-
         const snapshot = this.readSnapshot(mode);
-        const nowClock = new Date();
-        const clockMin = `${nowClock.getHours()}:${nowClock.getMinutes()}`;
         const cursorKey = this.cursorX >= 0 ? `${Math.round(this.cursorX / 2)},${Math.round(this.cursorY / 2)}` : '';
         const { tileStats: _ts, ...mainState } = snapshot;
-        const renderKey = isAnimating ?
-            `anim-${nowMs}` :
-            JSON.stringify([
-                mainState,
-                this.bloomed,
-                this.activeR1,
-                this.shownR1,
-                this.activeR2,
-                this.shownR2,
-                Math.round(this.flowerShiftX),
-                Math.round(this.flowerShiftY),
-                clockMin,
-                this.hoveredId,
-                cursorKey
-            ]);
+        const renderKey = JSON.stringify([mainState, this.hoveredId, cursorKey]);
         if (renderKey !== this.lastRenderKey) {
             this.lastRenderKey = renderKey;
-            this.renderMenu(snapshot, alpha);
+            this.renderMenu(snapshot);
             this.texture.upload();
         }
 
@@ -1216,22 +1055,7 @@ export class XrWristMenu {
     private findHitboxIn(list: MenuHitbox[], canvasX: number, canvasY: number): string | null {
         for (let i = list.length - 1; i >= 0; i--) {
             const box = list[i];
-            if (box.kind === 'circle') {
-                if (Math.hypot(canvasX - box.cx, canvasY - box.cy) <= box.r) {
-                    return box.id;
-                }
-            } else if (box.kind === 'sector') {
-                const dx = canvasX - box.cx;
-                const dy = canvasY - box.cy;
-                const d = Math.hypot(dx, dy);
-                if (d >= box.rIn && d <= box.rOut) {
-                    const ang = normAngle(Math.atan2(dy, dx));
-                    const s0 = normAngle(box.a0);
-                    const s1 = normAngle(box.a1);
-                    const inArc = s0 <= s1 ? (ang >= s0 && ang <= s1) : (ang >= s0 || ang <= s1);
-                    if (inArc) return box.id;
-                }
-            } else if (
+            if (
                 canvasX >= box.x &&
                 canvasX <= box.x + box.w &&
                 canvasY >= box.y &&
@@ -1247,7 +1071,7 @@ export class XrWristMenu {
         rightSource: XrInputSource | null,
         widthUnits: number,
         heightUnits: number,
-        dock: { centerY: number; width: number; height: number } | null,
+        dock: { centerY: number; height: number } | null,
         markupDock: { centerX: number; centerY: number; width: number; height: number } | null,
         rigScale: number
     ): { surface: 'main' | 'dock' | 'markup'; canvasX: number; canvasY: number; pressed: boolean; released: boolean } | null {
@@ -1279,37 +1103,28 @@ export class XrWristMenu {
             };
         }
 
-        if (
-            dock &&
-            Math.abs(tmpTipLocal.x) <= dock.width * 0.5 &&
-            Math.abs(tmpTipLocal.y - dock.centerY) <= dock.height * 0.5
-        ) {
+        const halfW = widthUnits * 0.5;
+        if (Math.abs(tmpTipLocal.x) > halfW) return null;
+
+        const halfH = heightUnits * 0.5;
+        if (Math.abs(tmpTipLocal.y) <= halfH) {
             return {
-                surface: 'dock',
-                canvasX: ((tmpTipLocal.x / dock.width) + 0.5) * LOD_DOCK_W,
-                canvasY: (0.5 - ((tmpTipLocal.y - dock.centerY) / dock.height)) * LOD_DOCK_H,
+                surface: 'main',
+                canvasX: ((tmpTipLocal.x / widthUnits) + 0.5) * CANVAS_W,
+                canvasY: (0.5 - (tmpTipLocal.y / heightUnits)) * CANVAS_H,
                 pressed: zMeters <= POKE_PRESS_Z,
                 released: zMeters >= POKE_RELEASE_Z
             };
         }
 
-        const halfW = widthUnits * 0.5;
-        const halfH = heightUnits * 0.5;
-        if (Math.abs(tmpTipLocal.x) <= halfW && Math.abs(tmpTipLocal.y) <= halfH) {
-            const canvasX = ((tmpTipLocal.x / widthUnits) + 0.5) * CANVAS_W;
-            const canvasY = (0.5 - (tmpTipLocal.y / heightUnits)) * CANVAS_H;
-            const inFlower =
-                this.findHitboxIn(this.hitboxes, canvasX, canvasY) !== null ||
-                Math.hypot(canvasX - this.flowerCx, canvasY - this.flowerCy) <= this.activeFlowerRadiusPx;
-            if (inFlower) {
-                return {
-                    surface: 'main',
-                    canvasX,
-                    canvasY,
-                    pressed: zMeters <= POKE_PRESS_Z,
-                    released: zMeters >= POKE_RELEASE_Z
-                };
-            }
+        if (dock && Math.abs(tmpTipLocal.y - dock.centerY) <= dock.height * 0.5) {
+            return {
+                surface: 'dock',
+                canvasX: ((tmpTipLocal.x / widthUnits) + 0.5) * LOD_DOCK_W,
+                canvasY: (0.5 - ((tmpTipLocal.y - dock.centerY) / dock.height)) * LOD_DOCK_H,
+                pressed: zMeters <= POKE_PRESS_Z,
+                released: zMeters >= POKE_RELEASE_Z
+            };
         }
 
         return null;
@@ -1320,7 +1135,7 @@ export class XrWristMenu {
         rayDir: Vec3,
         widthUnits: number,
         heightUnits: number,
-        dock: { centerY: number; width: number; height: number } | null,
+        dock: { centerY: number; height: number } | null,
         markupDock: { centerX: number; centerY: number; width: number; height: number } | null
     ): { surface: 'main' | 'dock' | 'markup'; canvasX: number; canvasY: number; worldPoint: Vec3 } | null {
         tmpInvMat.copy(this.rootEntity.getWorldTransform()).invert();
@@ -1349,37 +1164,28 @@ export class XrWristMenu {
             };
         }
 
-        if (
-            dock &&
-            Math.abs(localX) <= dock.width * 0.5 &&
-            Math.abs(localY - dock.centerY) <= dock.height * 0.5
-        ) {
+        const halfW = widthUnits * 0.5;
+        if (Math.abs(localX) > halfW) return null;
+
+        const halfH = heightUnits * 0.5;
+        if (Math.abs(localY) <= halfH) {
             tmpHitWorld.copy(rayOrigin).add(rayDir.clone().mulScalar(t));
             return {
-                surface: 'dock',
-                canvasX: ((localX / dock.width) + 0.5) * LOD_DOCK_W,
-                canvasY: (0.5 - ((localY - dock.centerY) / dock.height)) * LOD_DOCK_H,
+                surface: 'main',
+                canvasX: ((localX / widthUnits) + 0.5) * CANVAS_W,
+                canvasY: (0.5 - (localY / heightUnits)) * CANVAS_H,
                 worldPoint: tmpHitWorld
             };
         }
 
-        const halfW = widthUnits * 0.5;
-        const halfH = heightUnits * 0.5;
-        if (Math.abs(localX) <= halfW && Math.abs(localY) <= halfH) {
-            const canvasX = ((localX / widthUnits) + 0.5) * CANVAS_W;
-            const canvasY = (0.5 - (localY / heightUnits)) * CANVAS_H;
-            const inFlower =
-                this.findHitboxIn(this.hitboxes, canvasX, canvasY) !== null ||
-                Math.hypot(canvasX - this.flowerCx, canvasY - this.flowerCy) <= this.activeFlowerRadiusPx;
-            if (inFlower) {
-                tmpHitWorld.copy(rayOrigin).add(rayDir.clone().mulScalar(t));
-                return {
-                    surface: 'main',
-                    canvasX,
-                    canvasY,
-                    worldPoint: tmpHitWorld
-                };
-            }
+        if (dock && Math.abs(localY - dock.centerY) <= dock.height * 0.5) {
+            tmpHitWorld.copy(rayOrigin).add(rayDir.clone().mulScalar(t));
+            return {
+                surface: 'dock',
+                canvasX: ((localX / widthUnits) + 0.5) * LOD_DOCK_W,
+                canvasY: (0.5 - ((localY - dock.centerY) / dock.height)) * LOD_DOCK_H,
+                worldPoint: tmpHitWorld
+            };
         }
 
         return null;
@@ -1538,243 +1344,502 @@ export class XrWristMenu {
         };
     }
 
-    private selectR1(nextId: string) {
-        if (this.activeR1 === nextId) {
-            this.activeR1 = null;
-            this.activeR2 = null;
-        } else {
-            this.activeR1 = nextId;
-            this.shownR1 = nextId;
-            this.r2Anim = 0.05;
-            this.activeR2 = null;
-            this.r3Anim = 0;
-        }
-    }
-
-    private selectR2(nextId: string) {
-        if (this.activeR2 === nextId) {
-            this.activeR2 = null;
-        } else {
-            this.activeR2 = nextId;
-            this.shownR2 = nextId;
-            this.r3Anim = 0.05;
-        }
-    }
-
-    private buildPetalsTree(s: MenuStateSnapshot): PetalRing1Item[] {
+    private renderMenu(s: MenuStateSnapshot) {
+        const ctx = this.ctx;
         const tr = (ru: string, en: string, zh: string) => xrText(s.lang, ru, en, zh);
         const obs = this.opts.observer;
         const rigScale = this.lastRigScale;
+
+        this.hitboxes = [];
+        ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
+
+        // Outer Material/PCUI dark shell.
+        drawRoundedRect(ctx, 4, 4, CANVAS_W - 8, CANVAS_H - 8, 22);
+        ctx.fillStyle = BG_SHELL;
+        ctx.fill();
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = BORDER;
+        ctx.stroke();
+
+        // Top header bar.
+        ctx.save();
+        drawRoundedRect(ctx, 4, 4, CANVAS_W - 8, 68, 22);
+        ctx.clip();
+        ctx.fillStyle = BG_HEADER;
+        ctx.fillRect(4, 4, CANVAS_W - 8, 68);
+        ctx.restore();
+
+        drawRoundedRect(ctx, 22, 22, 6, 30, 3);
+        ctx.fillStyle = s.accent;
+        ctx.fill();
+
+        ctx.font = '700 23px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = TEXT_PRIMARY;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('HERITAGE3D', 40, 38);
+
+        // Mode badge (VR / MR).
+        drawRoundedRect(ctx, 198, 24, 48, 26, 8);
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+        ctx.fill();
+        ctx.font = '700 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = s.accent;
+        ctx.textAlign = 'center';
+        ctx.fillText(s.mode === 'mr' ? 'MR' : 'VR', 222, 38);
+
+        // Help (?) + Language switcher (EN / RU / 中文) + Pin + Close.
+        this.drawChipButton(ctx, 'help', CANVAS_W - 346, 17, 44, 40, '?', false, s.accent, null, 20);
+        this.hitboxes.push({
+            id: 'help',
+            x: CANVAS_W - 346,
+            y: 17,
+            w: 44,
+            h: 40,
+            onClick: () => this.opts.onOpenHelp()
+        });
+
+        this.drawChipButton(ctx, 'lang', CANVAS_W - 294, 17, 60, 40, xrLangBadge(s.lang), false, s.accent, null, 15);
+        this.hitboxes.push({
+            id: 'lang',
+            x: CANVAS_W - 294,
+            y: 17,
+            w: 60,
+            h: 40,
+            onClick: () => obs.set('ui.language', nextXrLang(s.lang))
+        });
+
+        const pinLabel = s.pinned ? tr('На руку', 'Wrist', '手腕') : tr('Закрепить', 'Pin 2D', '固定');
+        this.drawChipButton(ctx, 'pin', CANVAS_W - 226, 17, 148, 40, pinLabel, s.pinned, s.accent, 'pin', 16);
+        this.hitboxes.push({
+            id: 'pin',
+            x: CANVAS_W - 226,
+            y: 17,
+            w: 148,
+            h: 40,
+            onClick: () => {
+                if (this.pinned) this.pinned = false;
+                else this.pinInFrontOfHead(rigScale);
+            }
+        });
+
+        const closeHovered = this.hoveredId === 'close';
+        drawRoundedRect(ctx, CANVAS_W - 66, 17, 44, 40, 10);
+        ctx.fillStyle = closeHovered ? BG_HOVER : BG_BTN;
+        ctx.fill();
+        if (closeHovered) {
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = s.accent;
+            ctx.stroke();
+        }
+        drawIcon(ctx, 'close', CANVAS_W - 44, 37, 22, TEXT_PRIMARY);
+        this.hitboxes.push({
+            id: 'close',
+            x: CANVAS_W - 66,
+            y: 17,
+            w: 44,
+            h: 40,
+            onClick: () => this.closeMenu()
+        });
+
+        const padX = 22;
+        const rowW = CANVAS_W - padX * 2;
+        const gap = 6;
+        const rowH = 44;
+        let y = 84;
+
+        // Top Quick Action Bar: 5 finger-friendly Material tiles:
+        // Ruler | Map | Vignette | HDRI/Color | Hand Gestures
+        const tileGap = 8;
+        const tileW = (rowW - tileGap * 4) / 5;
+        const tileH = 76;
         const isHdriSky = s.skyboxBackground !== 'Solid Color' && s.skyboxAvailable;
-        const isGallery = !!this.opts.isGalleryWall?.();
-        const onLabel = tr('ВКЛ', 'ON', '开');
-        const offLabel = tr('ВЫКЛ', 'OFF', '关');
 
-        const activateMarkupTool = (tool: PoiDrawTool) => {
-            if (!this.opts.isMarkupActive()) this.opts.onToggleMarkup();
-            this.opts.onSetMarkupTool(tool);
-        };
-
-        // 1. Tools: Ruler, Markup (-> Ring 3), Map.
-        const toolsNode: PetalRing1Item = {
-            id: 'tools',
-            label: tr('Инструм.', 'Tools', '工具'),
-            icon: 'tools',
-            children: [
-                {
-                    id: 't-ruler',
-                    label: s.hasRulerMeasurement && !s.rulerActive ? tr('Сброс м', 'Clear m', '清除') : tr('Линейка', 'Ruler', '标尺'),
-                    sub: s.rulerActive ? onLabel : offLabel,
-                    active: s.rulerActive,
-                    onClick: () => {
-                        if (s.hasRulerMeasurement && !s.rulerActive) {
-                            this.opts.onClearRuler();
-                        } else {
-                            this.opts.onToggleRuler();
-                        }
-                    }
-                },
-                {
-                    id: 't-markup',
-                    label: tr('Разметка', 'Markup', '标注'),
-                    sub: s.markupActive ? onLabel : tr('Выбрать', 'Tools', '工具'),
-                    active: s.markupActive,
-                    children: [
-                        {
-                            id: 'm-pin',
-                            label: tr('Точка POI', 'Tour POI', '导览点'),
-                            sub: tr('Тур', 'Tour', '导览'),
-                            active: s.markupActive && s.markupTool === 'pin',
-                            onClick: () => activateMarkupTool('pin')
-                        },
-                        {
-                            id: 'm-pt',
-                            label: tr('Точка', 'Point', '图层点'),
-                            sub: tr('Слой', 'Layer', '图层'),
-                            active: s.markupActive && s.markupTool === 'point',
-                            onClick: () => activateMarkupTool('point')
-                        },
-                        {
-                            id: 'm-line',
-                            label: tr('Ломаная', 'Polyline', '折线'),
-                            sub: tr('м', 'm', 'm'),
-                            active: s.markupActive && s.markupTool === 'stroke',
-                            onClick: () => activateMarkupTool('stroke')
-                        },
-                        {
-                            id: 'm-poly',
-                            label: tr('Полигон', 'Polygon', '多边形'),
-                            sub: tr('м²', 'm²', 'm²'),
-                            active: s.markupActive && s.markupTool === 'polygon',
-                            onClick: () => activateMarkupTool('polygon')
-                        },
-                        {
-                            id: 'm-off',
-                            label: tr('Выкл', 'Off', '关闭'),
-                            sub: tr('Закрыть', 'Stop', '停止'),
-                            danger: true,
-                            onClick: () => {
-                                if (this.opts.isMarkupActive()) this.opts.onToggleMarkup();
-                                this.activeR2 = null;
-                            }
-                        }
-                    ]
-                },
-                {
-                    id: 't-map',
-                    label: tr('Карта', 'Map', '地图'),
-                    sub: s.mapEnabled ? onLabel : offLabel,
-                    active: s.mapEnabled,
-                    onClick: () => this.opts.onToggleMap()
-                }
-            ]
-        };
-
-        // 2. Layers & POI (with inline ◀ / ▶ switchers directly on Ring-2 petals).
-        const layersChildren: PetalRing2Item[] = [];
-        const hasReps = s.representations.length > 1 && !!this.opts.onSwitchRepresentation;
-        const hasVariants = s.variants.length > 0;
-        const hasPois = s.pois.length > 0;
-
-        if (hasReps) {
-            const activeId = s.loadingRepId || s.selectedRepId;
-            const idx = Math.max(0, s.representations.findIndex(r => r.id === activeId));
-            const current = s.representations[idx] ?? s.representations[0];
-            layersChildren.push({
-                id: 'l-rep',
-                kind: 'stepper',
-                leftGlyph: '◀',
-                rightGlyph: '▶',
-                label: `${tr('Слой', 'Layer', '图层')} (${idx + 1}/${s.representations.length})`,
-                value: s.loadingRepId ? tr('Загрузка…', 'Loading…', '加载中…') : current.label,
-                onDec: () => {
-                    const prev = s.representations[(idx - 1 + s.representations.length) % s.representations.length];
-                    this.opts.onSwitchRepresentation?.(prev.id);
-                },
-                onInc: () => {
-                    const next = s.representations[(idx + 1) % s.representations.length];
-                    this.opts.onSwitchRepresentation?.(next.id);
-                }
-            });
-        }
-
-        if (hasVariants) {
-            const allVariants = ['', ...s.variants];
-            const activeVar = s.loadingVariant || s.selectedVariant;
-            const idx = Math.max(0, allVariants.indexOf(activeVar));
-            layersChildren.push({
-                id: 'l-var',
-                kind: 'stepper',
-                leftGlyph: '◀',
-                rightGlyph: '▶',
-                label: `${tr('Текстура', 'Texture', '材质')} (${idx + 1}/${allVariants.length})`,
-                value: s.loadingVariant ?
-                    tr('Загрузка…', 'Loading…', '加载中…') :
-                    (allVariants[idx] || tr('Оригинал', 'Original', '原始')),
-                onDec: () => obs.set('scene.variant.selected', allVariants[(idx - 1 + allVariants.length) % allVariants.length]),
-                onInc: () => obs.set('scene.variant.selected', allVariants[(idx + 1) % allVariants.length])
-            });
-        }
-
-        if (hasPois) {
-            layersChildren.push({
-                id: 'l-show',
-                label: tr('Точки 3D', '3D POIs', '3D 标记'),
-                sub: s.showPois ? onLabel : offLabel,
-                active: s.showPois,
-                onClick: () => obs.set('xr.showPois', !s.showPois)
-            });
-
-            const idx = Math.max(0, s.pois.findIndex(p => p.id === s.activePoiId));
-            const current = s.pois[idx] ?? s.pois[0];
-            layersChildren.push({
-                id: 'l-poi',
-                kind: 'stepper',
-                leftGlyph: '◀',
-                rightGlyph: '▶',
-                label: `${tr('Тур POI', 'Tour POI', '导览')} (${idx + 1}/${s.pois.length})`,
-                value: current.label,
-                onDec: () => {
-                    const prev = s.pois[(idx - 1 + s.pois.length) % s.pois.length];
-                    obs.set('poi.activeId', prev.id);
-                    this.opts.onJumpToPoi(prev);
-                },
-                onInc: () => {
-                    const next = s.pois[(idx + 1) % s.pois.length];
-                    obs.set('poi.activeId', next.id);
-                    this.opts.onJumpToPoi(next);
-                }
-            });
-        }
-
-        if (layersChildren.length === 0) {
-            layersChildren.push({
-                id: 'l-markup',
-                label: tr('Разметка', 'Markup', '标注'),
-                sub: s.markupActive ? onLabel : tr('Добавить', 'Add POI', '添加'),
-                active: s.markupActive,
-                onClick: () => this.opts.onToggleMarkup()
-            });
-        }
-
-        const layersNode: PetalRing1Item = {
-            id: 'layers',
-            label: tr('Слои / POI', 'Layers', '图层'),
-            icon: 'layers',
-            children: layersChildren
-        };
-
-        // 3. Sky & Lighting.
-        const skyChildren: PetalRing2Item[] = [
-            {
-                id: 'sky-mode',
-                label: isHdriSky ? 'HDRI' : (isGallery ? tr('Сетка', 'Grid', '网格') : tr('Цвет', 'Color', '纯色')),
-                sub: isHdriSky ? tr('Небо', 'Sky', '天空') : tr('Фон', 'Bg', '背景'),
-                active: isHdriSky,
-                onClick: () => {
-                    if (isHdriSky) {
-                        obs.set('skybox.background', 'Solid Color');
-                        if (isGallery) obs.set('skybox.value', 'None');
-                        this.opts.onSkyBackgroundChanged();
-                    } else {
-                        let targetVal = s.skyboxValue;
-                        if (!s.skyboxAvailable || targetVal === 'None') {
-                            const preferred = isGallery ?
-                                (s.skyboxOptions.find(o => o.v === 'Museum Gallery') ?? s.skyboxOptions.find(o => o.v !== 'None')) :
-                                s.skyboxOptions.find(o => o.v !== 'None');
-                            if (preferred) {
-                                targetVal = preferred.v;
-                                obs.set('skybox.value', targetVal);
-                            }
-                        }
-                        obs.set('skybox.background', (isGallery && targetVal === 'Museum Gallery') ? 'Projective Box' : 'Infinite Sphere');
-                        this.opts.onSkyBackgroundChanged();
-                    }
+        this.drawQuickTile(
+            ctx,
+            'qt-ruler',
+            padX,
+            y,
+            tileW,
+            tileH,
+            'straighten',
+            s.hasRulerMeasurement && !s.rulerActive ? tr('Сброс м', 'Clear m', '清除测量') : tr('Линейка', 'Ruler', '标尺'),
+            s.rulerActive,
+            s.accent,
+            () => {
+                if (s.hasRulerMeasurement && !s.rulerActive) {
+                    this.opts.onClearRuler();
+                } else {
+                    this.opts.onToggleRuler();
                 }
             }
-        ];
+        );
 
-        if (!s.hasGsplat && s.skyboxOptions.length > 0) {
+        this.drawQuickTile(
+            ctx,
+            'qt-map',
+            padX + (tileW + tileGap),
+            y,
+            tileW,
+            tileH,
+            'map',
+            tr('Карта', 'Map', '地图'),
+            s.mapEnabled,
+            s.accent,
+            () => this.opts.onToggleMap()
+        );
+
+        this.drawQuickTile(
+            ctx,
+            'qt-vignette',
+            padX + (tileW + tileGap) * 2,
+            y,
+            tileW,
+            tileH,
+            'vignette',
+            tr('Затемнение', 'Vignette', '防晕暗角'),
+            s.comfortVignette,
+            s.accent,
+            () => obs.set('xr.comfortVignette', !s.comfortVignette)
+        );
+
+        const isGallery = !!this.opts.isGalleryWall?.();
+        this.drawQuickTile(
+            ctx,
+            'qt-sky',
+            padX + (tileW + tileGap) * 3,
+            y,
+            tileW,
+            tileH,
+            'sky',
+            isHdriSky ? 'HDRI' : (isGallery ? tr('Сетка', 'Grid', '网格') : tr('Цвет', 'Color', '纯色')),
+            isHdriSky,
+            s.accent,
+            () => {
+                if (isHdriSky) {
+                    obs.set('skybox.background', 'Solid Color');
+                    if (isGallery) obs.set('skybox.value', 'None');
+                    this.opts.onSkyBackgroundChanged();
+                } else {
+                    let targetVal = s.skyboxValue;
+                    if (!s.skyboxAvailable || targetVal === 'None') {
+                        const preferred = isGallery ?
+                            (s.skyboxOptions.find(o => o.v === 'Museum Gallery') ?? s.skyboxOptions.find(o => o.v !== 'None')) :
+                            s.skyboxOptions.find(o => o.v !== 'None');
+                        if (preferred) {
+                            targetVal = preferred.v;
+                            obs.set('skybox.value', targetVal);
+                        }
+                    }
+                    obs.set('skybox.background', (isGallery && targetVal === 'Museum Gallery') ? 'Projective Box' : 'Infinite Sphere');
+                    this.opts.onSkyBackgroundChanged();
+                }
+            }
+        );
+
+        this.drawQuickTile(
+            ctx,
+            'qt-gestures',
+            padX + (tileW + tileGap) * 4,
+            y,
+            tileW,
+            tileH,
+            'hand',
+            tr('Жесты', 'Gestures', '手势'),
+            s.handGestures,
+            s.accent,
+            () => obs.set('xr.handGestures', !s.handGestures)
+        );
+
+        y += tileH + 12;
+
+        // Priority Section: Layers / Model Representations & Texture Variants (both 3D & 2D GeoTIFFs).
+        const hasReps = s.representations.length > 1 && !!this.opts.onSwitchRepresentation;
+        const hasVariants = s.variants.length > 0;
+        if (hasReps || hasVariants) {
+            y = this.drawSectionLabel(ctx, padX, y, tr('СЛОИ И МОДЕЛИ', 'LAYERS & MODELS', '图层与模型'));
+
+            if (hasReps) {
+                const activeId = s.loadingRepId || s.selectedRepId;
+                const idx = Math.max(0, s.representations.findIndex(r => r.id === activeId));
+                const current = s.representations[idx] ?? s.representations[0];
+                const repLabel = s.loadingRepId ?
+                    `${tr('Загрузка…', 'Loading…', '加载中…')}` :
+                    current.label;
+                this.drawCycleRow(
+                    ctx,
+                    'rep',
+                    padX,
+                    y,
+                    rowW,
+                    rowH,
+                    'layers',
+                    `${tr('Слой', 'Layer', '图层')} (${idx + 1}/${s.representations.length})`,
+                    repLabel,
+                    s.accent,
+                    () => {
+                        const prev = s.representations[(idx - 1 + s.representations.length) % s.representations.length];
+                        this.opts.onSwitchRepresentation?.(prev.id);
+                    },
+                    () => {
+                        const next = s.representations[(idx + 1) % s.representations.length];
+                        this.opts.onSwitchRepresentation?.(next.id);
+                    }
+                );
+                y += rowH + gap;
+            }
+
+            if (hasVariants) {
+                const allVariants = ['', ...s.variants];
+                const activeVar = s.loadingVariant || s.selectedVariant;
+                const idx = Math.max(0, allVariants.indexOf(activeVar));
+                const varLabel = s.loadingVariant ?
+                    tr('Загрузка…', 'Loading…', '加载中…') :
+                    (allVariants[idx] || tr('Оригинал', 'Original', '原始'));
+                this.drawCycleRow(
+                    ctx,
+                    'variant',
+                    padX,
+                    y,
+                    rowW,
+                    rowH,
+                    'palette',
+                    `${tr('Текстура', 'Texture', '材质层')} (${idx + 1}/${allVariants.length})`,
+                    varLabel,
+                    s.accent,
+                    () => obs.set('scene.variant.selected', allVariants[(idx - 1 + allVariants.length) % allVariants.length]),
+                    () => obs.set('scene.variant.selected', allVariants[(idx + 1) % allVariants.length])
+                );
+                y += rowH + gap;
+            }
+            y += 4;
+        }
+
+        // Section 1: Movement & Comfort.
+        y = this.drawSectionLabel(ctx, padX, y, tr('ПЕРЕДВИЖЕНИЕ И КОМФОРТ', 'MOVEMENT & COMFORT', '移动与舒适度'));
+
+        if (s.mode === 'mr') {
+            this.drawSegmentedRow(
+                ctx,
+                'mr-mode',
+                padX,
+                y,
+                rowW,
+                rowH,
+                'cube',
+                tr('Режим MR', 'MR View', 'MR 模式'),
+                tr('Макет', 'Tabletop', '桌面模型'),
+                '1:1',
+                s.mrTabletop,
+                s.accent,
+                () => this.opts.onSetMrTabletop(true),
+                () => this.opts.onSetMrTabletop(false)
+            );
+            y += rowH + gap;
+        }
+
+        if (s.mode === 'vr') {
+            this.drawStepperRow(
+                ctx,
+                'vignette-str',
+                padX,
+                y,
+                rowW,
+                rowH,
+                'vignette',
+                tr('Сила затемнения', 'Vignette Strength', '暗角强度'),
+                `${Math.round(s.vignetteStrength * 100)}%`,
+                s.accent,
+                () => obs.set('xr.vignetteStrength', Number(clamp(s.vignetteStrength - 0.15, 0.2, 1.0).toFixed(2))),
+                () => obs.set('xr.vignetteStrength', Number(clamp(s.vignetteStrength + 0.15, 0.2, 1.0).toFixed(2)))
+            );
+            y += rowH + gap;
+
+            this.drawSegmentedRow(
+                ctx,
+                'turn-mode',
+                padX,
+                y,
+                rowW,
+                rowH,
+                'turn',
+                tr('Поворот', 'Turn Mode', '转向方式'),
+                tr('Плавный', 'Smooth', '平滑'),
+                tr('Шаг', 'Snap', '分段'),
+                s.turnMode === 'smooth',
+                s.accent,
+                () => obs.set('xr.turnMode', 'smooth'),
+                () => obs.set('xr.turnMode', 'snap')
+            );
+            y += rowH + gap;
+
+            this.drawStepperRow(
+                ctx,
+                'move-speed',
+                padX,
+                y,
+                rowW,
+                rowH,
+                'walk',
+                tr('Скорость ходьбы', 'Walk Speed', '移动速度'),
+                `${s.moveSpeed.toFixed(1)} ${tr('м/с', 'm/s', '米/秒')}`,
+                s.accent,
+                () => obs.set('xr.moveSpeed', Number(clamp(s.moveSpeed - 0.4, 0.6, 5.0).toFixed(1))),
+                () => obs.set('xr.moveSpeed', Number(clamp(s.moveSpeed + 0.4, 0.6, 5.0).toFixed(1)))
+            );
+            y += rowH + gap;
+
+            const heightStr = `${s.heightOffset >= 0 ? '+' : ''}${s.heightOffset.toFixed(1)} ${tr('м', 'm', '米')}`;
+            this.drawStepperRow(
+                ctx,
+                'height-offset',
+                padX,
+                y,
+                rowW,
+                rowH,
+                'height',
+                tr('Рост (смещение)', 'Height Offset', '身高偏移'),
+                heightStr,
+                s.accent,
+                () => this.opts.onSetHeightOffset(Number(clamp(s.heightOffset - 0.1, -0.8, 2.0).toFixed(1))),
+                () => this.opts.onSetHeightOffset(Number(clamp(s.heightOffset + 0.1, -0.8, 2.0).toFixed(1)))
+            );
+            y += rowH + gap;
+
+            this.drawSegmentedRow(
+                ctx,
+                'dominant-hand',
+                padX,
+                y,
+                rowW,
+                rowH,
+                'hand',
+                tr('Ведущая рука', 'Dominant Hand', '惯用手'),
+                tr('Правша', 'Right', '右手'),
+                tr('Левша', 'Left', '左手'),
+                s.dominantHand === 'right',
+                s.accent,
+                () => obs.set('xr.dominantHand', 'right'),
+                () => obs.set('xr.dominantHand', 'left')
+            );
+            y += rowH + gap;
+        }
+
+        if (s.isTileset) {
+            this.drawSwitchRow(
+                ctx,
+                'lod-strip-toggle',
+                padX,
+                y,
+                rowW,
+                rowH,
+                'tiles',
+                tr('Отладка тайлов', 'Tiles Debug', '瓦片调试'),
+                s.showLodStrip,
+                s.accent,
+                () => {
+                    this.showLodStrip = !this.showLodStrip;
+                }
+            );
+            y += rowH + 12;
+        } else {
+            y += 6;
+        }
+
+        // Section 2: Scene & Sky.
+        y = this.drawSectionLabel(ctx, padX, y, tr('СЦЕНА И НЕБО', 'SCENE & SKY', '场景与天空'));
+
+        if (s.mode === 'vr') {
+            this.drawSwitchRow(
+                ctx,
+                'vr-haze',
+                padX,
+                y,
+                rowW,
+                rowH,
+                'blur',
+                tr('Атмосферная дымка', 'Atmospheric Haze', '大气薄雾'),
+                s.haze,
+                s.accent,
+                () => obs.set('xr.haze', !s.haze)
+            );
+            y += rowH + gap;
+
+            this.drawSegmentedRow(
+                ctx,
+                'vr-aa',
+                padX,
+                y,
+                rowW,
+                rowH,
+                'exposure',
+                tr('Чёткость (MSAA)', 'Sharpness (MSAA)', '抗锯齿清晰度'),
+                '1.0×',
+                '1.25×',
+                s.antiAliasing !== 'high',
+                s.accent,
+                () => obs.set('xr.antiAliasing', 'standard'),
+                () => obs.set('xr.antiAliasing', 'high')
+            );
+            y += rowH + gap;
+        }
+
+        if (!s.hasGsplat) {
+            this.drawSegmentedRow(
+                ctx,
+                'render-mode',
+                padX,
+                y,
+                rowW,
+                rowH,
+                'clay',
+                tr('Рендер', 'Shading', '着色模式'),
+                tr('Финал', 'Final', '最终'),
+                tr('Глина', 'Clay', '白模'),
+                s.renderMode !== 'clay',
+                s.accent,
+                () => obs.set('debug.renderMode', 'default'),
+                () => obs.set('debug.renderMode', 'clay')
+            );
+            y += rowH + gap;
+        }
+
+        if (!s.unlitScene && !s.hasGsplat) {
+            this.drawSwitchRow(
+                ctx,
+                'light-enabled',
+                padX,
+                y,
+                rowW,
+                rowH,
+                'light',
+                tr('Направленный свет', 'Scene Light', '场景灯光'),
+                s.lightEnabled,
+                s.accent,
+                () => obs.set('light.enabled', !s.lightEnabled)
+            );
+            y += rowH + gap;
+
+            if (s.lightEnabled && y < CANVAS_H - 220) {
+                this.drawStepperRow(
+                    ctx,
+                    'light-intensity',
+                    padX,
+                    y,
+                    rowW,
+                    rowH,
+                    'light',
+                    tr('Яркость света', 'Light Intensity', '光照强度'),
+                    s.lightIntensity.toFixed(2),
+                    s.accent,
+                    () => obs.set('light.intensity', Number(clamp(s.lightIntensity - 0.25, 0, 5).toFixed(2))),
+                    () => obs.set('light.intensity', Number(clamp(s.lightIntensity + 0.25, 0, 5).toFixed(2)))
+                );
+                y += rowH + gap;
+            }
+        }
+
+        if (!s.hasGsplat && s.skyboxOptions.length > 0 && y < CANVAS_H - 180) {
             const idx = Math.max(0, s.skyboxOptions.findIndex(o => o.v === s.skyboxValue));
             const currentSky = s.skyboxOptions[idx] ?? s.skyboxOptions[0];
             const skyLabel = (isGallery && (currentSky.v === 'None' || !isHdriSky)) ?
@@ -1792,673 +1857,172 @@ export class XrWristMenu {
                     this.opts.onSkyBackgroundChanged();
                 }
             };
-            skyChildren.push({
-                id: 'sky-hdri',
-                kind: 'stepper',
-                leftGlyph: '◀',
-                rightGlyph: '▶',
-                label: `HDRI (${idx + 1}/${s.skyboxOptions.length})`,
-                value: skyLabel,
-                onDec: () => selectSky(idx - 1),
-                onInc: () => selectSky(idx + 1)
-            });
+            this.drawCycleRow(
+                ctx,
+                'sky-hdri',
+                padX,
+                y,
+                rowW,
+                rowH,
+                'sky',
+                tr('Карта HDRI', 'HDRI Map', 'HDRI 天空'),
+                skyLabel,
+                s.accent,
+                () => selectSky(idx - 1),
+                () => selectSky(idx + 1)
+            );
+            y += rowH + gap;
         }
 
         if (s.skyboxAvailable && !s.hasGsplat) {
-            skyChildren.push({
-                id: 'sky-ev',
-                kind: 'stepper',
-                leftGlyph: '−',
-                rightGlyph: '+',
-                label: tr('Яркость', 'Exposure', '曝光'),
-                value: `${s.skyboxExposure >= 0 ? '+' : ''}${s.skyboxExposure.toFixed(1)} EV`,
-                onDec: () => obs.set('skybox.exposure', Number(clamp(s.skyboxExposure - 0.5, -4, 4).toFixed(1))),
-                onInc: () => obs.set('skybox.exposure', Number(clamp(s.skyboxExposure + 0.5, -4, 4).toFixed(1)))
-            });
-
-            if (s.mode === 'vr' && s.skyboxBackground === 'Infinite Sphere') {
-                skyChildren.push({
-                    id: 'sky-blur',
-                    kind: 'stepper',
-                    leftGlyph: '−',
-                    rightGlyph: '+',
-                    label: tr('Размытие', 'Sky Blur', '模糊'),
-                    value: `${s.skyboxBlur}`,
-                    onDec: () => obs.set('skybox.blur', clamp(s.skyboxBlur - 1, 0, 5)),
-                    onInc: () => obs.set('skybox.blur', clamp(s.skyboxBlur + 1, 0, 5))
-                });
-            }
-        } else if (!s.unlitScene && !s.hasGsplat) {
-            skyChildren.push({
-                id: 'sky-light',
-                kind: 'stepper',
-                leftGlyph: '−',
-                rightGlyph: '+',
-                label: tr('Свет', 'Light', '灯光'),
-                value: s.lightEnabled ? s.lightIntensity.toFixed(2) : offLabel,
-                onDec: () => {
-                    const next = Number(clamp(s.lightIntensity - 0.25, 0, 5).toFixed(2));
-                    obs.set('light.enabled', next > 0);
-                    obs.set('light.intensity', next);
-                },
-                onInc: () => {
-                    const next = Number(clamp(s.lightIntensity + 0.25, 0, 5).toFixed(2));
-                    obs.set('light.enabled', true);
-                    obs.set('light.intensity', next);
-                }
-            });
-        }
-
-        if (s.mode === 'vr') {
-            skyChildren.push({
-                id: 'sky-haze',
-                label: tr('Дымка', 'Haze', '薄雾'),
-                sub: s.haze ? onLabel : offLabel,
-                active: s.haze,
-                onClick: () => obs.set('xr.haze', !s.haze)
-            });
-        }
-
-        if (!s.hasGsplat) {
-            const isClay = s.renderMode === 'clay';
-            skyChildren.push({
-                id: 'sky-clay',
-                label: isClay ? tr('Глина', 'Clay', '白模') : tr('Финал', 'Final', '最终'),
-                sub: tr('Рендер', 'Shading', '着色'),
-                active: isClay,
-                onClick: () => obs.set('debug.renderMode', isClay ? 'default' : 'clay')
-            });
-        }
-
-        const skyNode: PetalRing1Item = {
-            id: 'sky',
-            label: tr('Свет', 'Sky', '光照'),
-            icon: 'sky',
-            children: skyChildren
-        };
-
-        // 4. Movement & Comfort.
-        const moveChildren: PetalRing2Item[] = [];
-        if (s.mode === 'mr') {
-            moveChildren.push({
-                id: 'mv-mr',
-                label: s.mrTabletop ? tr('Макет', 'Tabletop', '桌面') : '1:1',
-                sub: tr('Режим MR', 'MR View', 'MR 模式'),
-                active: s.mrTabletop,
-                onClick: () => this.opts.onSetMrTabletop(!s.mrTabletop)
-            });
-        }
-
-        if (s.mode === 'vr') {
-            moveChildren.push(
-                {
-                    id: 'mv-turn',
-                    label: s.turnMode === 'smooth' ? tr('Плавный', 'Smooth', '平滑') : tr('Шаг 45°', 'Snap 45°', '分段'),
-                    sub: tr('Поворот', 'Turn', '转向'),
-                    active: s.turnMode === 'smooth',
-                    onClick: () => obs.set('xr.turnMode', s.turnMode === 'smooth' ? 'snap' : 'smooth')
-                },
-                {
-                    id: 'mv-spd',
-                    kind: 'stepper',
-                    leftGlyph: '−',
-                    rightGlyph: '+',
-                    label: tr('Скорость', 'Speed', '速度'),
-                    value: `${s.moveSpeed.toFixed(1)} ${tr('м/с', 'm/s', 'm/s')}`,
-                    onDec: () => obs.set('xr.moveSpeed', Number(clamp(s.moveSpeed - 0.4, 0.6, 5.0).toFixed(1))),
-                    onInc: () => obs.set('xr.moveSpeed', Number(clamp(s.moveSpeed + 0.4, 0.6, 5.0).toFixed(1)))
-                },
-                {
-                    id: 'mv-hgt',
-                    kind: 'stepper',
-                    leftGlyph: '−',
-                    rightGlyph: '+',
-                    label: tr('Рост', 'Height', '身高'),
-                    value: `${s.heightOffset >= 0 ? '+' : ''}${s.heightOffset.toFixed(1)} ${tr('м', 'm', 'm')}`,
-                    onDec: () => this.opts.onSetHeightOffset(Number(clamp(s.heightOffset - 0.1, -0.8, 2.0).toFixed(1))),
-                    onInc: () => this.opts.onSetHeightOffset(Number(clamp(s.heightOffset + 0.1, -0.8, 2.0).toFixed(1)))
-                },
-                {
-                    id: 'mv-vig',
-                    label: tr('Затемн.', 'Vignette', '暗角'),
-                    sub: s.comfortVignette ? `${Math.round(s.vignetteStrength * 100)}%` : offLabel,
-                    active: s.comfortVignette,
-                    onClick: () => obs.set('xr.comfortVignette', !s.comfortVignette)
-                },
-                {
-                    id: 'mv-hand',
-                    label: s.dominantHand === 'right' ? tr('Правша', 'Right', '右手') : tr('Левша', 'Left', '左手'),
-                    sub: tr('Рука', 'Hand', '惯用手'),
-                    active: s.dominantHand === 'left',
-                    onClick: () => obs.set('xr.dominantHand', s.dominantHand === 'right' ? 'left' : 'right')
-                },
-                {
-                    id: 'mv-ges',
-                    label: tr('Жесты', 'Gestures', '手势'),
-                    sub: s.handGestures ? onLabel : offLabel,
-                    active: s.handGestures,
-                    onClick: () => obs.set('xr.handGestures', !s.handGestures)
-                }
-            );
-        }
-
-        const moveNode: PetalRing1Item = {
-            id: 'move',
-            label: tr('Движение', 'Move', '移动'),
-            icon: 'walk',
-            children: moveChildren
-        };
-
-        // 5. Session controls.
-        const sessionNode: PetalRing1Item = {
-            id: 'session',
-            label: tr('Сессия', 'Session', '会话'),
-            icon: 'pin',
-            children: [
-                {
-                    id: 's-reset',
-                    label: tr('В начало', 'Reset', '重置'),
-                    sub: tr('Поза', 'Pose', '位置'),
-                    onClick: () => this.opts.onResetPosition()
-                },
-                {
-                    id: 's-pin',
-                    label: s.pinned ? tr('На руку', 'Wrist', '手腕') : tr('Закрепить', 'Pin 2D', '固定'),
-                    sub: s.pinned ? tr('В воздухе', 'Floating', '悬浮') : tr('Запястье', 'Anchored', '贴手'),
-                    active: s.pinned,
-                    onClick: () => {
-                        if (this.pinned) this.pinned = false;
-                        else this.pinInFrontOfHead(rigScale);
-                    }
-                },
-                {
-                    id: 's-help',
-                    label: tr('Справка', 'Help', '帮助'),
-                    sub: tr('Гид', 'Guide', '指南'),
-                    onClick: () => this.opts.onOpenHelp()
-                },
-                {
-                    id: 's-lang',
-                    label: xrLangBadge(s.lang),
-                    sub: tr('Язык', 'Lang', '语言'),
-                    onClick: () => obs.set('ui.language', nextXrLang(s.lang))
-                },
-                {
-                    id: 's-exit',
-                    label: tr('Выход', 'Exit VR', '退出'),
-                    sub: s.mode === 'mr' ? 'MR' : 'VR',
-                    danger: true,
-                    onClick: () => this.opts.onExitXr()
-                }
-            ]
-        };
-
-        const tree: PetalRing1Item[] = [toolsNode, layersNode, skyNode, moveNode];
-
-        // Optional 6th petal: Tiles (only shown when a 3D Tileset is loaded).
-        if (s.isTileset) {
-            tree.push({
-                id: 'tiles',
-                label: tr('Тайлы', 'Tiles', '瓦片'),
-                icon: 'tiles',
-                children: [
-                    {
-                        id: 'tl-strip',
-                        label: tr('Статист.', 'LOD Bar', 'LOD 栏'),
-                        sub: s.showLodStrip ? onLabel : offLabel,
-                        active: s.showLodStrip,
-                        onClick: () => {
-                            this.showLodStrip = !this.showLodStrip;
-                        }
-                    },
-                    {
-                        id: 'tl-fade',
-                        label: tr('Плавн. LOD', 'LOD Fade', '平滑'),
-                        sub: s.tileLodFade ? onLabel : offLabel,
-                        active: s.tileLodFade,
-                        onClick: () => obs.set('xr.lodFade', !s.tileLodFade)
-                    },
-                    {
-                        id: 'tl-col',
-                        label: tr('Цвета LOD', 'Colors', '着色'),
-                        sub: s.tileLodColor ? onLabel : offLabel,
-                        active: s.tileLodColor,
-                        onClick: () => obs.set('debug.tileLodColor', !s.tileLodColor)
-                    },
-                    {
-                        id: 'tl-frz',
-                        label: tr('Замороз.', 'Freeze', '冻结'),
-                        sub: s.tileFreeze ? onLabel : offLabel,
-                        active: s.tileFreeze,
-                        onClick: () => obs.set('debug.tileFreeze', !s.tileFreeze)
-                    },
-                    {
-                        id: 'tl-pause',
-                        label: tr('Пауза', 'Pause', '暂停'),
-                        sub: s.tilePaused ? onLabel : offLabel,
-                        active: s.tilePaused,
-                        onClick: () => obs.set('debug.tilePaused', !s.tilePaused)
-                    }
-                ]
-            });
-        }
-
-        tree.push(sessionNode);
-        return tree;
-    }
-
-    private renderMenu(s: MenuStateSnapshot, shiftAlpha: number) {
-        const ctx = this.ctx;
-        const tr = (ru: string, en: string, zh: string) => xrText(s.lang, ru, en, zh);
-        const fontBase = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-
-        this.hitboxes = [];
-        ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
-
-        const tree = this.buildPetalsTree(s);
-        const r1Node = this.shownR1 ? tree.find(n => n.id === this.shownR1) ?? null : null;
-        if (!r1Node && this.activeR1) {
-            this.activeR1 = null;
-            this.shownR1 = null;
-            this.activeR2 = null;
-            this.shownR2 = null;
-        }
-        const shownR2Node = r1Node && this.shownR2 ?
-            r1Node.children.find(c => c.id === this.shownR2 && c.kind !== 'stepper' && !!c.children) ?? null :
-            null;
-
-        const step1 = (Math.PI * 2) / tree.length;
-        const start1 = -Math.PI * 0.5 - step1 * 0.5;
-
-        // Gentle recenter offset away from expanded outer rings so all 3 rings fit cleanly inside 1024x1024.
-        let targetShiftX = 0;
-        let targetShiftY = 0;
-        if (r1Node && this.r2Anim > 0.05) {
-            const idx1 = tree.indexOf(r1Node);
-            const ang1 = start1 + idx1 * step1 + step1 * 0.5;
-            const push = 16 * this.r2Anim + 8 * this.r3Anim;
-            targetShiftX = -Math.cos(ang1) * push;
-            targetShiftY = -Math.sin(ang1) * push;
-        }
-        const shiftRate = Math.min(1, shiftAlpha * 0.85);
-        this.flowerShiftX += (targetShiftX - this.flowerShiftX) * shiftRate;
-        this.flowerShiftY += (targetShiftY - this.flowerShiftY) * shiftRate;
-        if (Math.abs(targetShiftX - this.flowerShiftX) < 0.4 && Math.abs(targetShiftY - this.flowerShiftY) < 0.4) {
-            this.flowerShiftX = targetShiftX;
-            this.flowerShiftY = targetShiftY;
-            this.flowerShifting = false;
-        } else {
-            this.flowerShifting = true;
-        }
-
-        const cx = CANVAS_W * 0.5 + this.flowerShiftX;
-        const cy = CANVAS_H * 0.5 + this.flowerShiftY;
-
-        const hubR = 84;
-        const r1In = 98;
-        const r1Out = 216;
-        const r2In = 230;
-        const r2Out = 382;
-        const r3In = 396;
-        const r3Out = 484;
-
-        this.flowerCx = cx;
-        this.flowerCy = cy;
-        this.activeFlowerRadiusPx = hubR + (r1Out - hubR) * this.bloomAnim + 14;
-
-        // Petal colors matching the approved dark glass Watch-Flower aesthetic.
-        const BG_R1 = 'rgba(28, 30, 36, 0.94)';
-        const BG_R2 = 'rgba(34, 37, 45, 0.96)';
-        const BG_R3 = 'rgba(40, 44, 54, 0.97)';
-        const PETAL_BORDER = 'rgba(255, 255, 255, 0.14)';
-
-        // Subtle dark circular backdrop only under the center watch hub when collapsed/bloomed.
-        if (this.bloomAnim > 0.02) {
-            ctx.save();
-            ctx.globalAlpha = Math.min(1, this.bloomAnim * 1.15);
-
-            // RING 1 (blooms smoothly outward from the center watch hub).
-            const aR1In = hubR + (r1In - hubR) * this.bloomAnim;
-            const aR1Out = hubR + (r1Out - hubR) * this.bloomAnim;
-
-            tree.forEach((n1, idx) => {
-                const a0 = start1 + idx * step1;
-                const a1 = a0 + step1;
-                const mid = (a0 + a1) * 0.5;
-                const active = this.activeR1 === n1.id;
-                const hover = this.hoveredId === `r1-${n1.id}`;
-
-                tracePetal(ctx, cx, cy, aR1In, aR1Out + (active ? 9 : (hover ? 6 : 0)), a0, a1, 0.032, 14);
-                ctx.fillStyle = active ? s.accent : (hover ? BG_HOVER : BG_R1);
-                ctx.fill();
-                ctx.lineWidth = active ? 3.5 : 2.2;
-                ctx.strokeStyle = active ? 'rgba(255,255,255,0.68)' : (hover ? s.accent : PETAL_BORDER);
-                ctx.stroke();
-
-                if (this.bloomAnim > 0.35) {
-                    const mr = (aR1In + aR1Out) * 0.5;
-                    const tx = cx + Math.cos(mid) * mr;
-                    const ty = cy + Math.sin(mid) * mr;
-                    drawIcon(ctx, n1.icon, tx, ty - 16, 40, active ? '#ffffff' : TEXT_PRIMARY);
-                    ctx.font = `600 22px ${fontBase}`;
-                    ctx.fillStyle = active ? '#ffffff' : TEXT_SECONDARY;
-                    ctx.textAlign = 'center';
-                    ctx.textBaseline = 'middle';
-                    ctx.fillText(truncateText(ctx, n1.label, 120), tx, ty + 24);
-                }
-
-                if (this.bloomAnim > 0.78) {
-                    this.hitboxes.push({
-                        id: `r1-${n1.id}`,
-                        kind: 'sector',
-                        cx,
-                        cy,
-                        rIn: aR1In - 6,
-                        rOut: aR1Out + 10,
-                        a0,
-                        a1,
-                        onClick: () => this.selectR1(n1.id)
-                    });
-                }
-            });
-
-            // RING 2 (blooms smoothly outward & fans open from active Ring-1 petal).
-            if (r1Node && r1Node.children.length > 0 && this.r2Anim > 0.02) {
-                const p2 = this.r2Anim;
-                const aR2In = r1Out + (r2In - r1Out) * p2;
-                const aR2Out = r1Out + (r2Out - r1Out) * p2;
-                const idx1 = tree.indexOf(r1Node);
-                const mid1 = start1 + idx1 * step1 + step1 * 0.5;
-                const list2 = r1Node.children;
-                const fullStep2 = Math.min(0.64, (Math.PI * 1.44) / list2.length);
-                const step2 = fullStep2 * (0.55 + 0.45 * p2);
-                const start2 = mid1 - (step2 * list2.length) * 0.5;
-
-                ctx.save();
-                ctx.globalAlpha = Math.min(1, p2 * 1.25) * Math.min(1, this.bloomAnim * 1.15);
-
-                list2.forEach((n2, idx2) => {
-                    const a0 = start2 + idx2 * step2;
-                    const a1 = a0 + step2;
-                    const mid = (a0 + a1) * 0.5;
-
-                    if (n2.kind === 'stepper') {
-                        const decHov = this.hoveredId === `r2-${n2.id}-dec`;
-                        const incHov = this.hoveredId === `r2-${n2.id}-inc`;
-
-                        tracePetal(ctx, cx, cy, aR2In, aR2Out + (decHov || incHov ? 7 : 0), a0, a1, 0.022, 14 * p2);
-                        ctx.fillStyle = BG_R2;
-                        ctx.fill();
-                        ctx.lineWidth = decHov || incHov ? 3.2 : 2.2;
-                        ctx.strokeStyle = decHov || incHov ? s.accent : PETAL_BORDER;
-                        ctx.stroke();
-
-                        if (p2 > 0.78) {
-                            // Backing sector keeps the laser locked on the petal while moving between − / +.
-                            this.hitboxes.push({
-                                id: `r2-${n2.id}-bg`,
-                                kind: 'sector',
-                                cx,
-                                cy,
-                                rIn: aR2In - 10,
-                                rOut: aR2Out + 8,
-                                a0,
-                                a1,
-                                onClick: () => {}
-                            });
-                        }
-
-                        if (p2 > 0.45) {
-                            const mr = (aR2In + aR2Out) * 0.5;
-                            const tx = cx + Math.cos(mid) * mr;
-                            const ty = cy + Math.sin(mid) * mr;
-
-                            ctx.font = `600 19px ${fontBase}`;
-                            ctx.fillStyle = TEXT_SECONDARY;
-                            ctx.textAlign = 'center';
-                            ctx.textBaseline = 'middle';
-                            ctx.fillText(truncateText(ctx, n2.label, 148), tx, ty - 40);
-
-                            ctx.font = `700 22px ${fontBase}`;
-                            ctx.fillStyle = TEXT_PRIMARY;
-                            ctx.fillText(truncateText(ctx, n2.value, 148), tx, ty - 10);
-
-                            const btnR = 25;
-                            const btnY = ty + 30;
-                            const decX = tx - 34;
-                            const incX = tx + 34;
-
-                            const drawMiniCircle = (
-                                id: string,
-                                bx: number,
-                                by: number,
-                                glyph: string,
-                                hov: boolean,
-                                onClick: () => void
-                            ) => {
-                                ctx.beginPath();
-                                ctx.arc(bx, by, btnR, 0, Math.PI * 2);
-                                ctx.fillStyle = hov ? s.accent : 'rgba(255, 255, 255, 0.14)';
-                                ctx.fill();
-                                ctx.lineWidth = 2.2;
-                                ctx.strokeStyle = hov ? '#ffffff' : 'rgba(255, 255, 255, 0.28)';
-                                ctx.stroke();
-
-                                const isArrow = glyph === '◀' || glyph === '▶';
-                                ctx.font = `700 ${isArrow ? 21 : 28}px ${fontBase}`;
-                                ctx.fillStyle = '#ffffff';
-                                ctx.textAlign = 'center';
-                                ctx.textBaseline = 'middle';
-                                ctx.fillText(glyph, bx, by + 1);
-
-                                if (p2 > 0.78) {
-                                    this.hitboxes.push({
-                                        id,
-                                        kind: 'circle',
-                                        cx: bx,
-                                        cy: by,
-                                        r: btnR + 6,
-                                        onClick
-                                    });
-                                }
-                            };
-
-                            drawMiniCircle(`r2-${n2.id}-dec`, decX, btnY, n2.leftGlyph, decHov, n2.onDec);
-                            drawMiniCircle(`r2-${n2.id}-inc`, incX, btnY, n2.rightGlyph, incHov, n2.onInc);
-                        }
-                        return;
-                    }
-
-                    const isExpanded = this.activeR2 === n2.id && !!n2.children;
-                    const isOn = !!n2.active;
-                    const hover = this.hoveredId === `r2-${n2.id}`;
-
-                    tracePetal(ctx, cx, cy, aR2In, aR2Out + (isExpanded ? 9 : (hover ? 7 : 0)), a0, a1, 0.022, 14 * p2);
-                    ctx.fillStyle = n2.danger ?
-                        (hover ? '#dc2626' : 'rgba(185, 28, 28, 0.92)') :
-                        (isExpanded ? s.accent : (isOn ? s.accent : (hover ? BG_HOVER : BG_R2)));
-                    ctx.fill();
-                    ctx.lineWidth = isExpanded || isOn ? 3.5 : 2.2;
-                    ctx.strokeStyle = isExpanded ? '#ffffff' : (isOn || hover ? 'rgba(255,255,255,0.55)' : PETAL_BORDER);
-                    ctx.stroke();
-
-                    if (p2 > 0.45) {
-                        const mr = (aR2In + aR2Out) * 0.5;
-                        const tx = cx + Math.cos(mid) * mr;
-                        const ty = cy + Math.sin(mid) * mr;
-
-                        ctx.font = `700 23px ${fontBase}`;
-                        ctx.fillStyle = '#ffffff';
-                        ctx.textAlign = 'center';
-                        ctx.textBaseline = 'middle';
-                        ctx.fillText(truncateText(ctx, n2.label, 148), tx, n2.sub ? ty - 14 : ty);
-
-                        if (n2.sub) {
-                            ctx.font = `500 19px ${fontBase}`;
-                            ctx.fillStyle = isExpanded || isOn || n2.danger ? 'rgba(255,255,255,0.92)' : TEXT_SECONDARY;
-                            ctx.fillText(truncateText(ctx, n2.sub, 140), tx, ty + 18);
-                        }
-
-                        if (n2.children) {
-                            const dotX = cx + Math.cos(mid) * (aR2Out - 10);
-                            const dotY = cy + Math.sin(mid) * (aR2Out - 10);
-                            ctx.beginPath();
-                            ctx.arc(dotX, dotY, 6, 0, Math.PI * 2);
-                            ctx.fillStyle = isExpanded ? '#ffffff' : s.accent;
-                            ctx.fill();
-                        }
-                    }
-
-                    if (p2 > 0.78) {
-                        this.hitboxes.push({
-                            id: `r2-${n2.id}`,
-                            kind: 'sector',
-                            cx,
-                            cy,
-                            rIn: aR2In - 10,
-                            rOut: aR2Out + 10,
-                            a0,
-                            a1,
-                            onClick: () => {
-                                if (n2.children) this.selectR2(n2.id);
-                                else if (n2.onClick) n2.onClick();
-                            }
-                        });
-                    }
-                });
-
-                // RING 3 (blooms smoothly outward & fans open from active Ring-2 petal, e.g. Markup tools).
-                if (shownR2Node && shownR2Node.kind !== 'stepper' && shownR2Node.children && this.r3Anim > 0.02) {
-                    const p3 = this.r3Anim;
-                    const aR3In = r2Out + (r3In - r2Out) * p3;
-                    const aR3Out = r2Out + (r3Out - r2Out) * p3;
-                    const idx2 = list2.indexOf(shownR2Node);
-                    const mid2 = start2 + idx2 * step2 + step2 * 0.5;
-                    const list3 = shownR2Node.children;
-                    const fullStep3 = Math.min(0.42, (Math.PI * 0.98) / list3.length);
-                    const step3 = fullStep3 * (0.55 + 0.45 * p3);
-                    const start3 = mid2 - (step3 * list3.length) * 0.5;
-
-                    ctx.save();
-                    ctx.globalAlpha = Math.min(1, p3 * 1.25) * Math.min(1, p2 * 1.25);
-
-                    list3.forEach((n3, idx3) => {
-                        const a0 = start3 + idx3 * step3;
-                        const a1 = a0 + step3;
-                        const mid = (a0 + a1) * 0.5;
-                        const isOn = !!n3.active;
-                        const hover = this.hoveredId === `r3-${n3.id}`;
-
-                        tracePetal(ctx, cx, cy, aR3In, aR3Out + (hover ? 8 : 0), a0, a1, 0.016, 12 * p3);
-                        ctx.fillStyle = n3.danger ?
-                            (hover ? '#dc2626' : 'rgba(185, 28, 28, 0.92)') :
-                            (isOn ? s.accent : (hover ? BG_HOVER : BG_R3));
-                        ctx.fill();
-                        ctx.lineWidth = isOn ? 3.5 : 2.2;
-                        ctx.strokeStyle = isOn ? '#ffffff' : (hover ? s.accent : 'rgba(255,255,255,0.2)');
-                        ctx.stroke();
-
-                        if (p3 > 0.45) {
-                            const mr = (aR3In + aR3Out) * 0.5;
-                            const tx = cx + Math.cos(mid) * mr;
-                            const ty = cy + Math.sin(mid) * mr;
-
-                            ctx.font = `700 21px ${fontBase}`;
-                            ctx.fillStyle = '#ffffff';
-                            ctx.textAlign = 'center';
-                            ctx.textBaseline = 'middle';
-                            ctx.fillText(truncateText(ctx, n3.label, 126), tx, n3.sub ? ty - 11 : ty);
-
-                            if (n3.sub) {
-                                ctx.font = `500 18px ${fontBase}`;
-                                ctx.fillStyle = isOn || n3.danger ? 'rgba(255,255,255,0.92)' : TEXT_SECONDARY;
-                                ctx.fillText(truncateText(ctx, n3.sub, 118), tx, ty + 16);
-                            }
-                        }
-
-                        if (p3 > 0.78) {
-                            this.hitboxes.push({
-                                id: `r3-${n3.id}`,
-                                kind: 'sector',
-                                cx,
-                                cy,
-                                rIn: aR3In - 10,
-                                rOut: aR3Out + 10,
-                                a0,
-                                a1,
-                                onClick: () => n3.onClick()
-                            });
-                        }
-                    });
-
-                    ctx.restore();
-                }
-
-                ctx.restore();
+            if (s.mode === 'vr' && s.skyboxBackground === 'Infinite Sphere' && y < CANVAS_H - 165) {
+                this.drawStepperRow(
+                    ctx,
+                    'sky-blur',
+                    padX,
+                    y,
+                    rowW,
+                    rowH,
+                    'blur',
+                    tr('Размытие неба', 'Sky Blur', '天空模糊'),
+                    `${s.skyboxBlur}`,
+                    s.accent,
+                    () => obs.set('skybox.blur', clamp(s.skyboxBlur - 1, 0, 5)),
+                    () => obs.set('skybox.blur', clamp(s.skyboxBlur + 1, 0, 5))
+                );
+                y += rowH + gap;
             }
 
-            ctx.restore();
+            if (y < CANVAS_H - 165) {
+                this.drawStepperRow(
+                    ctx,
+                    'env-ev',
+                    padX,
+                    y,
+                    rowW,
+                    rowH,
+                    'exposure',
+                    tr('Окружение (EV)', 'Environment (EV)', '环境曝光 (EV)'),
+                    `${s.skyboxExposure >= 0 ? '+' : ''}${s.skyboxExposure.toFixed(1)}`,
+                    s.accent,
+                    () => obs.set('skybox.exposure', Number(clamp(s.skyboxExposure - 0.5, -4, 4).toFixed(1))),
+                    () => obs.set('skybox.exposure', Number(clamp(s.skyboxExposure + 0.5, -4, 4).toFixed(1)))
+                );
+                y += rowH + gap;
+            }
         }
 
-        // CENTER WATCH HUB (toggles collapsed wristwatch <-> bloomed petal flower).
-        const hubHover = this.hoveredId === 'hub';
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(cx, cy, hubR, 0, Math.PI * 2);
-        ctx.fillStyle = hubHover ? '#2b2d34' : '#18191d';
-        ctx.fill();
-        ctx.lineWidth = 4.5;
-        ctx.strokeStyle = this.bloomed ? s.accent : 'rgba(255,255,255,0.52)';
-        ctx.stroke();
+        // Section 3: 3D Tour Points of Interest & VR Pin placement.
+        const hasPois = s.pois.length > 0;
 
-        // 12 minimalist watch dial ticks around perimeter.
-        for (let i = 0; i < 12; i++) {
-            const ang = (i / 12) * Math.PI * 2;
-            ctx.beginPath();
-            ctx.moveTo(cx + Math.cos(ang) * (hubR - 13), cy + Math.sin(ang) * (hubR - 13));
-            ctx.lineTo(cx + Math.cos(ang) * (hubR - 6), cy + Math.sin(ang) * (hubR - 6));
-            ctx.strokeStyle = i % 3 === 0 ? 'rgba(255,255,255,0.5)' : 'rgba(255,255,255,0.18)';
-            ctx.lineWidth = i % 3 === 0 ? 2.6 : 1.8;
-            ctx.stroke();
+        if (y < CANVAS_H - 145) {
+            y += 4;
+            y = this.drawSectionLabel(ctx, padX, y, tr('ТОЧКИ ИНТЕРЕСА (POI)', 'POINTS OF INTEREST', '兴趣点 (POI)'));
+
+            if (y < CANVAS_H - 135) {
+                this.drawSwitchRow(
+                    ctx,
+                    'markup-toggle',
+                    padX,
+                    y,
+                    rowW,
+                    rowH,
+                    'poi',
+                    tr('Разметка (POI / Слои)', 'Markup (POI / Layers)', '表面标注 (POI / 图层)'),
+                    s.markupActive,
+                    s.accent,
+                    () => this.opts.onToggleMarkup()
+                );
+                y += rowH + gap;
+            }
+
+            if (hasPois && y < CANVAS_H - 135) {
+                this.drawSwitchRow(
+                    ctx,
+                    'show-pois',
+                    padX,
+                    y,
+                    rowW,
+                    rowH,
+                    'poi',
+                    tr('Точки в 3D-сцене', '3D Tour Markers', '3D 导览标记'),
+                    s.showPois,
+                    s.accent,
+                    () => obs.set('xr.showPois', !s.showPois)
+                );
+                y += rowH + gap;
+            }
+
+            if (hasPois && y < CANVAS_H - 135) {
+                const idx = Math.max(0, s.pois.findIndex(p => p.id === s.activePoiId));
+                const current = s.pois[idx] ?? s.pois[0];
+                this.drawCycleRow(
+                    ctx,
+                    'poi',
+                    padX,
+                    y,
+                    rowW,
+                    rowH,
+                    'poi',
+                    'POI',
+                    current.label,
+                    s.accent,
+                    () => {
+                        const prev = s.pois[(idx - 1 + s.pois.length) % s.pois.length];
+                        obs.set('poi.activeId', prev.id);
+                        this.opts.onJumpToPoi(prev);
+                    },
+                    () => {
+                        const next = s.pois[(idx + 1) % s.pois.length];
+                        obs.set('poi.activeId', next.id);
+                        this.opts.onJumpToPoi(next);
+                    }
+                );
+                y += rowH + gap;
+            }
         }
 
-        const now = new Date();
-        const hh = String(now.getHours()).padStart(2, '0');
-        const mm = String(now.getMinutes()).padStart(2, '0');
-        ctx.font = `700 32px ${fontBase}`;
-        ctx.fillStyle = TEXT_PRIMARY;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(`${hh}:${mm}`, cx, cy - 12);
-
-        ctx.font = `600 17px ${fontBase}`;
-        ctx.fillStyle = this.bloomed ? s.accent : TEXT_SECONDARY;
-        const hubSub = this.bloomed ?
-            tr('ЧАСЫ', 'WATCH', '手表') :
-            tr('МЕНЮ VR', 'VR MENU', 'VR 菜单');
-        ctx.fillText(hubSub, cx, cy + 22);
-        ctx.restore();
+        // Footer bar: Reset Pose + Exit VR + control hint.
+        const footerY = CANVAS_H - 86;
+        const halfBtnW = (rowW - 12) * 0.5;
+        this.drawChipButton(ctx, 'reset', padX, footerY, halfBtnW, 48, tr('В начало', 'Reset Pose', '重置位置'), false, s.accent, 'reset', 18);
+        this.drawChipButton(ctx, 'exit', padX + halfBtnW + 12, footerY, halfBtnW, 48, tr('Выйти из VR', 'Exit VR', '退出 VR'), true, s.accent, 'exit', 18);
 
         this.hitboxes.push({
-            id: 'hub',
-            kind: 'circle',
-            cx,
-            cy,
-            r: hubR + 6,
-            onClick: () => {
-                this.bloomed = !this.bloomed;
-                if (!this.bloomed) {
-                    this.activeR1 = null;
-                    this.activeR2 = null;
-                }
-            }
+            id: 'reset',
+            x: padX,
+            y: footerY,
+            w: halfBtnW,
+            h: 48,
+            onClick: () => this.opts.onResetPosition()
+        });
+        this.hitboxes.push({
+            id: 'exit',
+            x: padX + halfBtnW + 12,
+            y: footerY,
+            w: halfBtnW,
+            h: 48,
+            onClick: () => this.opts.onExitXr()
         });
 
-        // Laser / fingertip hover dot.
+        ctx.font = '500 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = TEXT_SECONDARY;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(
+            tr(
+                'Левый X — меню  ·  Клик левого стика — бег  ·  Правый триггер — выбор / телепорт',
+                'Left X — menu  ·  Left stick click — sprint  ·  Right trigger — click / teleport',
+                '左手 X 菜单 · 按下左摇杆加速 · 右扳机选择 / 传送'
+            ),
+            CANVAS_W * 0.5,
+            CANVAS_H - 20
+        );
+
         if (this.cursorX >= 0 && this.cursorY >= 0) {
             ctx.beginPath();
             ctx.arc(this.cursorX, this.cursorY, 10, 0, Math.PI * 2);
-            ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
             ctx.fill();
             ctx.lineWidth = 3;
             ctx.strokeStyle = s.accent;
@@ -2725,6 +2289,260 @@ export class XrWristMenu {
         ctx.stroke();
     }
 
+    private drawQuickTile(
+        ctx: CanvasRenderingContext2D,
+        id: string,
+        x: number,
+        y: number,
+        w: number,
+        h: number,
+        icon: IconName,
+        label: string,
+        active: boolean,
+        accent: string,
+        onClick: () => void
+    ) {
+        const hovered = this.hoveredId === id;
+        drawRoundedRect(ctx, x, y, w, h, 14);
+        ctx.fillStyle = active ? accent : (hovered ? BG_HOVER : BG_CARD);
+        ctx.fill();
+        ctx.lineWidth = hovered ? 2.5 : 1.5;
+        ctx.strokeStyle = hovered ? (active ? '#ffffff' : accent) : (active ? accent : BORDER);
+        ctx.stroke();
+
+        drawIcon(ctx, icon, x + w * 0.5, y + 29, 27, active ? '#ffffff' : '#d2d5de');
+        ctx.font = '600 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = active ? '#ffffff' : TEXT_SECONDARY;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(truncateText(ctx, label, w - 10), x + w * 0.5, y + h - 17);
+
+        this.hitboxes.push({ id, x, y, w, h, onClick });
+    }
+
+    private drawSectionLabel(ctx: CanvasRenderingContext2D, x: number, y: number, title: string): number {
+        ctx.font = '700 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = TEXT_SECONDARY;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(title, x + 6, y + 10);
+        return y + 24;
+    }
+
+    private drawChipButton(
+        ctx: CanvasRenderingContext2D,
+        id: string,
+        x: number,
+        y: number,
+        w: number,
+        h: number,
+        label: string,
+        active: boolean,
+        accent: string,
+        icon: IconName | null = null,
+        fontSize = 17
+    ) {
+        const hovered = this.hoveredId === id;
+        drawRoundedRect(ctx, x, y, w, h, 10);
+        ctx.fillStyle = active ? accent : (hovered ? BG_HOVER : BG_BTN);
+        ctx.fill();
+
+        if (hovered) {
+            ctx.lineWidth = 2.5;
+            ctx.strokeStyle = active ? '#ffffff' : accent;
+            ctx.stroke();
+        }
+
+        ctx.font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+        ctx.fillStyle = TEXT_PRIMARY;
+        ctx.textBaseline = 'middle';
+        if (icon) {
+            const text = truncateText(ctx, label, w - 36);
+            const totalW = ctx.measureText(text).width + 24;
+            const startX = x + (w - totalW) * 0.5;
+            drawIcon(ctx, icon, startX + 10, y + h * 0.5, 20, '#ffffff');
+            ctx.textAlign = 'left';
+            ctx.fillText(text, startX + 24, y + h * 0.5 + 1);
+        } else {
+            ctx.textAlign = 'center';
+            ctx.fillText(truncateText(ctx, label, w - 12), x + w * 0.5, y + h * 0.5 + 1);
+        }
+    }
+
+    private drawSwitchRow(
+        ctx: CanvasRenderingContext2D,
+        id: string,
+        x: number,
+        y: number,
+        w: number,
+        h: number,
+        icon: IconName,
+        label: string,
+        value: boolean,
+        accent: string,
+        onClick: () => void
+    ) {
+        const hovered = this.hoveredId === id;
+        drawRoundedRect(ctx, x, y, w, h, 12);
+        ctx.fillStyle = hovered ? BG_HOVER : BG_CARD;
+        ctx.fill();
+
+        drawIcon(ctx, icon, x + 26, y + h * 0.5, 22, value ? accent : TEXT_SECONDARY);
+        ctx.font = '500 19px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = TEXT_PRIMARY;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, x + 50, y + h * 0.5);
+
+        const sw = 62;
+        const sh = 32;
+        const sx = x + w - sw - 12;
+        const sy = y + (h - sh) * 0.5;
+        drawRoundedRect(ctx, sx, sy, sw, sh, 16);
+        ctx.fillStyle = value ? accent : '#3d4049';
+        ctx.fill();
+
+        const knobR = value ? 12 : 10;
+        const kx = value ? sx + sw - 16 : sx + 16;
+        ctx.beginPath();
+        ctx.arc(kx, sy + sh * 0.5, knobR, 0, Math.PI * 2);
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+
+        this.hitboxes.push({ id, x, y, w, h, onClick });
+    }
+
+    private drawSegmentedRow(
+        ctx: CanvasRenderingContext2D,
+        idPrefix: string,
+        x: number,
+        y: number,
+        w: number,
+        h: number,
+        icon: IconName,
+        label: string,
+        leftLabel: string,
+        rightLabel: string,
+        leftActive: boolean,
+        accent: string,
+        onLeft: () => void,
+        onRight: () => void
+    ) {
+        drawRoundedRect(ctx, x, y, w, h, 12);
+        ctx.fillStyle = BG_CARD;
+        ctx.fill();
+
+        drawIcon(ctx, icon, x + 26, y + h * 0.5, 22, TEXT_SECONDARY);
+        ctx.font = '500 19px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = TEXT_PRIMARY;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, x + 50, y + h * 0.5);
+
+        const btnW = 128;
+        const btnH = 34;
+        const btnY = y + (h - btnH) * 0.5;
+        const rightX = x + w - btnW - 8;
+        const leftX = rightX - btnW - 6;
+
+        this.drawChipButton(ctx, `${idPrefix}-l`, leftX, btnY, btnW, btnH, leftLabel, leftActive, accent);
+        this.drawChipButton(ctx, `${idPrefix}-r`, rightX, btnY, btnW, btnH, rightLabel, !leftActive, accent);
+
+        this.hitboxes.push({ id: `${idPrefix}-l`, x: leftX, y: btnY, w: btnW, h: btnH, onClick: onLeft });
+        this.hitboxes.push({ id: `${idPrefix}-r`, x: rightX, y: btnY, w: btnW, h: btnH, onClick: onRight });
+    }
+
+    private drawStepperRow(
+        ctx: CanvasRenderingContext2D,
+        idPrefix: string,
+        x: number,
+        y: number,
+        w: number,
+        h: number,
+        icon: IconName,
+        label: string,
+        valueText: string,
+        accent: string,
+        onDec: () => void,
+        onInc: () => void
+    ) {
+        drawRoundedRect(ctx, x, y, w, h, 12);
+        ctx.fillStyle = BG_CARD;
+        ctx.fill();
+
+        drawIcon(ctx, icon, x + 26, y + h * 0.5, 22, TEXT_SECONDARY);
+        ctx.font = '500 19px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = TEXT_PRIMARY;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, x + 50, y + h * 0.5);
+
+        const btnW = 48;
+        const btnH = 34;
+        const btnY = y + (h - btnH) * 0.5;
+        const valW = 104;
+        const incX = x + w - btnW - 8;
+        const valX = incX - valW - 4;
+        const decX = valX - btnW - 4;
+
+        this.drawChipButton(ctx, `${idPrefix}-dec`, decX, btnY, btnW, btnH, '−', false, accent, null, 20);
+        this.drawChipButton(ctx, `${idPrefix}-inc`, incX, btnY, btnW, btnH, '+', false, accent, null, 20);
+
+        ctx.font = '600 18px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = TEXT_PRIMARY;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(valueText, valX + valW * 0.5, y + h * 0.5 + 1);
+
+        this.hitboxes.push({ id: `${idPrefix}-dec`, x: decX, y: btnY, w: btnW, h: btnH, onClick: onDec });
+        this.hitboxes.push({ id: `${idPrefix}-inc`, x: incX, y: btnY, w: btnW, h: btnH, onClick: onInc });
+    }
+
+    private drawCycleRow(
+        ctx: CanvasRenderingContext2D,
+        idPrefix: string,
+        x: number,
+        y: number,
+        w: number,
+        h: number,
+        icon: IconName,
+        label: string,
+        valueText: string,
+        accent: string,
+        onPrev: () => void,
+        onNext: () => void
+    ) {
+        drawRoundedRect(ctx, x, y, w, h, 12);
+        ctx.fillStyle = BG_CARD;
+        ctx.fill();
+
+        drawIcon(ctx, icon, x + 26, y + h * 0.5, 22, TEXT_SECONDARY);
+        ctx.font = '500 18px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = TEXT_SECONDARY;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, x + 50, y + h * 0.5);
+
+        const btnW = 44;
+        const btnH = 34;
+        const btnY = y + (h - btnH) * 0.5;
+        const valW = 236;
+        const nextX = x + w - btnW - 8;
+        const valX = nextX - valW - 4;
+        const prevX = valX - btnW - 4;
+
+        this.drawChipButton(ctx, `${idPrefix}-prev`, prevX, btnY, btnW, btnH, '◀', false, accent, null, 15);
+        this.drawChipButton(ctx, `${idPrefix}-next`, nextX, btnY, btnW, btnH, '▶', false, accent, null, 15);
+
+        ctx.font = '600 17px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = TEXT_PRIMARY;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(truncateText(ctx, valueText, valW - 8), valX + valW * 0.5, y + h * 0.5 + 1);
+
+        this.hitboxes.push({ id: `${idPrefix}-prev`, x: prevX, y: btnY, w: btnW, h: btnH, onClick: onPrev });
+        this.hitboxes.push({ id: `${idPrefix}-next`, x: nextX, y: btnY, w: btnW, h: btnH, onClick: onNext });
+    }
 
     private renderMarkupDock(s: MenuStateSnapshot) {
         const ctx = this.markupCtx;
