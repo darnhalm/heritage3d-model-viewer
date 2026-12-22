@@ -989,6 +989,9 @@ class InfoPanel extends React.Component <{
                                         {t('Flags: flag-icons', lang)} — <a href='https://github.com/lipis/flag-icons' target='_blank' rel='noopener noreferrer' className='about-link'>github.com/lipis/flag-icons</a>
                                     </div>
                                     <div className='about-description'>
+                                        {t('HDRI environments (CC0): Poly Haven', lang)} — <a href='https://polyhaven.com/hdris' target='_blank' rel='noopener noreferrer' className='about-link'>polyhaven.com/hdris</a>
+                                    </div>
+                                    <div className='about-description'>
                                         {t('Tile streaming architecture inspired by NASA-AMMOS/3DTilesRendererJS (Apache License 2.0):', lang)}
                                     </div>
                                     <a href='https://github.com/NASA-AMMOS/3DTilesRendererJS' target='_blank' rel='noopener noreferrer' className='about-link'>https://github.com/NASA-AMMOS/3DTilesRendererJS</a>

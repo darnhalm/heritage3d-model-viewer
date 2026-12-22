@@ -435,7 +435,7 @@ class SettingsService {
         // Surface pivot and mouse-button mapping are user navigation preferences, not model
         // settings. Keep the cookie-restored values while loading or resetting scene settings.
         o.set('theme.primaryColor', { ...DEFAULT_THEME_COLOR });
-        o.set('skybox.value', this.skyboxUrls.has('Paul Lobe Haus') ? 'Paul Lobe Haus' : 'None');
+        o.set('skybox.value', this.skyboxUrls.has('Neutral Studio') ? 'Neutral Studio' : 'None');
         o.set('skybox.exposure', 0);
         o.set('skybox.rotation', 0);
         o.set('skybox.background', 'Solid Color');

@@ -3672,7 +3672,7 @@ class Viewer {
             // skybox
             'skybox.value': (value: string) => {
                 const background = this.observer.get('skybox.background');
-                this.deferredEnvironment = value === 'Paul Lobe Haus' && background === 'Solid Color' &&
+                this.deferredEnvironment = value === 'Neutral Studio' && background === 'Solid Color' &&
                     (!this.meshInstances.length && !this.tileManager || this.observer.get('scene.unlit'));
                 if (this.deferredEnvironment) {
                     if (this.skyboxLoaded) this.clearSkybox();
@@ -3683,8 +3683,11 @@ class Viewer {
                     this.loadFiles([{ url, filename: url }]);
                 } else if (value === 'None') {
                     this.clearSkybox();
-                } else {
+                } else if (/^(?:https?:\/\/|blob:|data:|\.?\/)/i.test(value)) {
                     this.loadFiles([{ url: value, filename: value }]);
+                } else if (this.skyboxUrls.has('Neutral Studio')) {
+                    const url = this.skyboxUrls.get('Neutral Studio');
+                    this.loadFiles([{ url, filename: url }]);
                 }
             },
             'skybox.blur': this.setSkyboxBlur.bind(this),
@@ -4047,8 +4050,8 @@ class Viewer {
         const background = this.observer.get('skybox.background');
         if (background === 'Solid Color' && this.observer.get('scene.unlit')) return;
         this.deferredEnvironment = false;
-        const url = this.skyboxUrls.get('Paul Lobe Haus');
-        if (url && this.observer.get('skybox.value') === 'Paul Lobe Haus') this.loadSkybox([{ url, filename: url }]);
+        const url = this.skyboxUrls.get('Neutral Studio');
+        if (url && this.observer.get('skybox.value') === 'Neutral Studio') this.loadSkybox([{ url, filename: url }]);
     }
 
     private clearSkybox() {

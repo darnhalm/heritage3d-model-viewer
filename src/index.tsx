@@ -106,27 +106,22 @@ const findEmbedPlaceholder = (files: Array<{ url: string, filename?: string }>):
 };
 
 const skyboxes = [
-    { label: 'Abandoned Tank Farm', url: './skybox/abandoned_tank_farm_01_2k.hdr' },
-    { label: 'Adam\'s Place Bridge', url: './skybox/adams_place_bridge_2k.hdr' },
-    { label: 'Artist Workshop', url: './skybox/artist_workshop_2k.hdr' },
-    { label: 'Ballroom', url: './skybox/ballroom_2k.hdr' },
-    { label: 'Circus Arena', url: './skybox/circus_arena_2k.hdr' },
-    { label: 'Colorful Studio', url: './skybox/colorful_studio.hdr' },
-    { label: 'Golf Course Sunrise', url: './skybox/golf_course_sunrise_2k.hdr' },
-    { label: 'Helipad', url: './skybox/Helipad_equi.png' },
-    { label: 'Kloppenheim', url: './skybox/kloppenheim_02_2k.hdr' },
-    { label: 'Lebombo', url: './skybox/lebombo_2k.hdr' },
-    { label: 'Museum Gallery', url: './skybox/museum_gallery_1k.hdr' },
-    { label: 'Outdoor Umbrellas', url: './skybox/outdoor_umbrellas_2k.hdr' },
+    // Studio lighting (Poly Haven, CC0)
+    { label: 'Neutral Studio', url: './skybox/studio_small_08_1k.hdr' },
+    { label: 'Soft Directional', url: './skybox/studio_small_09_1k.hdr' },
+    { label: 'High Contrast', url: './skybox/studio_small_04_1k.hdr' },
+    { label: 'Hard Studio', url: './skybox/studio_small_01_1k.hdr' },
+    // Interior lighting (Poly Haven, CC0)
+    { label: 'Warm Interior', url: './skybox/brown_photostudio_07_1k.hdr' },
+    { label: 'Cool Interior', url: './skybox/blocky_photo_studio_1k.hdr' },
+    { label: 'Natural Interior', url: './skybox/poly_haven_studio_1k.hdr' },
+    // Outdoor lighting (Poly Haven, CC0)
+    { label: 'Sunny Day', url: './skybox/delta_2_2k.hdr' },
+    { label: 'Overcast', url: './skybox/kloofendal_overcast_2k.hdr' },
+    { label: 'Outdoor Shade', url: './skybox/monks_forest_2k.hdr' },
+    // HERITAGE3D custom environments
     { label: 'Palmyra Desert', url: './skybox/palmyra_desert_1k.hdr' },
-    { label: 'Paul Lobe Haus', url: './skybox/paul_lobe_haus_2k.hdr' },
-    { label: 'Reinforced Concrete', url: './skybox/reinforced_concrete_01_2k.hdr' },
-    { label: 'Rural Asphalt Road', url: './skybox/rural_asphalt_road_2k.hdr' },
-    { label: 'Spruit Sunrise', url: './skybox/spruit_sunrise_2k.hdr' },
-    { label: 'Studio Small', url: './skybox/studio_small_03_2k.hdr' },
-    { label: 'Venice Sunset', url: './skybox/venice_sunset_1k.hdr' },
-    { label: 'Vignaioli Night', url: './skybox/vignaioli_night_2k.hdr' },
-    { label: 'Wooden Motel', url: './skybox/wooden_motel_2k.hdr' }
+    { label: 'Museum Gallery', url: './skybox/museum_gallery_1k.hdr' }
 ];
 
 const observerData: ObserverData = {
@@ -229,7 +224,7 @@ const observerData: ObserverData = {
         viewCube: false
     },
     skybox: {
-        value: 'Paul Lobe Haus',
+        value: 'Neutral Studio',
         options: JSON.stringify(['None'].concat(skyboxes.map(s => s.label)).map(l => ({ v: l, t: l }))),
         exposure: 0,
         rotation: 0,
