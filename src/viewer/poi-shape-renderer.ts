@@ -213,7 +213,6 @@ export class PoiShapeRenderer {
 
         const raw = String(this.observer.get('poi.list') ?? '[]');
         const activeId = String(this.observer.get('poi.activeId') ?? '');
-        const editEnabled = !!this.observer.get('poi.enabled');
         const xrActive = !!this.observer.get('runtime.xrActive');
         const xrShowPois = this.observer.get('xr.showPois') !== false;
         const markersVisible = this.observer.get('ui.poiMarkersVisible') !== false;
@@ -224,7 +223,7 @@ export class PoiShapeRenderer {
         const refScale = Math.max(1e-4, this.getReferenceScale());
         // Quantize scale to avoid rebuilding meshes every frame on tiny camera jitter.
         const scaleKey = refScale.toPrecision(2);
-        const visKey = `${visibleGlobal ? 1 : 0}|${editEnabled ? 1 : 0}`;
+        const visKey = visibleGlobal ? '1' : '0';
 
         if (
             raw === this.lastListRaw &&
@@ -245,7 +244,7 @@ export class PoiShapeRenderer {
         this.lastScaleKey = scaleKey;
         this.lastDraftVersion = this.draftVersion;
 
-        this.rebuildMeshes(visibleGlobal, editEnabled, activeId, refScale);
+        this.rebuildMeshes(visibleGlobal, activeId, refScale);
     }
 
     private parsePoiShapes(raw: string): ParsedPoiWithShape[] {
@@ -271,7 +270,7 @@ export class PoiShapeRenderer {
         return result;
     }
 
-    private rebuildMeshes(visibleGlobal: boolean, editEnabled: boolean, activeId: string, refScale: number) {
+    private rebuildMeshes(visibleGlobal: boolean, activeId: string, refScale: number) {
         const ribbonPos: number[] = [];
         const ribbonCol: number[] = [];
         const ribbonIdx: number[] = [];
@@ -383,7 +382,7 @@ export class PoiShapeRenderer {
 
         if (visibleGlobal) {
             for (const item of this.parsedShapes) {
-                if (!editEnabled && !item.visible) continue;
+                if (!item.visible) continue;
                 const pts = item.shape.points.map(p => new Vec3(p[0], p[1], p[2]));
                 const norms = item.shape.normals ?
                     item.shape.normals.map(n => new Vec3(n[0], n[1], n[2]).normalize()) :

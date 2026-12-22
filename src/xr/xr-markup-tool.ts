@@ -27,7 +27,10 @@ export type XrMarkupCallbacks = {
 const tmpRayOrigin = new Vec3();
 const tmpRayDir = new Vec3();
 const tmpRayEnd = new Vec3();
+const tmpLineA = new Vec3();
+const tmpLineB = new Vec3();
 const tmpColor = new Color(0.94, 0.27, 0.27, 1);
+const tmpSnapColor = new Color(1, 1, 1, 1);
 
 const isBtnPressed = (source: XrInputSource | null, index: number): boolean => {
     const btn = source?.gamepad?.buttons?.[index];
@@ -35,11 +38,12 @@ const isBtnPressed = (source: XrInputSource | null, index: number): boolean => {
 };
 
 /**
- * Interactive VR POI Pin placement tool for both 3D Tiles/models and 2D GeoTIFFs
- * in Museum Wall / Dark Grid mode.
+ * Interactive VR surface markup tool (Point POI, Polyline, Polygon) for both 3D Tiles/models
+ * and 2D GeoTIFFs in Museum Wall / Dark Grid mode.
  *
- * Writes directly into the shared `poi.list` via callbacks so every pin authored in VR
- * appears identically in Desktop UI, VR POI Tour, and the universal Settings JSON export.
+ * Writes directly into the shared `poi.list` via callbacks so every pin, polyline, or polygon
+ * authored in VR appears identically in Desktop UI (Tours / Layers), VR POI Tour, Settings JSON,
+ * and Geoscan GeoJSON export.
  */
 export class XrMarkupTool {
     private readonly app: AppBase;
@@ -56,9 +60,17 @@ export class XrMarkupTool {
 
     private enabled = false;
 
+    private draft: LiveShapeDraft | null = null;
+
+    private drawingStroke = false;
+
     private wasTriggerHeld = false;
 
+    private wasGripHeld = false;
+
     private lastColorHex = DEFAULT_MARKUP_COLOR;
+
+    private cursorHighlighted = false;
 
     private disposed = false;
 
@@ -93,10 +105,13 @@ export class XrMarkupTool {
     }
 
     get draftPointCount(): number {
-        return 0;
+        return this.draft ? this.draft.points.length : 0;
     }
 
     get tool(): PoiDrawTool {
+        const raw = this.observer.get('poi.drawTool');
+        if (raw === 'stroke') return 'stroke';
+        if (raw === 'polygon') return 'polygon';
         return 'pin';
     }
 
@@ -109,32 +124,71 @@ export class XrMarkupTool {
         if (this.enabled === active) return;
         this.enabled = active;
         if (active) {
-            this.observer.set('poi.drawTool', 'pin');
+            if (this.observer.get('xr.showPois') === false) {
+                this.observer.set('xr.showPois', true);
+            }
+            const cur = this.observer.get('poi.drawTool');
+            if (cur !== 'pin' && cur !== 'stroke' && cur !== 'polygon') {
+                this.observer.set('poi.drawTool', 'pin');
+            }
         } else {
+            this.cancelDraft();
             this.cursorMarker.enabled = false;
             this.wasTriggerHeld = false;
+            this.wasGripHeld = false;
+            this.drawingStroke = false;
         }
     }
 
-    setTool(_tool: PoiDrawTool) {
-        this.observer.set('poi.drawTool', 'pin');
+    setTool(tool: PoiDrawTool) {
+        this.cancelDraft();
+        this.observer.set('poi.drawTool', tool);
     }
 
     setColor(hex: string) {
         if (!/^#[0-9a-f]{6}$/i.test(hex)) return;
         this.observer.set('poi.drawColor', hex);
+        if (this.draft) {
+            this.draft.color = hex;
+            this.emitDraft();
+        }
     }
 
     finishDraft() {
+        if (!this.draft) {
+            this.drawingStroke = false;
+            this.callbacks.onDraftChange(null);
+            return;
+        }
+        const { kind, points, normals, color } = this.draft;
+        this.draft = null;
+        this.drawingStroke = false;
         this.callbacks.onDraftChange(null);
+
+        const minPts = kind === 'polygon' ? 3 : 2;
+        if (points.length >= minPts) {
+            this.callbacks.onCommitShape(kind, points, normals, color);
+        }
     }
 
     cancelDraft() {
+        this.draft = null;
+        this.drawingStroke = false;
         this.callbacks.onDraftChange(null);
     }
 
-    /** Remove the most recently created POI pin. */
+    /** Remove the last vertex of an active polygon draft, or remove the most recently created POI/shape. */
     undo() {
+        if (this.draft && this.draft.kind === 'polygon' && this.draft.points.length > 0) {
+            this.draft.points.pop();
+            this.draft.normals.pop();
+            if (this.draft.points.length === 0) {
+                this.cancelDraft();
+            } else {
+                this.emitDraft();
+            }
+            return;
+        }
         this.callbacks.onUndoLast();
     }
 
@@ -142,15 +196,58 @@ export class XrMarkupTool {
         this.setActive(false);
     }
 
+    private emitDraft() {
+        if (!this.draft) {
+            this.callbacks.onDraftChange(null);
+            return;
+        }
+        this.callbacks.onDraftChange({
+            kind: this.draft.kind,
+            color: this.draft.color,
+            points: this.draft.points,
+            normals: this.draft.normals,
+            previewPoint: this.draft.previewPoint,
+            previewNormal: this.draft.previewNormal
+        });
+    }
+
+    private drawLiveDraftPreview(rigScale: number) {
+        if (!this.draft || this.draft.points.length === 0) return;
+        const pts = this.draft.points;
+        const norms = this.draft.normals;
+        const lift = 0.008 * rigScale;
+        hexToColor(this.draft.color, tmpColor);
+
+        for (let i = 0; i < pts.length - 1; i++) {
+            tmpLineA.copy(pts[i]).addScaled(norms[i] ?? Vec3.UP, lift);
+            tmpLineB.copy(pts[i + 1]).addScaled(norms[i + 1] ?? Vec3.UP, lift);
+            this.app.drawLine(tmpLineA, tmpLineB, tmpColor);
+        }
+
+        if (this.draft.kind === 'polygon' && this.draft.previewPoint) {
+            const lastIdx = pts.length - 1;
+            const prevNorm = this.draft.previewNormal ?? norms[lastIdx] ?? Vec3.UP;
+            tmpLineA.copy(pts[lastIdx]).addScaled(norms[lastIdx] ?? Vec3.UP, lift);
+            tmpLineB.copy(this.draft.previewPoint).addScaled(prevNorm, lift);
+            this.app.drawLine(tmpLineA, tmpLineB, tmpColor);
+
+            if (pts.length >= 2) {
+                tmpLineA.copy(this.draft.previewPoint).addScaled(prevNorm, lift);
+                tmpLineB.copy(pts[0]).addScaled(norms[0] ?? Vec3.UP, lift);
+                this.app.drawLine(tmpLineA, tmpLineB, tmpSnapColor);
+            }
+        }
+    }
+
     /**
-     * Per-frame VR POI pin raycast, laser indicator, and trigger/pinch placement.
+     * Per-frame VR surface markup raycast, laser indicator, and Point / Polyline / Polygon authoring.
      *
      * @param dominantSource - Dominant controller / tracked hand.
      * @param pointingAtUi - True when aiming at any 2D VR panel (menu, help, map).
      * @param rigScale - Active XR rig scale (world units per physical meter).
      * @param maxDistance - Max raycast distance in world units.
      * @param probeSurface - Surface probe (3D mesh/tileset or 2D painting plane).
-     * @returns True while POI pin placement is active and consuming the dominant ray.
+     * @returns True while markup is active and consuming the dominant ray.
      */
     update(
         dominantSource: XrInputSource | null,
@@ -164,31 +261,61 @@ export class XrMarkupTool {
             return false;
         }
 
+        const activeTool = this.tool;
         const colorHex = this.color;
-        if (colorHex !== this.lastColorHex) {
-            this.lastColorHex = colorHex;
-            hexToColor(colorHex, tmpColor);
-            this.cursorMat.emissive.copy(tmpColor);
-            this.cursorMat.setParameter('material_emissive', [tmpColor.r, tmpColor.g, tmpColor.b]);
-        } else {
-            hexToColor(colorHex, tmpColor);
-        }
+        hexToColor(colorHex, tmpColor);
 
         if (pointingAtUi || !dominantSource) {
             this.cursorMarker.enabled = false;
+            if (this.drawingStroke) {
+                this.finishDraft();
+            } else if (this.draft?.previewPoint) {
+                this.draft.previewPoint = undefined;
+                this.draft.previewNormal = undefined;
+                this.emitDraft();
+            }
             this.wasTriggerHeld = false;
+            this.wasGripHeld = false;
+            this.drawLiveDraftPreview(rigScale);
             return false;
+        }
+
+        // If tool changed externally (e.g. from desktop UI), discard incompatible draft.
+        if (this.draft && this.draft.kind !== activeTool) {
+            this.cancelDraft();
         }
 
         getScaledRayOrigin(dominantSource, this.cameraEntity, tmpRayOrigin);
         tmpRayDir.copy(dominantSource.getDirection()).normalize();
 
         const hit = probeSurface(tmpRayOrigin, tmpRayDir, maxDistance);
+        let snappingToStart = false;
+        if (
+            hit &&
+            activeTool === 'polygon' &&
+            this.draft &&
+            this.draft.kind === 'polygon' &&
+            this.draft.points.length >= 3
+        ) {
+            const snapDist = Math.max(0.06 * rigScale, hit.distance * 0.04);
+            snappingToStart = this.draft.points[0].distance(hit.point) <= snapDist;
+        }
+
+        if (colorHex !== this.lastColorHex || snappingToStart !== this.cursorHighlighted) {
+            this.lastColorHex = colorHex;
+            this.cursorHighlighted = snappingToStart;
+            const matCol = snappingToStart ? tmpSnapColor : tmpColor;
+            this.cursorMat.emissive.copy(matCol);
+            this.cursorMat.setParameter('material_emissive', [matCol.r, matCol.g, matCol.b]);
+        }
+
         if (hit) {
-            this.app.drawLine(tmpRayOrigin, hit.point, tmpColor);
+            const displayPoint = snappingToStart && this.draft ? this.draft.points[0] : hit.point;
+            this.app.drawLine(tmpRayOrigin, displayPoint, snappingToStart ? tmpSnapColor : tmpColor);
             this.cursorMarker.enabled = true;
-            this.cursorMarker.setPosition(hit.point);
-            const dotSize = 0.016 * rigScale;
+            this.cursorMarker.setPosition(displayPoint);
+            const baseDot = Math.min(0.06 * rigScale, Math.max(0.015 * rigScale, hit.distance * 0.008));
+            const dotSize = snappingToStart ? baseDot * 1.55 : baseDot;
             this.cursorMarker.setLocalScale(dotSize, dotSize, dotSize);
         } else {
             this.cursorMarker.enabled = false;
@@ -199,13 +326,85 @@ export class XrMarkupTool {
         const palmDotUp = dominantSource.hand ? getHandPalmDotUp(dominantSource, this.cameraEntity) : null;
         const handInverted = palmDotUp !== null && palmDotUp > 0.35;
         const triggerHeld = !handInverted && (!!dominantSource.selecting || isBtnPressed(dominantSource, 0));
+        const gripHeld = !dominantSource.hand && (!!dominantSource.squeezing || isBtnPressed(dominantSource, 1));
         const triggerJustPressed = triggerHeld && !this.wasTriggerHeld;
+        const triggerJustReleased = !triggerHeld && this.wasTriggerHeld;
+        const gripJustPressed = gripHeld && !this.wasGripHeld;
 
-        if (triggerJustPressed && hit) {
-            this.callbacks.onAddPin(hit.point.clone(), hit.normal.clone(), colorHex);
+        if (activeTool === 'pin') {
+            if (triggerJustPressed && hit) {
+                this.callbacks.onAddPin(hit.point.clone(), hit.normal.clone(), colorHex);
+            }
+        } else if (activeTool === 'stroke') {
+            if (triggerJustPressed && hit) {
+                this.draft = {
+                    kind: 'stroke',
+                    color: colorHex,
+                    points: [hit.point.clone()],
+                    normals: [hit.normal.clone()]
+                };
+                this.drawingStroke = true;
+                this.emitDraft();
+            } else if (triggerHeld && this.drawingStroke && hit && this.draft) {
+                const lastPt = this.draft.points[this.draft.points.length - 1];
+                const minStep = Math.max(0.012 * rigScale, hit.distance * 0.01);
+                if (lastPt && lastPt.distance(hit.point) >= minStep && this.draft.points.length < 400) {
+                    this.draft.points.push(hit.point.clone());
+                    this.draft.normals.push(hit.normal.clone());
+                    this.emitDraft();
+                }
+            } else if (triggerJustReleased && this.drawingStroke) {
+                this.finishDraft();
+            }
+        } else if (activeTool === 'polygon') {
+            if (this.draft && this.draft.kind === 'polygon') {
+                if (hit) {
+                    const prevPt = this.draft.previewPoint;
+                    const targetPt = snappingToStart ? this.draft.points[0] : hit.point;
+                    const moveEps = Math.max(0.002 * rigScale, hit.distance * 0.002);
+                    if (!prevPt || prevPt.distance(targetPt) >= moveEps) {
+                        this.draft.previewPoint = targetPt.clone();
+                        this.draft.previewNormal = (snappingToStart ? this.draft.normals[0] : hit.normal).clone();
+                        this.emitDraft();
+                    }
+                } else if (this.draft.previewPoint) {
+                    this.draft.previewPoint = undefined;
+                    this.draft.previewNormal = undefined;
+                    this.emitDraft();
+                }
+            }
+
+            if (triggerJustPressed && hit) {
+                if (!this.draft || this.draft.kind !== 'polygon') {
+                    this.draft = {
+                        kind: 'polygon',
+                        color: colorHex,
+                        points: [hit.point.clone()],
+                        normals: [hit.normal.clone()],
+                        previewPoint: hit.point.clone(),
+                        previewNormal: hit.normal.clone()
+                    };
+                    this.emitDraft();
+                } else if (snappingToStart) {
+                    this.finishDraft();
+                } else {
+                    const lastPt = this.draft.points[this.draft.points.length - 1];
+                    const minVertexStep = Math.max(0.008 * rigScale, hit.distance * 0.004);
+                    if (!lastPt || lastPt.distance(hit.point) >= minVertexStep) {
+                        this.draft.points.push(hit.point.clone());
+                        this.draft.normals.push(hit.normal.clone());
+                        this.emitDraft();
+                    }
+                }
+            } else if (gripJustPressed && this.draft && this.draft.kind === 'polygon' && this.draft.points.length >= 3) {
+                this.finishDraft();
+            }
         }
 
+        this.drawLiveDraftPreview(rigScale);
+
         this.wasTriggerHeld = triggerHeld;
+        this.wasGripHeld = gripHeld;
         return true;
     }
 

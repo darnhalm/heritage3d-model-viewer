@@ -184,7 +184,7 @@ const CANVAS_H = 1120;
 const LOD_DOCK_W = 720;
 const LOD_DOCK_H = 312;
 const MARKUP_DOCK_W = 460;
-const MARKUP_DOCK_H = 340;
+const MARKUP_DOCK_H = 540;
 const WRIST_WIDTH_M = 0.205;
 const PINNED_WIDTH_M = 0.52;
 const ASPECT = CANVAS_H / CANVAS_W;
@@ -1926,7 +1926,7 @@ export class XrWristMenu {
                     rowW,
                     rowH,
                     'poi',
-                    tr('Добавить точку POI', 'Add POI Pin', '放置标记点'),
+                    tr('Разметка (POI / Слои)', 'Markup (POI / Layers)', '表面标注 (POI / 图层)'),
                     s.markupActive,
                     s.accent,
                     () => this.opts.onToggleMarkup()
@@ -2577,9 +2577,9 @@ export class XrWristMenu {
         ctx.fillStyle = TEXT_PRIMARY;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
-        ctx.fillText(tr('ДОБАВИТЬ POI', 'ADD POI PIN', '添加标记点'), 52, 40);
+        ctx.fillText(tr('РАЗМЕТКА', 'MARKUP', '表面标注'), 52, 40);
 
-        // Close palette button (turns POI pin placement OFF).
+        // Close palette button (turns markup OFF).
         const closeX = MARKUP_DOCK_W - 58;
         const closeY = 18;
         const closeHovered = this.markupHoveredId === 'md-close';
@@ -2602,17 +2602,124 @@ export class XrWristMenu {
 
         const padX = 20;
         const innerW = MARKUP_DOCK_W - padX * 2;
-        let y = 92;
+        let y = 88;
 
-        // Section 1: Colors & semantic category label.
+        // Section 1: Tool selector (Point / Polyline / Polygon).
+        ctx.font = '700 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = TEXT_SECONDARY;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        ctx.fillText(tr('ИНСТРУМЕНТ', 'TOOL', '工具'), padX, y);
+        y += 22;
+
+        const tools: Array<{ id: PoiDrawTool; title: string; subtitle: string }> = [
+            {
+                id: 'pin',
+                title: tr('Точка (POI)', 'Point (POI)', '标记点 (POI)'),
+                subtitle: tr('Маркер', 'Marker', '单点')
+            },
+            {
+                id: 'stroke',
+                title: tr('Ломаная', 'Polyline', '折线'),
+                subtitle: tr('Длина (м)', 'Length (m)', '长度 (m)')
+            },
+            {
+                id: 'polygon',
+                title: tr('Полигон', 'Polygon', '多边形'),
+                subtitle: tr('Площадь (м²)', 'Area (m²)', '面积 (m²)')
+            }
+        ];
+
+        const toolRowH = 44;
+        const toolGap = 8;
+        tools.forEach((t) => {
+            const boxId = `md-tool-${t.id}`;
+            const active = s.markupTool === t.id;
+            const hovered = this.markupHoveredId === boxId;
+            drawRoundedRect(ctx, padX, y, innerW, toolRowH, 12);
+            ctx.fillStyle = active ? s.accent : (hovered ? BG_HOVER : BG_CARD);
+            ctx.fill();
+            if (!active && hovered) {
+                ctx.lineWidth = 1.5;
+                ctx.strokeStyle = s.accent;
+                ctx.stroke();
+            }
+
+            // Clean vector mini-glyph for each geometry type.
+            const gx = padX + 24;
+            const gy = y + toolRowH * 0.5;
+            ctx.save();
+            ctx.strokeStyle = active ? '#ffffff' : s.markupColor;
+            ctx.fillStyle = active ? '#ffffff' : s.markupColor;
+            ctx.lineWidth = 2.4;
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            if (t.id === 'pin') {
+                ctx.beginPath();
+                ctx.arc(gx, gy, 5, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.beginPath();
+                ctx.arc(gx, gy, 9.5, 0, Math.PI * 2);
+                ctx.stroke();
+            } else if (t.id === 'stroke') {
+                ctx.beginPath();
+                ctx.moveTo(gx - 10, gy + 6);
+                ctx.lineTo(gx - 2, gy - 5);
+                ctx.lineTo(gx + 4, gy + 3);
+                ctx.lineTo(gx + 10, gy - 6);
+                ctx.stroke();
+                for (const [px, py] of [[gx - 10, gy + 6], [gx - 2, gy - 5], [gx + 10, gy - 6]]) {
+                    ctx.beginPath();
+                    ctx.arc(px, py, 2.6, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            } else {
+                ctx.beginPath();
+                ctx.moveTo(gx - 9, gy + 6);
+                ctx.lineTo(gx - 5, gy - 7);
+                ctx.lineTo(gx + 8, gy - 5);
+                ctx.lineTo(gx + 9, gy + 7);
+                ctx.closePath();
+                ctx.globalAlpha = 0.28;
+                ctx.fill();
+                ctx.globalAlpha = 1;
+                ctx.stroke();
+            }
+            ctx.restore();
+
+            ctx.font = '600 17px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+            ctx.fillStyle = active ? '#ffffff' : TEXT_PRIMARY;
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(t.title, padX + 48, gy);
+
+            ctx.font = '500 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+            ctx.fillStyle = active ? 'rgba(255,255,255,0.88)' : TEXT_SECONDARY;
+            ctx.textAlign = 'right';
+            ctx.fillText(t.subtitle, padX + innerW - 14, gy);
+
+            this.markupHitboxes.push({
+                id: boxId,
+                x: padX,
+                y,
+                w: innerW,
+                h: toolRowH,
+                onClick: () => this.opts.onSetMarkupTool(t.id)
+            });
+            y += toolRowH + toolGap;
+        });
+
+        y += 8;
+
+        // Section 2: Colors & semantic category label.
         ctx.font = '700 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
         ctx.fillStyle = TEXT_SECONDARY;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'top';
         ctx.fillText(tr('ЦВЕТ И КАТЕГОРИЯ', 'COLOR & CATEGORY', '颜色与类别'), padX, y);
-        y += 24;
+        y += 22;
 
-        const swatchSize = 52;
+        const swatchSize = 48;
         const swatchGap = (innerW - swatchSize * POI_MARKUP_COLORS.length) / Math.max(1, POI_MARKUP_COLORS.length - 1);
         let activeCatLabel = '';
         POI_MARKUP_COLORS.forEach((preset, i) => {
@@ -2643,62 +2750,124 @@ export class XrWristMenu {
                 onClick: () => this.opts.onSetMarkupColor(preset.hex)
             });
         });
-        y += swatchSize + 10;
+        y += swatchSize + 8;
 
         if (activeCatLabel) {
-            ctx.font = '500 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+            ctx.font = '500 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
             ctx.fillStyle = TEXT_PRIMARY;
             ctx.textAlign = 'center';
             ctx.textBaseline = 'top';
             ctx.fillText(activeCatLabel, MARKUP_DOCK_W * 0.5, y);
         }
-        y += 30;
+        y += 26;
 
-        // Section 2: Undo + POI counter.
+        // Section 3: Conditional Polygon finish bar + Undo + Counter.
+        if (s.markupTool === 'polygon' && s.markupDraftCount >= 3) {
+            const finishId = 'md-finish';
+            const finishHovered = this.markupHoveredId === finishId;
+            drawRoundedRect(ctx, padX, y, innerW, 44, 12);
+            ctx.fillStyle = finishHovered ? '#22c55e' : '#16a34a';
+            ctx.fill();
+            ctx.font = '700 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+            ctx.fillStyle = '#ffffff';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(
+                `${tr('Замкнуть полигон', 'Close Polygon', '闭合多边形')} (${s.markupDraftCount})`,
+                padX + innerW * 0.5,
+                y + 22
+            );
+            this.markupHitboxes.push({
+                id: finishId,
+                x: padX,
+                y,
+                w: innerW,
+                h: 44,
+                onClick: () => this.opts.onFinishMarkup()
+            });
+            y += 52;
+        } else if (s.markupTool === 'polygon' && s.markupDraftCount > 0) {
+            drawRoundedRect(ctx, padX, y, innerW, 40, 12);
+            ctx.fillStyle = BG_CARD;
+            ctx.fill();
+            ctx.font = '500 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+            ctx.fillStyle = TEXT_SECONDARY;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(
+                `${tr('Вершин', 'Vertices', '顶点数')}: ${s.markupDraftCount} · ${tr('нужно от 3', 'need 3+', '至少需要 3 点')}`,
+                padX + innerW * 0.5,
+                y + 20
+            );
+            y += 48;
+        } else {
+            y += 6;
+        }
+
         const undoId = 'md-undo';
         const undoHovered = this.markupHoveredId === undoId;
-        const countW = 140;
+        const countW = 148;
         const undoW = innerW - countW - 10;
-        drawRoundedRect(ctx, padX, y, undoW, 46, 12);
+        drawRoundedRect(ctx, padX, y, undoW, 44, 12);
         ctx.fillStyle = undoHovered ? BG_HOVER : BG_BTN;
         ctx.fill();
-        ctx.font = '600 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.font = '600 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
         ctx.fillStyle = TEXT_PRIMARY;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(tr('Отменить последн.', 'Undo Last', '撤销上一步'), padX + undoW * 0.5, y + 23);
+        const undoLabel = s.markupTool === 'polygon' && s.markupDraftCount > 0 ?
+            tr('Убрать вершину', 'Undo Vertex', '撤销顶点') :
+            tr('Отменить последн.', 'Undo Last', '撤销上一步');
+        ctx.fillText(undoLabel, padX + undoW * 0.5, y + 22);
         this.markupHitboxes.push({
             id: undoId,
             x: padX,
             y,
             w: undoW,
-            h: 46,
+            h: 44,
             onClick: () => this.opts.onUndoMarkup()
         });
 
-        drawRoundedRect(ctx, padX + undoW + 10, y, countW, 46, 12);
+        drawRoundedRect(ctx, padX + undoW + 10, y, countW, 44, 12);
         ctx.fillStyle = BG_CARD;
         ctx.fill();
-        ctx.font = '600 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.font = '600 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
         ctx.fillStyle = TEXT_SECONDARY;
-        ctx.fillText(`${tr('Точек', 'POIs', '标记')}: ${s.pois.length}`, padX + undoW + 10 + countW * 0.5, y + 23);
+        ctx.fillText(`${tr('Объектов', 'Items', '对象')}: ${s.pois.length}`, padX + undoW + 10 + countW * 0.5, y + 22);
 
-        // Footer hints.
-        ctx.font = '500 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        // Context-sensitive footer hints.
+        let primaryHint: string;
+        if (s.markupTool === 'stroke') {
+            primaryHint = tr(
+                'Зажмите курок / щипок и ведите по модели',
+                'Hold trigger / pinch and drag along surface',
+                '按住扳机或捏合并沿表面拖动绘制'
+            );
+        } else if (s.markupTool === 'polygon') {
+            primaryHint = tr(
+                'Кликайте вершины · Наведите на 1-ю точку или Grip — замкнуть',
+                'Click vertices · Aim at 1st point or Grip to close',
+                '依次点击顶点 · 对准首点或按 Grip 闭合'
+            );
+        } else {
+            primaryHint = tr(
+                'Наведите на модель · Курок / щипок — поставить точку',
+                'Aim at surface · Trigger / pinch to place pin',
+                '瞄准表面 · 扳机或捏合放置标记点'
+            );
+        }
+
+        ctx.font = '500 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
         ctx.fillStyle = TEXT_PRIMARY;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'bottom';
-        ctx.fillText(
-            tr('Наведите на модель · Курок / щипок — поставить', 'Aim at surface · Trigger / pinch to place', '瞄准表面 · 扳机或捏合放置'),
-            MARKUP_DOCK_W * 0.5,
-            MARKUP_DOCK_H - 36
-        );
+        ctx.fillText(truncateText(ctx, primaryHint, innerW), MARKUP_DOCK_W * 0.5, MARKUP_DOCK_H - 34);
         ctx.font = '400 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
         ctx.fillStyle = TEXT_SECONDARY;
         ctx.fillText(
-            tr('Сохраняется в список POI и экспорт JSON', 'Saved to POI list & Settings JSON export', '自动同步至兴趣点列表与 JSON 导出'),
+            tr('Сохраняется в Слои (POI) и экспорт GeoJSON', 'Saved to Layers (POI) & GeoJSON export', '自动同步至图层 (POI) 与 GeoJSON 导出'),
             MARKUP_DOCK_W * 0.5,
-            MARKUP_DOCK_H - 16
+            MARKUP_DOCK_H - 14
         );
 
         // Hover cursor dot on the markup palette.

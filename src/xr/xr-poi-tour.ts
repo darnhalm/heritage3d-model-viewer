@@ -905,6 +905,10 @@ export class XrPoiTour {
                 };
                 this.pois.push(poi);
 
+                // Polylines and polygons are rendered directly on the 3D surface by PoiShapeRenderer;
+                // skip spawning oversized numbered billboard circles on top of them.
+                if (shape) continue;
+
                 const canvas = document.createElement('canvas');
                 canvas.width = PIN_CANVAS_SIZE;
                 canvas.height = PIN_CANVAS_SIZE;
