@@ -2623,9 +2623,13 @@ export class TileManager {
         const result: Entity[] = [];
         if (!this.rootTile || this.disposed) return result;
         const walk = (tile: Tile) => {
-            if (tile.state === TILE_READY && tile.entity) {
-                result.push(tile.entity);
+            const hasGeometry = tile.state === TILE_READY && !!tile.entity && this.getTileMeshInstances(tile).length > 0;
+            if (hasGeometry) {
+                result.push(tile.entity!);
                 if (tile.refine !== 'ADD') return;
+            }
+            if (tile.externalRoot) {
+                walk(tile.externalRoot);
             }
             for (const child of tile.children) {
                 walk(child);

@@ -115,6 +115,7 @@ import { CreateDropBlocker, CreateDropHandler } from './drop-handler';
 import { hasExplicitEmbedParentOrigin, isTrustedViewerMessage, postToViewerParent, replyToViewerMessage } from './embed-messaging';
 import { parseEmbedSceneView, type EmbedSceneView } from './embed-scene-view';
 import { isGeoscanUrl, loadGeoscanTour, prepareGeoscanFile } from './geoscan';
+import { convertGeoscanVectorLayers, exportPoisToGeoscanGeoJson, importGeoscanGeoJsonText, type ExportablePoiEntry } from './geoscan-geojson';
 import { convertGeoscanTour, convertGeoscanCamera } from './geoscan-tour';
 import { cubeLutToStrip, floatsToHalf, parseCubeLut } from './hdr/cube-lut';
 import { HdrDisplay } from './hdr/display';
@@ -6077,6 +6078,113 @@ class Viewer {
         this.settingsService.exportViewerSettings();
     }
 
+    private getMetersPerSceneUnit(): number {
+        const unitScale = Number(this.observer.get('measure.unitScale') ?? 1);
+        return Number.isFinite(unitScale) && unitScale > 0 ? unitScale : 1;
+    }
+
+    /**
+     * Export POI tour viewpoints (`'tour'`) or vector markup layers (`'vector'`)
+     * to a Geoscan Cloud / QGIS compatible `.geojson` file (`EPSG:4326`).
+     *
+     * @param kind - `'tour'` for camera viewpoints (`Тур.geojson`), `'vector'` for shapes/points (`Слой.geojson`).
+     * @returns Number of exported features.
+     */
+    exportPoiGeoJson(kind: 'tour' | 'vector'): number {
+        let pois: ExportablePoiEntry[] = [];
+        try {
+            const parsed = JSON.parse(String(this.observer.get('poi.list') ?? '[]'));
+            if (Array.isArray(parsed)) pois = parsed as ExportablePoiEntry[];
+        } catch {
+            pois = [];
+        }
+        const sourceToWorld = this.tileManager ? this.tileManager.getSourceToWorldTransform() : null;
+        const localCoords = !!this.lastModelFile?.geoscanLocalCoordinates;
+        const metersPerUnit = this.getMetersPerSceneUnit();
+        const geojson = exportPoisToGeoscanGeoJson(pois, kind, sourceToWorld, localCoords, metersPerUnit);
+        let count = 0;
+        try {
+            count = (JSON.parse(geojson).features ?? []).length;
+        } catch {
+            count = 0;
+        }
+        if (count === 0) return 0;
+
+        const lang = this.observer.get('ui.language');
+        const basePrefix = kind === 'tour' ?
+            (lang === 'ru' ? 'Тур' : 'Tour') :
+            (lang === 'ru' ? 'Слой' : 'Layer');
+        const rawScene = String(this.lastModelFile?.filename ?? '').replace(/\.[^.]+$/, '').replace(/[^\p{L}\p{N}_-]+/gu, '_').slice(0, 40);
+        const filename = rawScene ? `${basePrefix}_${rawScene}.geojson` : `${basePrefix}.geojson`;
+
+        const blob = new Blob([geojson], { type: 'application/geo+json;charset=utf-8' });
+        const blobUrl = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = blobUrl;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+        return count;
+    }
+
+    /**
+     * Import a local `.geojson` file (Geoscan Cloud `Слой.geojson` / `Тур.geojson` or standard GIS GeoJSON)
+     * directly into the current scene's `poi.list`.
+     *
+     * @param text - Raw `.geojson` text content.
+     * @param fileName - Original file name used as default vector layer name.
+     * @returns Number of imported features and detected target subtab (`'tour' | 'vector'`).
+     */
+    importPoiGeoJson(text: string, fileName: string): { count: number; detectedType: 'tour' | 'vector' } {
+        const sourceToWorld = this.tileManager ? this.tileManager.getSourceToWorldTransform() : new Mat4();
+        const localCoords = !!this.lastModelFile?.geoscanLocalCoordinates;
+        const metersPerUnit = this.getMetersPerSceneUnit();
+        const ortho = this.tileManager?.orthoProfile ? {
+            profile: this.tileManager.orthoProfile,
+            center: this.tileManager.bounds.center,
+            localCoordinates: localCoords
+        } : undefined;
+        const { entries, detectedType } = importGeoscanGeoJsonText(
+            text,
+            fileName,
+            sourceToWorld,
+            localCoords,
+            metersPerUnit,
+            ortho
+        );
+        if (entries.length === 0) return { count: 0, detectedType };
+
+        let existing: ExportablePoiEntry[] = [];
+        try {
+            const parsed = JSON.parse(String(this.observer.get('poi.list') ?? '[]'));
+            if (Array.isArray(parsed)) existing = parsed as ExportablePoiEntry[];
+        } catch {
+            existing = [];
+        }
+        const combined = [...existing, ...entries];
+        let tourN = 0;
+        let vecN = 0;
+        const renumbered = combined.map((p) => {
+            if (p.trigger) return { ...p, number: 0 };
+            if (p.layerType === 'vector' || !!p.shape) return { ...p, number: ++vecN };
+            return { ...p, number: ++tourN };
+        });
+        this.observer.set('poi.list', JSON.stringify(renumbered));
+        this.observer.set('poi.subTab', detectedType === 'vector' ? 'layers' : 'tours');
+        this.renderNextFrame();
+        return { count: entries.length, detectedType };
+    }
+
+    setPoiLayerVisibility(layerName: string, visible: boolean) {
+        this.poiController?.setLayerVisibility(layerName, visible);
+    }
+
+    removePoiLayer(layerName: string) {
+        this.poiController?.removeLayer(layerName);
+    }
+
     /** Reset viewer settings (camera, skybox, light, etc.) to defaults. */
     /**
      * Помечает сцену как сплатовую перед сбросом умолчаний.
@@ -8486,27 +8594,46 @@ class Viewer {
     }
 
     private importGeoscanTour(url: string, manager: TileManager, signal: AbortSignal, localCoordinates = false) {
-        // A tour is optional: it must neither delay the first tiles nor invalidate a model.
+        // Tours and vector layers are optional: they must neither delay first tiles nor invalidate a model.
         loadGeoscanTour(url, this.observer.get('ui.language'), signal)
-        .then((points) => {
+        .then(({ points, vectorLayers }) => {
             if (this.tileManager !== manager || signal.aborted) return;
             const ortho = manager.orthoProfile ? {
                 profile: manager.orthoProfile,
                 center: manager.bounds.center,
                 localCoordinates
             } : undefined;
-            const imported = convertGeoscanTour(points, manager.getSourceToWorldTransform(), ortho);
+            const sourceToWorld = manager.getSourceToWorldTransform();
+            const importedTour = convertGeoscanTour(points, sourceToWorld, ortho).map(item => ({
+                ...item,
+                layerType: 'tour' as const
+            }));
+            const importedVectors = convertGeoscanVectorLayers(
+                vectorLayers,
+                sourceToWorld,
+                localCoordinates,
+                this.getMetersPerSceneUnit(),
+                ortho
+            );
+            const imported = [...importedTour, ...importedVectors];
+            if (!imported.length) return;
             const existing = JSON.parse(String(this.observer.get('poi.list') ?? '[]'));
             const ids = new Set(existing.map((point: { id: string }) => point.id));
             const added = imported.filter(point => !ids.has(point.id));
             if (!added.length) return;
             const combined = [...existing, ...added];
-            this.observer.set('poi.list', JSON.stringify(combined.map((point, i) => ({ ...point, number: i + 1 }))));
+            let tourN = 0;
+            let vecN = 0;
+            this.observer.set('poi.list', JSON.stringify(combined.map((point: ExportablePoiEntry) => {
+                if (point.trigger) return { ...point, number: 0 };
+                if (point.layerType === 'vector' || !!point.shape) return { ...point, number: ++vecN };
+                return { ...point, number: ++tourN };
+            })));
             this.renderNextFrame();
         })
         .catch((error) => {
             if (this.tileManager !== manager || signal.aborted) return;
-            console.warn('[Geoscan] Tour could not be loaded:', error);
+            console.warn('[Geoscan] Tour/layers could not be loaded:', error);
             this.observer.set('ui.warnings', [...this.observer.get('ui.warnings'), t('Could not load the Geoscan tour.', this.observer.get('ui.language'))]);
         });
     }

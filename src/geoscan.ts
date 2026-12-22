@@ -147,17 +147,47 @@ export async function prepareGeoscanFile(file: ViewerFile, lang: string, signal:
     };
 }
 
+export interface GeoscanVectorFeature {
+    id: string;
+    geometryType: 'Point' | 'LineString' | 'Polygon';
+    title: string;
+    description: string;
+    color: string;
+    visible: boolean;
+    coordinates: [number, number, number] | [number, number, number][];
+    lengthM?: number;
+    areaM2?: number;
+}
+
+export interface GeoscanVectorLayer {
+    id: string;
+    name: string;
+    color?: string;
+    features: GeoscanVectorFeature[];
+}
+
+export interface GeoscanAnnotationsResponse {
+    points: unknown[];
+    vectorLayers: GeoscanVectorLayer[];
+}
+
 /**
- * Read the presentation attached to the public project without delaying tile rendering.
+ * Read presentations and vector annotation layers attached to the public project without delaying tile rendering.
  * @param source - Stable URL including the selected model dataset.
  * @param lang - Interface language for failures.
  * @param signal - Cancels this read when the scene is replaced.
- * @returns Sanitized annotation data in the source geographic coordinate systems.
+ * @returns Sanitized tour points and vector layers in WGS 84 coordinates.
  */
-export async function loadGeoscanTour(source: string, lang: string, signal: AbortSignal): Promise<unknown> {
-    const response = await fetch(endpoint(source, 'tour', new URL(source).searchParams.get('dataset')), {
+export async function loadGeoscanTour(source: string, lang: string, signal: AbortSignal): Promise<GeoscanAnnotationsResponse> {
+    const url = endpoint(source, 'tour', new URL(source).searchParams.get('dataset'));
+    url.searchParams.set('layers', '1');
+    const response = await fetch(url, {
         signal, credentials: 'omit', cache: 'no-store'
     });
     if (!response.ok) throw await responseError(response, lang);
-    return (await response.json()).points;
+    const data = await response.json();
+    return {
+        points: Array.isArray(data?.points) ? data.points : [],
+        vectorLayers: Array.isArray(data?.vectorLayers) ? data.vectorLayers : []
+    };
 }

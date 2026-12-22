@@ -409,6 +409,7 @@ const observerData: ObserverData = {
         drawTool: 'pin',
         drawColor: '#ef4444',
         draftCount: 0,
+        subTab: 'tours',
         timeline: {
             fps: 30
         }

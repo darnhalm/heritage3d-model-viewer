@@ -449,3 +449,37 @@ test('resolves shared SITE links (/shared/sites/<uuid>/view) and reads child pro
     assert.equal(tileBinRes.status, 206);
     assert.deepEqual(new Uint8Array(await tileBinRes.arrayBuffer()), bytes.slice(0, 16));
 });
+
+test('reads non-presentation GeoJSON vector layers (Point, LineString, Polygon) when layers=1 is requested', async () => {
+    const vectorId = '11111111-2222-3333-4444-555555555555';
+    const vectorDataId = '66666666-7777-8888-9999-aaaaaaaaaaaa';
+    const vectorNdjson = [
+        JSON.stringify({ uid: 'p1', content: { type: 'Feature', geometry: { type: 'Point', coordinates: [38.2687, 34.5505, 406.05] }, properties: { ac_name: 'Точка', ac_color: '#57e042', ac_visibility: true } } }),
+        JSON.stringify({ uid: 'l1', content: { type: 'Feature', geometry: { type: 'LineString', coordinates: [[38.2687, 34.5505, 406.09], [38.2688, 34.5506, 406.05]] }, properties: { ac_name: 'Ломаная', ac_color: '#57e042', ac_length_meters: 4.116 } } }),
+        JSON.stringify({ uid: 'g1', content: { type: 'Feature', geometry: { type: 'Polygon', coordinates: [[[38.2687, 34.5505, 406.05], [38.2688, 34.5506, 406.04], [38.2686, 34.5507, 406.05], [38.2687, 34.5505, 406.05]]] }, properties: { ac_name: 'Полигон', ac_color: '#57e04266', ac_stroke_color: '#57e042', ac_area_square_meters: 5.735, ac_perimeter3d_meters: 10.018 } } })
+    ].join('\n');
+
+    const f = fixture({
+        datasets: [
+            { datasetUid: dataset, name: 'Model.3tz', visualData: { dataUid: data, type: 'CESIUM_TILES_3TZ', status: 'COMPLETED', sizeInBytes: bytes.length } },
+            { datasetUid: vectorId, name: 'Слой 1', properties: { name: 'Слой 1', isPresentation: false, color: '#57e042' }, sourceData: { type: 'GEOJSON' }, visualData: { dataUid: vectorDataId, type: null, status: 'COMPLETED' } }
+        ],
+        tourBody: vectorNdjson
+    });
+
+    const url = new URL(requestFor('tour').url);
+    url.searchParams.set('layers', '1');
+    const res = await f.handle(new Request(url, { headers: { origin } }));
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.deepEqual(body.points, []);
+    assert.equal(body.vectorLayers.length, 1);
+    assert.equal(body.vectorLayers[0].name, 'Слой 1');
+    assert.equal(body.vectorLayers[0].features.length, 3);
+    assert.equal(body.vectorLayers[0].features[0].geometryType, 'Point');
+    assert.equal(body.vectorLayers[0].features[1].geometryType, 'LineString');
+    assert.equal(body.vectorLayers[0].features[1].lengthM, 4.116);
+    assert.equal(body.vectorLayers[0].features[2].geometryType, 'Polygon');
+    assert.equal(body.vectorLayers[0].features[2].color, '#57e042');
+    assert.equal(body.vectorLayers[0].features[2].areaM2, 5.735);
+});

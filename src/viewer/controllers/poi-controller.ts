@@ -48,6 +48,8 @@ type PoiEntry = {
     position: [number, number, number];
     normal: [number, number, number];
     shape?: PoiShape;
+    layer?: string;
+    layerType?: 'tour' | 'vector';
 };
 
 type PoiControllerArgs = {
@@ -460,13 +462,25 @@ class PoiController {
         }
     }
 
+    private isVectorEntry(poi: PoiEntry): boolean {
+        return poi.layerType === 'vector' || !!poi.shape;
+    }
+
+    private getDefaultVectorLayerName(): string {
+        const lang = this.observer.get('ui.language');
+        return lang === 'ru' ? 'Слой 1' : (lang === 'zh' ? '图层 1' : 'Layer 1');
+    }
+
     private setPoiList(list: PoiEntry[]) {
-        // Тур нумеруется ТОЛЬКО по обычным точкам. Триггеры — отдельный тип
-        // (звукоизвлечение), в нумерацию/последовательность тура не входят.
+        // Тур нумеруется ТОЛЬКО по обычным точкам тура. Триггеры и векторные слои
+        // (линии/полигоны/метки слоя) не сбивают нумерацию и последовательность тура.
         let tourN = 0;
-        const renumbered = list.map(poi => (
-            poi.trigger ? { ...poi, number: 0 } : { ...poi, number: ++tourN }
-        ));
+        let vecN = 0;
+        const renumbered = list.map((poi) => {
+            if (poi.trigger) return { ...poi, number: 0 };
+            if (this.isVectorEntry(poi)) return { ...poi, number: ++vecN };
+            return { ...poi, number: ++tourN };
+        });
         const raw = JSON.stringify(renumbered);
         this.poiListCacheRaw = raw;
         this.poiListCache = renumbered;
@@ -686,14 +700,18 @@ class PoiController {
         const nextPoi: PoiEntry = {
             id: `poi-${Date.now()}-${nextNumber}`,
             number: nextNumber,
-            title: `POI ${nextNumber}`,
+            title: kind === 'polygon' ?
+                `${t('Area', this.observer.get('ui.language'))} ${nextNumber}` :
+                `${t('Line', this.observer.get('ui.language'))} ${nextNumber}`,
             color: hex,
             duration: DEFAULT_POI_DURATION_SECONDS,
             holdTime: DEFAULT_POI_HOLD_TIME_SECONDS,
             ...(camView ? { camera: camView } : {}),
             position: anchor.position,
             normal: anchor.normal,
-            shape
+            shape,
+            layer: this.getDefaultVectorLayerName(),
+            layerType: 'vector'
         };
         this.setActivePoi(nextPoi.id);
         this.setPoiList([...list, nextPoi]);
@@ -739,20 +757,40 @@ class PoiController {
         if (!placement) return false;
 
         const list = this.getPoiList();
-        const nextNumber = list.filter(p => !p.trigger).length + 1;
+        const isVectorTab = this.observer.get('poi.subTab') === 'layers';
+        const nextNumber = list.filter(p => !p.trigger && (isVectorTab ? this.isVectorEntry(p) : !this.isVectorEntry(p))).length + 1;
         const nextPoi: PoiEntry = {
             id: `poi-${Date.now()}-${nextNumber}`,
             number: nextNumber,
-            title: `POI ${nextNumber}`,
+            title: isVectorTab ? `${t('Point', this.observer.get('ui.language'))} ${nextNumber}` : `POI ${nextNumber}`,
             color: this.getDrawColor(),
             duration: DEFAULT_POI_DURATION_SECONDS,
             holdTime: DEFAULT_POI_HOLD_TIME_SECONDS,
             position: [placement.point.x, placement.point.y, placement.point.z],
-            normal: [placement.normal.x, placement.normal.y, placement.normal.z]
+            normal: [placement.normal.x, placement.normal.y, placement.normal.z],
+            ...(isVectorTab ? { layer: this.getDefaultVectorLayerName(), layerType: 'vector' as const } : { layerType: 'tour' as const })
         };
         this.setActivePoi(nextPoi.id);
         this.setPoiList([...list, nextPoi]);
         return true;
+    }
+
+    setLayerVisibility(layerName: string, visible: boolean) {
+        const updated = this.getPoiList().map((poi) => {
+            if (!this.isVectorEntry(poi)) return poi;
+            const name = poi.layer || this.getDefaultVectorLayerName();
+            return name === layerName ? { ...poi, visible } : poi;
+        });
+        this.setPoiList(updated);
+    }
+
+    removeLayer(layerName: string) {
+        const updated = this.getPoiList().filter((poi) => {
+            if (!this.isVectorEntry(poi)) return true;
+            const name = poi.layer || this.getDefaultVectorLayerName();
+            return name !== layerName;
+        });
+        this.setPoiList(updated);
     }
 
     private async movePoiTo(id: string, x: number, y: number) {
@@ -949,8 +987,8 @@ class PoiController {
     }
 
     focusNextPoi() {
-        // Туры/навигация пропускают точки-триггеры (они только для звукоизвлечения).
-        const list = this.getPoiList().filter(poi => !poi.trigger);
+        // Туры/навигация пропускают точки-триггеры и векторные слои.
+        const list = this.getPoiList().filter(poi => !poi.trigger && !this.isVectorEntry(poi));
         if (list.length === 0) return;
         const activeId = String(this.observer.get('poi.activeId') ?? '');
         const activeIndex = list.findIndex(poi => poi.id === activeId);
@@ -959,7 +997,7 @@ class PoiController {
     }
 
     focusPrevPoi() {
-        const list = this.getPoiList().filter(poi => !poi.trigger);
+        const list = this.getPoiList().filter(poi => !poi.trigger && !this.isVectorEntry(poi));
         if (list.length === 0) return;
         const activeId = String(this.observer.get('poi.activeId') ?? '');
         const activeIndex = list.findIndex(poi => poi.id === activeId);
@@ -1097,17 +1135,18 @@ class PoiController {
             // Триггер-точки показывают короткое имя (его интерпретирует хост —
             // в нашем случае это нота), обычные точки — номер.
             const hasShortName = !!(poi.trigger && poi.systemName);
-            // Обычные точки — номер тура; триггеры — короткое имя (ноту), без номера.
+            // Обычные точки — номер тура; триггеры — короткое имя; векторные слои — компактный символ.
+            const isVector = this.isVectorEntry(poi);
             marker.textContent = hasShortName ?
                 String(poi.systemName) :
-                (poi.trigger ? '♪' : String(poi.number));
+                (poi.trigger ? '♪' : (isVector ? (poi.shape?.kind === 'polygon' ? '⬠' : (poi.shape?.kind === 'stroke' ? '╱' : '•')) : String(poi.number)));
             marker.classList.toggle('poi-marker-trigger', !!poi.trigger);
             marker.style.cursor = editEnabled ? 'grab' : 'default';
             marker.style.backgroundColor = poi.color || '#111111';
             marker.classList.toggle('poi-marker-pulse', pulseActive && (!this.pulsePoiId || this.pulsePoiId === poi.id));
 
             const screen = worldToScreen(new Vec3(poi.position[0], poi.position[1], poi.position[2]));
-            const visible = screen.z > 0 && (editEnabled || poi.visible !== false);
+            const visible = screen.z > 0 && (isVector ? poi.visible !== false : (editEnabled || poi.visible !== false));
             this.poiScreenPositions.set(poi.id, { x: screen.x, y: screen.y, visible });
             marker.style.display = visible ? 'flex' : 'none';
             if (visible) {

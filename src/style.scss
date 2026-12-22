@@ -6225,6 +6225,105 @@ $panel-focus-shadow: 0 0 7px 1px rgba(var(--theme-glow-rgb), 0.18) !important;
     pointer-events: none;
 }
 
+.poi-subtabs {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 4px;
+    margin-bottom: 8px;
+}
+
+.poi-subtab-btn {
+    padding: 6px 8px;
+    border-radius: 5px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--text-secondary, #a8adb8);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+
+    &:hover {
+        background: rgba(255, 255, 255, 0.09);
+        color: var(--text-primary, #f0f2f5);
+    }
+
+    &.active {
+        background: var(--theme-primary, #ff3300);
+        border-color: var(--theme-primary, #ff3300);
+        color: #ffffff;
+    }
+}
+
+.poi-geojson-actions {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 4px;
+    padding-top: 2px;
+
+    .poi-markup-action-btn:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+    }
+}
+
+.poi-vector-layer-group {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-bottom: 8px;
+}
+
+.poi-vector-layer-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 5px 8px;
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.poi-vector-layer-name {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-primary, #e6e8ec);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.poi-vector-layer-controls {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+.poi-vector-layer-icon-btn {
+    width: 22px;
+    height: 22px;
+    border-radius: 4px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--text-primary, #e6e8ec);
+    font-size: 11px;
+    line-height: 1;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+
+    &:hover {
+        background: rgba(255, 255, 255, 0.12);
+    }
+
+    &.muted {
+        opacity: 0.45;
+    }
+}
+
 .poi-markup-toolbar {
     display: flex;
     flex-direction: column;

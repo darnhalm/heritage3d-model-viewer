@@ -86,6 +86,9 @@ type PoiItem = {
     animFps?: number;
     camera?: unknown;
     shape?: PoiShape;
+    visible?: boolean;
+    layer?: string;
+    layerType?: 'tour' | 'vector';
 };
 
 type SceneCameraOption = {
@@ -123,6 +126,10 @@ type ViewerApi = {
     updatePoiTitle?: (id: string, value: string) => void;
     finishPoiShape?: () => void;
     cancelPoiShape?: () => void;
+    exportPoiGeoJson?: (kind: 'tour' | 'vector') => number;
+    importPoiGeoJson?: (text: string, fileName: string) => { count: number; detectedType: 'tour' | 'vector' };
+    setPoiLayerVisibility?: (layerName: string, visible: boolean) => void;
+    removePoiLayer?: (layerName: string) => void;
     updatePoiColor?: (id: string, hexColor: string) => void;
     updatePoiDescription?: (id: string, value: string) => void;
     capturePoiCameraView?: (id: string) => void;
@@ -244,7 +251,10 @@ const parsePoiList = (raw: string | undefined): PoiItem[] => parseJsonArray<PoiI
         animTo: typeof candidate.animTo === 'number' ? candidate.animTo : undefined,
         animFps: typeof candidate.animFps === 'number' ? candidate.animFps : undefined,
         camera: candidate.camera,
-        shape: parsePoiShape(candidate.shape) ?? undefined
+        shape: parsePoiShape(candidate.shape) ?? undefined,
+        visible: typeof candidate.visible === 'boolean' ? candidate.visible : undefined,
+        layer: typeof candidate.layer === 'string' ? candidate.layer : undefined,
+        layerType: candidate.layerType === 'vector' || candidate.layerType === 'tour' ? candidate.layerType : undefined
     };
 });
 
@@ -1704,6 +1714,17 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
         this.previousAlignmentVisibilitySaved = false;
     };
 
+    private geoJsonInputRef = React.createRef<HTMLInputElement>();
+
+    private handleGeoJsonImportChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+        const file = event.target.files?.[0];
+        event.target.value = '';
+        if (!file) return;
+        file.text().then((text) => {
+            getViewer()?.importPoiGeoJson?.(text, file.name);
+        }).catch(() => {});
+    };
+
     render() {
         const { tab, draggingPoiId, dragOverPoiId, dragX, dragY } = this.state;
         const { observerData, setProperty } = this.props;
@@ -1789,7 +1810,6 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
         };
         const poiList = parsePoiList(observerData?.poi?.list);
         const draggedPoi = poiList.find(poi => String(poi.id) === draggingPoiId) ?? null;
-        const visiblePoiList = draggingPoiId ? poiList.filter(poi => String(poi.id) !== draggingPoiId) : poiList;
         const materialRenderCategories = observerData?.scene?.hasGsplat ? [] : renderModeCategories(
             new Set(parseStringArray(observerData?.scene?.materialChannelsWithTextures)),
             observerData?.debug?.withTextureOnly ?? false,
@@ -2377,38 +2397,89 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
                         </Container>
                     )}
                     {tab === 'poi' && (() => {
-                        const drawTool: PoiDrawTool = observerData?.poi?.drawTool === 'stroke' || observerData?.poi?.drawTool === 'polygon' ?
-                            observerData.poi.drawTool :
-                            'pin';
+                        const subTab: 'tours' | 'layers' = observerData?.poi?.subTab === 'layers' ? 'layers' : 'tours';
+                        const isVectorItem = (item: PoiItem) => item.layerType === 'vector' || !!item.shape;
+                        const tourPois = poiList.filter(p => !isVectorItem(p));
+                        const vectorPois = poiList.filter(isVectorItem);
+                        const visibleTourPois = draggingPoiId ? tourPois.filter(p => String(p.id) !== draggingPoiId) : tourPois;
+
+                        const drawTool: PoiDrawTool = subTab === 'tours' ?
+                            'pin' :
+                            (observerData?.poi?.drawTool === 'stroke' || observerData?.poi?.drawTool === 'polygon' ?
+                                observerData.poi.drawTool :
+                                'pin');
                         const drawColor = String(observerData?.poi?.drawColor || DEFAULT_MARKUP_COLOR);
                         const draftCount = Number(observerData?.poi?.draftCount ?? 0);
-                        const toolHint = drawTool === 'stroke' ?
-                            t('Hold left mouse button and draw a contour on the surface.', lang) :
-                            (drawTool === 'polygon' ?
-                                t('Click points to outline an area. Double-click or press Enter to close.', lang) :
-                                t('Click on the model surface to place a POI.', lang));
+                        const toolHint = subTab === 'tours' ?
+                            t('Click on the model surface to place a POI.', lang) :
+                            (drawTool === 'stroke' ?
+                                t('Hold left mouse button and draw a contour on the surface.', lang) :
+                                (drawTool === 'polygon' ?
+                                    t('Click points to outline an area. Double-click or press Enter to close.', lang) :
+                                    t('Click on the model surface to place a layer point.', lang)));
                         const presetTitle = (preset: typeof POI_MARKUP_COLORS[number]) => (
                             lang === 'ru' ? preset.ru : (lang === 'zh' ? preset.zh : preset.en)
                         );
+                        const defaultLayerName = lang === 'ru' ? 'Слой 1' : (lang === 'zh' ? '图层 1' : 'Layer 1');
+                        const vectorGroups = new Map<string, PoiItem[]>();
+                        vectorPois.forEach((item) => {
+                            const key = item.layer || defaultLayerName;
+                            const bucket = vectorGroups.get(key) ?? [];
+                            bucket.push(item);
+                            vectorGroups.set(key, bucket);
+                        });
+
+                        const switchSubTab = (next: 'tours' | 'layers') => {
+                            setProperty('poi.subTab', next);
+                            if (next === 'tours') {
+                                setProperty('poi.drawTool', 'pin');
+                            }
+                        };
+
                         return (
                             <Container id='poi-panel' class='tab-panel'>
+                                <input
+                                    ref={this.geoJsonInputRef}
+                                    type='file'
+                                    accept='.geojson,.json,application/geo+json,application/json'
+                                    style={{ display: 'none' }}
+                                    onChange={this.handleGeoJsonImportChange}
+                                />
+                                <div className='poi-subtabs'>
+                                    <button
+                                        type='button'
+                                        className={`poi-subtab-btn${subTab === 'tours' ? ' active' : ''}`}
+                                        onClick={() => switchSubTab('tours')}
+                                    >
+                                        {`${t('Tours', lang)} (${tourPois.length})`}
+                                    </button>
+                                    <button
+                                        type='button'
+                                        className={`poi-subtab-btn${subTab === 'layers' ? ' active' : ''}`}
+                                        onClick={() => switchSubTab('layers')}
+                                    >
+                                        {`${t('Layers', lang)} (${vectorPois.length})`}
+                                    </button>
+                                </div>
                                 <div className='poi-markup-toolbar'>
-                                    <div className='poi-markup-tools'>
-                                        {([
-                                            { id: 'pin' as PoiDrawTool, label: t('Pin', lang) },
-                                            { id: 'stroke' as PoiDrawTool, label: t('Draw', lang) },
-                                            { id: 'polygon' as PoiDrawTool, label: t('Area', lang) }
-                                        ]).map(item => (
-                                            <button
-                                                key={item.id}
-                                                type='button'
-                                                className={`poi-markup-tool-btn${drawTool === item.id ? ' active' : ''}`}
-                                                onClick={() => setProperty('poi.drawTool', item.id)}
-                                            >
-                                                {item.label}
-                                            </button>
-                                        ))}
-                                    </div>
+                                    {subTab === 'layers' && (
+                                        <div className='poi-markup-tools'>
+                                            {([
+                                                { id: 'pin' as PoiDrawTool, label: t('Point', lang) },
+                                                { id: 'stroke' as PoiDrawTool, label: t('Line', lang) },
+                                                { id: 'polygon' as PoiDrawTool, label: t('Area', lang) }
+                                            ]).map(item => (
+                                                <button
+                                                    key={item.id}
+                                                    type='button'
+                                                    className={`poi-markup-tool-btn${drawTool === item.id ? ' active' : ''}`}
+                                                    onClick={() => setProperty('poi.drawTool', item.id)}
+                                                >
+                                                    {item.label}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    )}
                                     <div className='poi-markup-colors'>
                                         {POI_MARKUP_COLORS.map(preset => (
                                             <button
@@ -2421,7 +2492,7 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
                                             />
                                         ))}
                                     </div>
-                                    {drawTool === 'polygon' && draftCount > 0 && (
+                                    {subTab === 'layers' && drawTool === 'polygon' && draftCount > 0 && (
                                         <div className='poi-markup-draft-actions'>
                                             {draftCount >= 3 && (
                                                 <button
@@ -2441,230 +2512,322 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
                                             </button>
                                         </div>
                                     )}
+                                    <div className='poi-geojson-actions'>
+                                        <button
+                                            type='button'
+                                            className='poi-markup-action-btn'
+                                            onClick={() => this.geoJsonInputRef.current?.click()}
+                                        >
+                                            {t('Import GeoJSON', lang)}
+                                        </button>
+                                        <button
+                                            type='button'
+                                            className='poi-markup-action-btn'
+                                            disabled={(subTab === 'tours' ? tourPois.length : vectorPois.length) === 0}
+                                            onClick={() => getViewer()?.exportPoiGeoJson?.(subTab === 'tours' ? 'tour' : 'vector')}
+                                        >
+                                            {t('Export GeoJSON', lang)}
+                                        </button>
+                                    </div>
                                 </div>
                                 <div className='materials-layer-inline-hint'>{toolHint}</div>
-                                <div className='poi-list'>
-                                    {poiList.length === 0 && (
-                                        <div className='materials-layer-inline-hint'>{t('No POIs yet.', lang)}</div>
-                                    )}
-                                    {visiblePoiList.map(poi => (
-                                        <React.Fragment key={String(poi.id)}>
-                                            {draggingPoiId && dragOverPoiId === String(poi.id) && <div className='poi-list-placeholder' />}
-                                            <div
-                                                className={`poi-list-item${dragOverPoiId === String(poi.id) ? ' poi-list-item-drop-target' : ''}${activePoiCardId === String(poi.id) ? ' poi-list-item-active' : ''}`}
-                                                data-poi-id={String(poi.id)}
-                                                onClick={() => this.handlePoiCardClick(String(poi.id))}
-                                            >
-                                                <div className='poi-list-row'>
-                                                    <div
-                                                        className='poi-list-drag-handle'
-                                                        onMouseDown={event => this.handlePoiPointerDown(String(poi.id), event)}
-                                                    />
-                                                    <div
-                                                        className='poi-list-badge'
-                                                        style={{
-                                                            backgroundColor: poi.color || '#111111'
-                                                        }}
-                                                    >
-                                                        {poi.number}
-                                                    </div>
-                                                    <TextInput
-                                                        class='poi-list-input'
-                                                        value={String(poi.title ?? `POI ${poi.number}`)}
-                                                        onChange={(value: string) => getViewer()?.updatePoiTitle?.(String(poi.id), value)}
-                                                    />
-                                                </div>
-                                                {poi.shape && (
-                                                    <div className='poi-shape-badge'>
-                                                        <span className='poi-shape-badge-kind'>
-                                                            {poi.shape.kind === 'polygon' ? t('Area', lang) : t('Draw', lang)}
+                                {subTab === 'layers' ? (
+                                    <div className='poi-list'>
+                                        {vectorPois.length === 0 && (
+                                            <div className='materials-layer-inline-hint'>{t('No vector layers yet.', lang)}</div>
+                                        )}
+                                        {[...vectorGroups.entries()].map(([layerName, items]) => {
+                                            const anyVisible = items.some(it => it.visible !== false);
+                                            return (
+                                                <div key={layerName} className='poi-vector-layer-group'>
+                                                    <div className='poi-vector-layer-header'>
+                                                        <span className='poi-vector-layer-name' title={layerName}>
+                                                            {`${layerName} (${items.length})`}
                                                         </span>
-                                                        <span className='poi-shape-badge-metrics'>
-                                                            {formatShapeSummary(poi.shape, String(lang ?? 'en'))}
-                                                        </span>
-                                                    </div>
-                                                )}
-                                                <div className='poi-trigger-row' style={{ display: 'flex', alignItems: 'center', gap: '8px', margin: '6px 0' }}>
-                                                    <Toggle
-                                                        label={t('Trigger', lang)}
-                                                        value={!!poi.trigger}
-                                                        setProperty={(value: boolean) => getViewer()?.updatePoiTrigger?.(String(poi.id), value)}
-                                                    />
-                                                    {poi.trigger ? (
-                                                        <TextInput
-                                                            class='poi-list-input'
-                                                            placeholder={t('Short name', lang)}
-                                                            value={String(poi.systemName ?? '')}
-                                                            onChange={(value: string) => getViewer()?.updatePoiSystemName?.(String(poi.id), value)}
-                                                        />
-                                                    ) : null}
-                                                </div>
-                                                {poi.trigger ? (
-                                                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4, margin: '4px 0 6px' }}>
-                                                        {animTracks.length > 0 ? (
-                                                            <SelectInput
-                                                                class='poi-list-animation-select'
-                                                                type='string'
-                                                                options={[
-                                                                    { v: '', t: `— ${t('Anim clip', lang)} —` },
-                                                                    ...animTracks.map((clip: string) => ({ v: clip, t: clip }))
-                                                                ]}
-                                                                value={poi.animClip ?? ''}
-                                                                onChange={(value: unknown) => getViewer()?.updatePoiAnimClip?.(String(poi.id), String(value ?? ''))}
-                                                            />
-                                                        ) : (
-                                                            <TextInput
-                                                                class='poi-list-input'
-                                                                placeholder={t('Anim clip', lang)}
-                                                                value={String(poi.animClip ?? '')}
-                                                                onChange={(value: string) => getViewer()?.updatePoiAnimClip?.(String(poi.id), value)}
-                                                            />
-                                                        )}
-                                                        <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
-                                                            <NumericInput
-                                                                class='poi-list-animation-number'
-                                                                placeholder={t('From', lang)}
-                                                                value={poi.animFrom ?? null}
-                                                                min={0}
-                                                                step={1}
-                                                                precision={0}
-                                                                allowNull
-                                                                hideSlider
-                                                                width={60}
-                                                                onChange={(value: unknown) => {
-                                                                    const v = value === null || value === '' ? null : Number(value);
-                                                                    getViewer()?.updatePoiAnimFrom?.(String(poi.id), v);
-                                                                }}
-                                                            />
-                                                            <span style={{ fontSize: 10, opacity: 0.6 }}>–</span>
-                                                            <NumericInput
-                                                                class='poi-list-animation-number'
-                                                                placeholder={t('To', lang)}
-                                                                value={poi.animTo ?? null}
-                                                                min={0}
-                                                                step={1}
-                                                                precision={0}
-                                                                allowNull
-                                                                hideSlider
-                                                                width={60}
-                                                                onChange={(value: unknown) => {
-                                                                    const v = value === null || value === '' ? null : Number(value);
-                                                                    getViewer()?.updatePoiAnimTo?.(String(poi.id), v);
-                                                                }}
-                                                            />
-                                                            <span style={{ fontSize: 10, opacity: 0.6 }}>fps</span>
-                                                            <NumericInput
-                                                                class='poi-list-animation-number'
-                                                                placeholder='24'
-                                                                value={poi.animFps ?? null}
-                                                                min={1}
-                                                                step={1}
-                                                                precision={0}
-                                                                allowNull
-                                                                hideSlider
-                                                                width={44}
-                                                                onChange={(value: unknown) => {
-                                                                    const v = value === null || value === '' ? null : Number(value);
-                                                                    getViewer()?.updatePoiAnimFps?.(String(poi.id), v);
-                                                                }}
-                                                            />
+                                                        <div className='poi-vector-layer-controls'>
+                                                            <button
+                                                                type='button'
+                                                                className={`poi-vector-layer-icon-btn${anyVisible ? '' : ' muted'}`}
+                                                                title={anyVisible ? t('Hide layer', lang) : t('Show layer', lang)}
+                                                                onClick={() => getViewer()?.setPoiLayerVisibility?.(layerName, !anyVisible)}
+                                                            >
+                                                                {anyVisible ? '👁' : '◌'}
+                                                            </button>
+                                                            <button
+                                                                type='button'
+                                                                className='poi-vector-layer-icon-btn'
+                                                                title={t('Delete', lang)}
+                                                                onClick={() => getViewer()?.removePoiLayer?.(layerName)}
+                                                            >
+                                                                ✕
+                                                            </button>
                                                         </div>
                                                     </div>
-                                                ) : null}
-                                                <ColorPickerControl
-                                                    label={t('Color', lang)}
-                                                    value={hexToArr(poi.color)}
-                                                    setProperty={(value: number[]) => getViewer()?.updatePoiColor?.(String(poi.id), arrToHex(value))}
-                                                />
-                                                {!poi.trigger && (
-                                                    <details className='poi-description-field' onClick={event => event.stopPropagation()}>
-                                                        <summary>{t('Description', lang)}</summary>
-                                                        <TextAreaInput
-                                                            class='poi-list-description'
-                                                            value={String(poi.description ?? '')}
-                                                            placeholder={t('Description', lang)}
-                                                            resizable='vertical'
-                                                            onChange={(value: unknown) => getViewer()?.updatePoiDescription?.(String(poi.id), String(value ?? '').slice(0, 636))}
-                                                        />
-                                                    </details>
-                                                )}
-                                                {!poi.trigger && (
-                                                    <div className='poi-list-actions poi-list-actions-secondary'>
+                                                    {items.map(poi => (
                                                         <div
-                                                            className='poi-list-secondary-action'
-                                                            title={t(poi.camera ? 'Retake View' : 'Capture View', lang)}
+                                                            key={String(poi.id)}
+                                                            className={`poi-list-item${activePoiCardId === String(poi.id) ? ' poi-list-item-active' : ''}`}
+                                                            data-poi-id={String(poi.id)}
+                                                            onClick={() => this.handlePoiCardClick(String(poi.id))}
                                                         >
-                                                            <Button
-                                                                class={[
-                                                                    'poi-list-secondary-button',
-                                                                    poi.camera ? 'poi-list-secondary-button-retake-view' : 'poi-list-secondary-button-capture-view',
-                                                                    ...(poi.camera ? ['is-saved'] : [])
-                                                                ]}
-                                                                text={t(poi.camera ? 'Retake View' : 'Capture View', lang)}
-                                                                onClick={() => getViewer()?.capturePoiCameraView?.(String(poi.id))}
-                                                            />
-                                                        </div>
-                                                        {poi.camera ? (
-                                                            <div className='poi-list-secondary-action' title={t('Delete View', lang)}>
+                                                            <div className='poi-list-row'>
+                                                                <div
+                                                                    className='poi-list-badge'
+                                                                    style={{ backgroundColor: poi.color || '#22c55e' }}
+                                                                >
+                                                                    {poi.shape?.kind === 'polygon' ? '⬠' : (poi.shape?.kind === 'stroke' ? '╱' : '•')}
+                                                                </div>
+                                                                <TextInput
+                                                                    class='poi-list-input'
+                                                                    value={String(poi.title ?? `${t('Point', lang)} ${poi.number}`)}
+                                                                    onChange={(value: string) => getViewer()?.updatePoiTitle?.(String(poi.id), value)}
+                                                                />
                                                                 <Button
-                                                                    class={['poi-list-secondary-button', 'poi-list-secondary-button-delete-view']}
-                                                                    text={t('Delete View', lang)}
-                                                                    onClick={() => getViewer()?.clearPoiCameraView?.(String(poi.id))}
+                                                                    class='poi-list-delete'
+                                                                    text=''
+                                                                    onClick={() => getViewer()?.removePoi?.(String(poi.id))}
                                                                 />
                                                             </div>
-                                                        ) : null}
+                                                            {poi.shape && (
+                                                                <div className='poi-shape-badge'>
+                                                                    <span className='poi-shape-badge-kind'>
+                                                                        {poi.shape.kind === 'polygon' ? t('Area', lang) : t('Line', lang)}
+                                                                    </span>
+                                                                    <span className='poi-shape-badge-metrics'>
+                                                                        {formatShapeSummary(poi.shape, String(lang ?? 'en'))}
+                                                                    </span>
+                                                                </div>
+                                                            )}
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                ) : (
+                                    <div className='poi-list'>
+                                        {tourPois.length === 0 && (
+                                            <div className='materials-layer-inline-hint'>{t('No POIs yet.', lang)}</div>
+                                        )}
+                                        {visibleTourPois.map(poi => (
+                                            <React.Fragment key={String(poi.id)}>
+                                                {draggingPoiId && dragOverPoiId === String(poi.id) && <div className='poi-list-placeholder' />}
+                                                <div
+                                                    className={`poi-list-item${dragOverPoiId === String(poi.id) ? ' poi-list-item-drop-target' : ''}${activePoiCardId === String(poi.id) ? ' poi-list-item-active' : ''}`}
+                                                    data-poi-id={String(poi.id)}
+                                                    onClick={() => this.handlePoiCardClick(String(poi.id))}
+                                                >
+                                                    <div className='poi-list-row'>
+                                                        <div
+                                                            className='poi-list-drag-handle'
+                                                            onMouseDown={event => this.handlePoiPointerDown(String(poi.id), event)}
+                                                        />
+                                                        <div
+                                                            className='poi-list-badge'
+                                                            style={{
+                                                                backgroundColor: poi.color || '#111111'
+                                                            }}
+                                                        >
+                                                            {poi.number}
+                                                        </div>
+                                                        <TextInput
+                                                            class='poi-list-input'
+                                                            value={String(poi.title ?? `POI ${poi.number}`)}
+                                                            onChange={(value: string) => getViewer()?.updatePoiTitle?.(String(poi.id), value)}
+                                                        />
                                                     </div>
-                                                )}
-                                                <div className='poi-list-actions'>
-                                                    {!poi.trigger && (
-                                                        <div className='poi-list-sliders' style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                                                            <div className='poi-list-duration'>
-                                                                <span title={t('Transition', lang)} style={{ width: 24, display: 'inline-block', textAlign: 'center' }}>
-                                                                    <img src='static/icons/poi-transition.svg' alt='' className='poi-list-duration-icon' style={{ margin: 0 }} />
-                                                                </span>
-                                                                <div style={{ position: 'relative', width: 120 }}>
-                                                                    <div id={`poi-progress-transition-${String(poi.id)}`} className='poi-progress-transition' style={{ position: 'absolute', top: 0, left: 0, height: '100%', width: '0%', pointerEvents: 'none', borderRadius: 2 }} />
-                                                                    <NakedSlider
-                                                                        class='poi-list-duration-slider'
-                                                                        width={120}
-                                                                        precision={1}
-                                                                        min={0}
-                                                                        max={10}
-                                                                        value={Number.isFinite(Number(poi.duration)) ? Number(poi.duration) : DEFAULT_POI_DURATION_SECONDS}
-                                                                        setProperty={(value: number) => getViewer()?.updatePoiDuration?.(String(poi.id), value)}
-                                                                    />
-                                                                </div>
-                                                            </div>
-                                                            <div className='poi-list-duration'>
-                                                                <span title={t('Hold time', lang)} style={{ width: 24, display: 'inline-block', textAlign: 'center' }}>
-                                                                    <img src='static/icons/poi-duration.svg' alt='' className='poi-list-duration-icon' style={{ margin: 0 }} />
-                                                                </span>
-                                                                <div style={{ position: 'relative', width: 120 }}>
-                                                                    <div id={`poi-progress-hold-${String(poi.id)}`} className='poi-progress-hold' style={{ position: 'absolute', top: 0, left: 0, height: '100%', width: '0%', pointerEvents: 'none', borderRadius: 2 }} />
-                                                                    <NakedSlider
-                                                                        class='poi-list-duration-slider'
-                                                                        width={120}
-                                                                        precision={1}
-                                                                        min={0}
-                                                                        max={60}
-                                                                        value={Number.isFinite(Number(poi.holdTime)) ? Number(poi.holdTime) : DEFAULT_POI_HOLD_TIME_SECONDS}
-                                                                        setProperty={(value: number) => getViewer()?.updatePoiHoldTime?.(String(poi.id), value)}
-                                                                    />
-                                                                </div>
-                                                            </div>
+                                                    {poi.shape && (
+                                                        <div className='poi-shape-badge'>
+                                                            <span className='poi-shape-badge-kind'>
+                                                                {poi.shape.kind === 'polygon' ? t('Area', lang) : t('Draw', lang)}
+                                                            </span>
+                                                            <span className='poi-shape-badge-metrics'>
+                                                                {formatShapeSummary(poi.shape, String(lang ?? 'en'))}
+                                                            </span>
                                                         </div>
                                                     )}
-                                                    <Button
-                                                        class='poi-list-delete'
-                                                        text=''
-                                                        onClick={() => getViewer()?.removePoi?.(String(poi.id))}
+                                                    <div className='poi-trigger-row' style={{ display: 'flex', alignItems: 'center', gap: '8px', margin: '6px 0' }}>
+                                                        <Toggle
+                                                            label={t('Trigger', lang)}
+                                                            value={!!poi.trigger}
+                                                            setProperty={(value: boolean) => getViewer()?.updatePoiTrigger?.(String(poi.id), value)}
+                                                        />
+                                                        {poi.trigger ? (
+                                                            <TextInput
+                                                                class='poi-list-input'
+                                                                placeholder={t('Short name', lang)}
+                                                                value={String(poi.systemName ?? '')}
+                                                                onChange={(value: string) => getViewer()?.updatePoiSystemName?.(String(poi.id), value)}
+                                                            />
+                                                        ) : null}
+                                                    </div>
+                                                    {poi.trigger ? (
+                                                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, margin: '4px 0 6px' }}>
+                                                            {animTracks.length > 0 ? (
+                                                                <SelectInput
+                                                                    class='poi-list-animation-select'
+                                                                    type='string'
+                                                                    options={[
+                                                                        { v: '', t: `— ${t('Anim clip', lang)} —` },
+                                                                        ...animTracks.map((clip: string) => ({ v: clip, t: clip }))
+                                                                    ]}
+                                                                    value={poi.animClip ?? ''}
+                                                                    onChange={(value: unknown) => getViewer()?.updatePoiAnimClip?.(String(poi.id), String(value ?? ''))}
+                                                                />
+                                                            ) : (
+                                                                <TextInput
+                                                                    class='poi-list-input'
+                                                                    placeholder={t('Anim clip', lang)}
+                                                                    value={String(poi.animClip ?? '')}
+                                                                    onChange={(value: string) => getViewer()?.updatePoiAnimClip?.(String(poi.id), value)}
+                                                                />
+                                                            )}
+                                                            <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                                                                <NumericInput
+                                                                    class='poi-list-animation-number'
+                                                                    placeholder={t('From', lang)}
+                                                                    value={poi.animFrom ?? null}
+                                                                    min={0}
+                                                                    step={1}
+                                                                    precision={0}
+                                                                    allowNull
+                                                                    hideSlider
+                                                                    width={60}
+                                                                    onChange={(value: unknown) => {
+                                                                        const v = value === null || value === '' ? null : Number(value);
+                                                                        getViewer()?.updatePoiAnimFrom?.(String(poi.id), v);
+                                                                    }}
+                                                                />
+                                                                <span style={{ fontSize: 10, opacity: 0.6 }}>–</span>
+                                                                <NumericInput
+                                                                    class='poi-list-animation-number'
+                                                                    placeholder={t('To', lang)}
+                                                                    value={poi.animTo ?? null}
+                                                                    min={0}
+                                                                    step={1}
+                                                                    precision={0}
+                                                                    allowNull
+                                                                    hideSlider
+                                                                    width={60}
+                                                                    onChange={(value: unknown) => {
+                                                                        const v = value === null || value === '' ? null : Number(value);
+                                                                        getViewer()?.updatePoiAnimTo?.(String(poi.id), v);
+                                                                    }}
+                                                                />
+                                                                <span style={{ fontSize: 10, opacity: 0.6 }}>fps</span>
+                                                                <NumericInput
+                                                                    class='poi-list-animation-number'
+                                                                    placeholder='24'
+                                                                    value={poi.animFps ?? null}
+                                                                    min={1}
+                                                                    step={1}
+                                                                    precision={0}
+                                                                    allowNull
+                                                                    hideSlider
+                                                                    width={44}
+                                                                    onChange={(value: unknown) => {
+                                                                        const v = value === null || value === '' ? null : Number(value);
+                                                                        getViewer()?.updatePoiAnimFps?.(String(poi.id), v);
+                                                                    }}
+                                                                />
+                                                            </div>
+                                                        </div>
+                                                    ) : null}
+                                                    <ColorPickerControl
+                                                        label={t('Color', lang)}
+                                                        value={hexToArr(poi.color)}
+                                                        setProperty={(value: number[]) => getViewer()?.updatePoiColor?.(String(poi.id), arrToHex(value))}
                                                     />
+                                                    {!poi.trigger && (
+                                                        <details className='poi-description-field' onClick={event => event.stopPropagation()}>
+                                                            <summary>{t('Description', lang)}</summary>
+                                                            <TextAreaInput
+                                                                class='poi-list-description'
+                                                                value={String(poi.description ?? '')}
+                                                                placeholder={t('Description', lang)}
+                                                                resizable='vertical'
+                                                                onChange={(value: unknown) => getViewer()?.updatePoiDescription?.(String(poi.id), String(value ?? '').slice(0, 636))}
+                                                            />
+                                                        </details>
+                                                    )}
+                                                    {!poi.trigger && (
+                                                        <div className='poi-list-actions poi-list-actions-secondary'>
+                                                            <div
+                                                                className='poi-list-secondary-action'
+                                                                title={t(poi.camera ? 'Retake View' : 'Capture View', lang)}
+                                                            >
+                                                                <Button
+                                                                    class={[
+                                                                        'poi-list-secondary-button',
+                                                                        poi.camera ? 'poi-list-secondary-button-retake-view' : 'poi-list-secondary-button-capture-view',
+                                                                        ...(poi.camera ? ['is-saved'] : [])
+                                                                    ]}
+                                                                    text={t(poi.camera ? 'Retake View' : 'Capture View', lang)}
+                                                                    onClick={() => getViewer()?.capturePoiCameraView?.(String(poi.id))}
+                                                                />
+                                                            </div>
+                                                            {poi.camera ? (
+                                                                <div className='poi-list-secondary-action' title={t('Delete View', lang)}>
+                                                                    <Button
+                                                                        class={['poi-list-secondary-button', 'poi-list-secondary-button-delete-view']}
+                                                                        text={t('Delete View', lang)}
+                                                                        onClick={() => getViewer()?.clearPoiCameraView?.(String(poi.id))}
+                                                                    />
+                                                                </div>
+                                                            ) : null}
+                                                        </div>
+                                                    )}
+                                                    <div className='poi-list-actions'>
+                                                        {!poi.trigger && (
+                                                            <div className='poi-list-sliders' style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                                                                <div className='poi-list-duration'>
+                                                                    <span title={t('Transition', lang)} style={{ width: 24, display: 'inline-block', textAlign: 'center' }}>
+                                                                        <img src='static/icons/poi-transition.svg' alt='' className='poi-list-duration-icon' style={{ margin: 0 }} />
+                                                                    </span>
+                                                                    <div style={{ position: 'relative', width: 120 }}>
+                                                                        <div id={`poi-progress-transition-${String(poi.id)}`} className='poi-progress-transition' style={{ position: 'absolute', top: 0, left: 0, height: '100%', width: '0%', pointerEvents: 'none', borderRadius: 2 }} />
+                                                                        <NakedSlider
+                                                                            class='poi-list-duration-slider'
+                                                                            width={120}
+                                                                            precision={1}
+                                                                            min={0}
+                                                                            max={10}
+                                                                            value={Number.isFinite(Number(poi.duration)) ? Number(poi.duration) : DEFAULT_POI_DURATION_SECONDS}
+                                                                            setProperty={(value: number) => getViewer()?.updatePoiDuration?.(String(poi.id), value)}
+                                                                        />
+                                                                    </div>
+                                                                </div>
+                                                                <div className='poi-list-duration'>
+                                                                    <span title={t('Hold time', lang)} style={{ width: 24, display: 'inline-block', textAlign: 'center' }}>
+                                                                        <img src='static/icons/poi-duration.svg' alt='' className='poi-list-duration-icon' style={{ margin: 0 }} />
+                                                                    </span>
+                                                                    <div style={{ position: 'relative', width: 120 }}>
+                                                                        <div id={`poi-progress-hold-${String(poi.id)}`} className='poi-progress-hold' style={{ position: 'absolute', top: 0, left: 0, height: '100%', width: '0%', pointerEvents: 'none', borderRadius: 2 }} />
+                                                                        <NakedSlider
+                                                                            class='poi-list-duration-slider'
+                                                                            width={120}
+                                                                            precision={1}
+                                                                            min={0}
+                                                                            max={60}
+                                                                            value={Number.isFinite(Number(poi.holdTime)) ? Number(poi.holdTime) : DEFAULT_POI_HOLD_TIME_SECONDS}
+                                                                            setProperty={(value: number) => getViewer()?.updatePoiHoldTime?.(String(poi.id), value)}
+                                                                        />
+                                                                    </div>
+                                                                </div>
+                                                            </div>
+                                                        )}
+                                                        <Button
+                                                            class='poi-list-delete'
+                                                            text=''
+                                                            onClick={() => getViewer()?.removePoi?.(String(poi.id))}
+                                                        />
+                                                    </div>
                                                 </div>
-                                            </div>
-                                        </React.Fragment>
-                                    ))}
-                                    {draggingPoiId && !dragOverPoiId && <div className='poi-list-placeholder' />}
-                                </div>
+                                            </React.Fragment>
+                                        ))}
+                                        {draggingPoiId && !dragOverPoiId && <div className='poi-list-placeholder' />}
+                                    </div>
+                                )}
                                 {draggedPoi && (
                                     <div
                                         className='poi-drag-ghost'
