@@ -714,6 +714,11 @@ export class TileManager {
     /** Dithered LOD cross-fade controller (VR-only optional smooth transitions). */
     private readonly lodFade = new TileLodFade();
 
+    /** Coarse overview tiles protected from frustum cancellation & eviction while the VR map warms up. */
+    private readonly overviewProtectedTiles = new Set<Tile>();
+
+    private overviewWarmupUntil = 0;
+
     /** Обратная карта для точного клика по поверхности контента. */
     private meshToTile = new WeakMap<MeshInstance, Tile>();
 
@@ -1402,6 +1407,15 @@ export class TileManager {
         }
         this.admitHierarchyOfFrame();
         this.admitCandidatesOfFrame();
+        if (this.overviewProtectedTiles.size > 0) {
+            if (performance.now() > this.overviewWarmupUntil) {
+                this.overviewProtectedTiles.clear();
+            } else {
+                this.overviewProtectedTiles.forEach((tile) => {
+                    tile.lastUsedFrame = this.frame;
+                });
+            }
+        }
         if (reconcileInterior || Number.isFinite(this.maxPendingRequests)) {
             // Membership, not the priority assigned at enqueue time, determines
             // whether a request is still needed after a turn or radius change.
@@ -2652,58 +2666,81 @@ export class TileManager {
         if (!this.rootTile || this.disposed) {
             return { entities, pending: false, bounds: null };
         }
+        this.overviewWarmupUntil = performance.now() + 2500;
+        this.overviewProtectedTiles.clear();
+
         let pending = false;
         let visited = 0;
         let requested = 0;
-        const maxVisited = 2048;
-        const maxBranches = 64;
+        const maxVisited = 4096;
+        const maxBranches = 192;
 
-        const walk = (tile: Tile) => {
-            if (++visited > maxVisited || entities.length + requested >= maxBranches) return;
+        // Breadth-first traversal so every quadrant / external sub-tileset across a huge
+        // multi-block site is discovered and warmed up evenly at the coarsest level.
+        const bfs: Tile[] = [this.rootTile];
+        let head = 0;
+        while (head < bfs.length && visited < maxVisited && entities.length + requested < maxBranches) {
+            const tile = bfs[head++];
+            visited++;
 
             if (tile.externalTilesetUri) {
                 if (tile.state === TILE_UNLOADED) {
+                    this.overviewProtectedTiles.add(tile);
+                    tile.lastUsedFrame = this.frame;
                     this.requestExternalTileset(tile);
+                    requested++;
                     pending = true;
-                    return;
+                    continue;
                 }
-                if (tile.state === TILE_FAILED) return;
+                if (tile.state === TILE_FAILED) continue;
                 if (tile.externalRoot) {
-                    walk(tile.externalRoot);
+                    bfs.push(tile.externalRoot);
                 } else {
+                    this.overviewProtectedTiles.add(tile);
+                    tile.lastUsedFrame = this.frame;
                     pending = true;
                 }
-                return;
+                continue;
             }
 
             if (tile.implicit && !tile.implicit.expanded) {
+                this.overviewProtectedTiles.add(tile);
+                tile.lastUsedFrame = this.frame;
                 this.expandImplicit(tile, false);
                 pending = true;
-                return;
+                continue;
             }
 
             if (tile.contentUris.length > 0 && tile.depth >= this.minimumRenderableDepth) {
                 if (tile.state === TILE_READY) {
                     const hasGeometry = !!tile.entity && this.getTileMeshInstances(tile).length > 0;
                     if (hasGeometry) {
+                        this.overviewProtectedTiles.add(tile);
+                        tile.lastUsedFrame = this.frame;
                         entities.push(tile.entity!);
-                        if (tile.refine !== 'ADD') return;
+                        if (tile.refine !== 'ADD') continue;
                     }
                     // Empty placeholder content (e.g. 300-byte stub root .b3dm): descend into children.
                 } else if (tile.state !== TILE_FAILED) {
-                    this.requestContent(tile, false);
+                    this.overviewProtectedTiles.add(tile);
+                    tile.lastUsedFrame = this.frame;
+                    if (tile.state === TILE_UNLOADED) {
+                        this.requestContent(tile, true);
+                    }
                     requested++;
                     pending = true;
-                    if (tile.refine !== 'ADD') return;
+                    if (tile.refine !== 'ADD') continue;
                 }
             }
 
             for (const child of tile.children) {
-                walk(child);
+                bfs.push(child);
             }
-        };
+        }
 
-        walk(this.rootTile);
+        if (requested > 0) {
+            this.queue.dispatch();
+        }
 
         let tightBounds: BoundingBox | null = null;
         for (const ent of entities) {
@@ -3460,6 +3497,7 @@ export class TileManager {
     /** Снять тайлсет со сцены и освободить всё, что он занимал. */
     destroy() {
         this.lodFade.clear();
+        this.overviewProtectedTiles.clear();
         if (this.disposed) return;
         this.disposed = true;
         this.debugPickedTile = null;

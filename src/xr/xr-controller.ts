@@ -235,8 +235,6 @@ export class XrSessionController {
 
     private lastPointingAtUi = false;
 
-    private handPinchHoldSec = 0;
-
     private wasTriggerHeld = false;
 
     private wasExitButtonHeld = false;
@@ -1216,54 +1214,43 @@ export class XrSessionController {
 
         // 3. Teleport:
         // - Physical controllers: hold Dominant Trigger immediately to aim, release on valid floor to jump.
-        // - Bare hands: only allow pinch-teleport when the palm faces down toward the floor
-        //   (`palmDotUp < -0.38` to arm, `-0.15` hysteresis while holding) and no microgesture
-        //   walk/turn is active, plus a 0.25 s hold threshold. Sideways (microgesture) and
-        //   palm-up (inverted) hands never trigger accidental teleports.
+        // - Bare hands: arm immediately on pinch when the palm faces down toward the floor
+        //   (`palmDotUp < -0.30` to arm, `-0.12` hysteresis while holding) and no microgesture
+        //   walk/turn is active. Sideways (microgesture) and palm-up (inverted) hands never
+        //   trigger accidental teleports, while intentional floor pinches respond with zero lag.
         const handMotionActive = this.microCruiseWalkDir !== 0 || this.microCruiseTurnDir !== 0 || this.microGlideTotalM > 0;
         let handTeleportArmedNow = false;
         if (pointingAtMenu || pointingAtHelp || pointingAtMap || pointingAtPoi || rulerActive || markupActive || isMrTabletop || handMotionActive) {
             this.teleport.clear();
             this.teleportCandidate = null;
             this.wasTriggerHeld = false;
-            this.handPinchHoldSec = 0;
         } else {
             const rawTriggerHeld = isButtonPressed(dominantSource, 0);
             const isBareHand = !!dominantSource?.hand;
             let palmAllowsTeleport = true;
             if (isBareHand) {
                 const palmDotUp = getHandPalmDotUp(dominantSource, this.opts.camera);
-                const alreadyAiming = this.handPinchHoldSec >= 0.25;
-                palmAllowsTeleport = palmDotUp !== null && palmDotUp < (alreadyAiming ? -0.15 : -0.38);
+                palmAllowsTeleport = palmDotUp !== null && palmDotUp < (this.wasTriggerHeld ? -0.12 : -0.30);
             }
             const triggerHeld = rawTriggerHeld && palmAllowsTeleport;
 
             if (triggerHeld && dominantSource) {
-                if (isBareHand) {
-                    this.handPinchHoldSec += stepDt;
-                }
-                const teleportArmed = !isBareHand || this.handPinchHoldSec >= 0.25;
-                handTeleportArmedNow = isBareHand && teleportArmed;
-                if (teleportArmed) {
-                    getScaledRayOrigin(dominantSource, this.opts.camera, tmpRayOrigin);
-                    tmpRayDir.copy(dominantSource.getDirection()).normalize();
-                    readThemeAccentColor(this.opts.observer.get('theme.primaryColor'), tmpAccentColor);
-                    const teleportMetersPerUnit = isGalleryWall ? (1 / rigScale) : metersPerSceneUnit;
-                    const teleportProbe: WalkSurfaceProbeFn = isGalleryWall ?
-                        (o, d, m) => this.galleryWall.probeFloorSurface(o, d, m) :
-                        this.opts.probeWalkSurface;
-                    this.teleportCandidate = this.teleport.aim(
-                        tmpRayOrigin,
-                        tmpRayDir,
-                        teleportMetersPerUnit,
-                        teleportProbe,
-                        tmpAccentColor,
-                        isGalleryWall ? this.galleryWall.wallUp : Vec3.UP
-                    );
-                } else {
-                    this.teleport.clear();
-                    this.teleportCandidate = null;
-                }
+                handTeleportArmedNow = isBareHand;
+                getScaledRayOrigin(dominantSource, this.opts.camera, tmpRayOrigin);
+                tmpRayDir.copy(dominantSource.getDirection()).normalize();
+                readThemeAccentColor(this.opts.observer.get('theme.primaryColor'), tmpAccentColor);
+                const teleportMetersPerUnit = isGalleryWall ? (1 / rigScale) : metersPerSceneUnit;
+                const teleportProbe: WalkSurfaceProbeFn = isGalleryWall ?
+                    (o, d, m) => this.galleryWall.probeFloorSurface(o, d, m) :
+                    this.opts.probeWalkSurface;
+                this.teleportCandidate = this.teleport.aim(
+                    tmpRayOrigin,
+                    tmpRayDir,
+                    teleportMetersPerUnit,
+                    teleportProbe,
+                    tmpAccentColor,
+                    isGalleryWall ? this.galleryWall.wallUp : Vec3.UP
+                );
             } else {
                 // Only jump when the user cleanly released the pinch (not when they turned the palm away to cancel).
                 if (this.wasTriggerHeld && this.teleportCandidate && !rawTriggerHeld) {
@@ -1276,7 +1263,6 @@ export class XrSessionController {
                 }
                 this.teleport.clear();
                 this.teleportCandidate = null;
-                this.handPinchHoldSec = 0;
             }
             this.wasTriggerHeld = triggerHeld;
         }
@@ -1324,7 +1310,6 @@ export class XrSessionController {
         this.microCruiseHandSide = null;
         this.microCruiseOpenTimer = 0;
         this.activeInputIsHands = null;
-        this.handPinchHoldSec = 0;
         this.lastPointingAtUi = false;
     }
 

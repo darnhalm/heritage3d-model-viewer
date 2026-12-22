@@ -609,7 +609,7 @@ export class XrLookDownMap {
                         this.captureState = 'capturing';
                         this.bindCaptureHooks();
                     } else {
-                        const timedOut = nowMs - this.captureStartedAt >= 15000;
+                        const timedOut = nowMs - this.captureStartedAt >= 25000;
                         const readyFinal = (!overview.pending && overview.entities.length > 0) || timedOut;
                         const needIntermediate = !readyFinal && this.shown &&
                             overview.entities.length > this.capturedEntityCount &&

@@ -1318,6 +1318,8 @@ body:not(.ui-ready) #panel-left {
 .poi-description-field summary {
     padding: 5px 0;
     cursor: pointer;
+    color: #fff;
+    font-size: 12px;
 }
 
 .poi-list-description {
@@ -3948,8 +3950,7 @@ body.timeline-open #canvas-wrapper {
     margin-bottom: 6px;
 }
 
-#metadata-save-row,
-#poi-save-row {
+#metadata-save-row {
     padding: 8px 12px;
     display: flex;
     align-items: center;
@@ -6225,44 +6226,70 @@ $panel-focus-shadow: 0 0 7px 1px rgba(var(--theme-glow-rgb), 0.18) !important;
     pointer-events: none;
 }
 
-.poi-subtabs {
+.left-panel-subtabs {
     display: grid;
     grid-template-columns: repeat(2, 1fr);
     gap: 4px;
     margin-bottom: 8px;
+    flex-shrink: 0;
+    padding: 4px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 8px;
+    background: rgba(18, 18, 18, 0.45);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
 }
 
-.poi-subtab-btn {
-    padding: 6px 8px;
-    border-radius: 5px;
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    background: rgba(255, 255, 255, 0.04);
-    color: var(--text-secondary, #a8adb8);
-    font-size: 11px;
+.left-panel-subtab-btn {
+    padding: 7px 8px;
+    border-radius: 6px;
+    border: 1px solid #555;
+    background-color: rgba(40, 40, 40, 0.8);
+    color: #b8bcc4;
+    font-size: 12px;
     font-weight: 600;
     cursor: pointer;
-    transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+    transition: background-color 180ms ease, color 180ms ease, border-color 180ms ease;
 
     &:hover {
-        background: rgba(255, 255, 255, 0.09);
-        color: var(--text-primary, #f0f2f5);
+        background-color: rgba(55, 55, 55, 0.92);
+        color: #fff;
     }
 
     &.active {
-        background: var(--theme-primary, #ff3300);
+        background-color: rgba(70, 70, 70, 0.95);
+        color: #fff;
         border-color: var(--theme-primary, #ff3300);
-        color: #ffffff;
     }
 }
 
-.poi-geojson-actions {
+.poi-footer-actions {
+    flex-shrink: 0;
     display: grid;
     grid-template-columns: repeat(2, 1fr);
-    gap: 4px;
-    padding-top: 2px;
+    gap: 6px;
+    padding: 8px 0 10px;
+    margin-top: 6px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
 
-    .poi-markup-action-btn:disabled {
-        opacity: 0.4;
+.poi-footer-btn {
+    padding: 7px 8px;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.06);
+    color: #f0f2f5;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
+
+    &:hover:not(:disabled) {
+        background: rgba(255, 255, 255, 0.12);
+        border-color: rgba(255, 255, 255, 0.24);
+    }
+
+    &:disabled {
+        opacity: 0.38;
         cursor: not-allowed;
     }
 }

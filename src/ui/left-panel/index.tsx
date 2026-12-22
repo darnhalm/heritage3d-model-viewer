@@ -1502,9 +1502,8 @@ class AlignmentPanel extends React.Component <{ observerData: ObserverData, setP
 }
 
 class LeftPanel extends React.Component <{ observerData: ObserverData, setProperty: SetProperty }> {
-    state: { tab: LeftPanelTab, poiSaved: boolean, draggingPoiId: string | null, dragOverPoiId: string | null, dragX: number, dragY: number, activePoiCardId: string | null } = {
+    state: { tab: LeftPanelTab, draggingPoiId: string | null, dragOverPoiId: string | null, dragX: number, dragY: number, activePoiCardId: string | null } = {
         tab: 'scene',
-        poiSaved: false,
         draggingPoiId: null,
         dragOverPoiId: null,
         dragX: 0,
@@ -1513,8 +1512,6 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
     };
 
     private collapseHandler: (() => void) | null = null;
-
-    private poiSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
     private poiPointerMoveHandler: ((event: MouseEvent) => void) | null = null;
 
@@ -1526,13 +1523,12 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
 
     private previousAlignmentVisibilitySaved = false;
 
-    shouldComponentUpdate(nextProps: Readonly<{ observerData: ObserverData; setProperty: SetProperty; }>, nextState: { tab: LeftPanelTab, poiSaved: boolean, draggingPoiId: string | null, dragOverPoiId: string | null, dragX: number, dragY: number, activePoiCardId: string | null }): boolean {
+    shouldComponentUpdate(nextProps: Readonly<{ observerData: ObserverData; setProperty: SetProperty; }>, nextState: { tab: LeftPanelTab, draggingPoiId: string | null, dragOverPoiId: string | null, dragX: number, dragY: number, activePoiCardId: string | null }): boolean {
         const keys = ['camera', 'debug', 'measure.unit', 'measure.calibrated', 'scene.cameras', 'scene.selectedCamera', 'scene.selectedNode', 'scene.hasGsplat', 'scene.unlit', 'scene.isTileset', 'scene.image2d', 'scene.imageHd', 'scene.imageFilter', 'scene.tilesetLit', 'scene.tilesetMaxDepth', 'scene.representations', 'scene.materialChannelsWithTextures', 'scene.materialChannelFilenames', 'scene.materialChannelFormats', 'scene.selectedMaterialNames', 'scene.selectedMaterialFactors', 'scene.selectedMaterialColor', 'scene.selectedSpecularColor', 'scene.availableUvSets', 'scene.variants', 'scene.variant', 'scene.texelDensitySummary', 'scene.texelDensityReport', 'runtime', 'poi', 'skybox', 'light', 'shadowCatcher', 'ui.language', 'animation.list'];
         const a = extract(nextProps.observerData, keys);
         const b = extract(this.props.observerData, keys);
         return JSON.stringify(a) !== JSON.stringify(b) ||
             nextState.tab !== this.state.tab ||
-            nextState.poiSaved !== this.state.poiSaved ||
             nextState.draggingPoiId !== this.state.draggingPoiId ||
             nextState.dragOverPoiId !== this.state.dragOverPoiId ||
             nextState.dragX !== this.state.dragX ||
@@ -1595,9 +1591,6 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
 
     componentWillUnmount(): void {
         if (this.state.tab === 'materials') getViewer()?.exitTileDebugMode?.();
-        if (this.poiSaveTimer) {
-            clearTimeout(this.poiSaveTimer);
-        }
         if (this.poiPointerMoveHandler) {
             document.removeEventListener('mousemove', this.poiPointerMoveHandler);
         }
@@ -1610,7 +1603,7 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
         }
     }
 
-    componentDidUpdate(_: Readonly<{ observerData: ObserverData; setProperty: SetProperty; }>, prevState: { tab: LeftPanelTab, poiSaved: boolean, draggingPoiId: string | null, dragOverPoiId: string | null, dragX: number, dragY: number, activePoiCardId: string | null }) {
+    componentDidUpdate(_: Readonly<{ observerData: ObserverData; setProperty: SetProperty; }>, prevState: { tab: LeftPanelTab, draggingPoiId: string | null, dragOverPoiId: string | null, dragX: number, dragY: number, activePoiCardId: string | null }) {
         if (this.props.observerData?.ui?.embed?.enabled && this.state.tab !== 'scene') {
             this.setState({ tab: 'scene' });
             return;
@@ -1637,14 +1630,6 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
             this.setAlignmentMode(false);
         }
     }
-
-    handlePoiSave = () => {
-        this.setState({ poiSaved: true });
-        if (this.poiSaveTimer) {
-            clearTimeout(this.poiSaveTimer);
-        }
-        this.poiSaveTimer = setTimeout(() => this.setState({ poiSaved: false }), 2000);
-    };
 
     handlePoiPointerDown = (id: string, event: React.MouseEvent<HTMLDivElement>) => {
         if (event.button !== 0) {
@@ -1835,6 +1820,18 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
             return cat;
         });
 
+        const isPoiTabActive = !embedEnabled && tab === 'poi';
+        const isVectorPoiItem = (item: PoiItem) => item.layerType === 'vector' || !!item.shape;
+        const tourPois = isPoiTabActive ? poiList.filter(p => !isVectorPoiItem(p)) : [];
+        const vectorPois = isPoiTabActive ? poiList.filter(isVectorPoiItem) : [];
+        const poiSubTab: 'tours' | 'layers' = observerData?.poi?.subTab === 'layers' ? 'layers' : 'tours';
+        const switchPoiSubTab = (next: 'tours' | 'layers') => {
+            setProperty('poi.subTab', next);
+            if (next === 'tours') {
+                setProperty('poi.drawTool', 'pin');
+            }
+        };
+
         return (
             <Container id='scene-container' flex class='left-panel-tabs-container'>
                 <div className='left-panel-tabs'>
@@ -1879,7 +1876,26 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
                     )}
                 </div>
 
-                <Label class='left-panel-active-title' text={tabLabels[tab]} />
+                {isPoiTabActive ? (
+                    <div className='left-panel-subtabs'>
+                        <button
+                            type='button'
+                            className={`left-panel-subtab-btn${poiSubTab === 'tours' ? ' active' : ''}`}
+                            onClick={() => switchPoiSubTab('tours')}
+                        >
+                            {`${t('Tours', lang)} (${tourPois.length})`}
+                        </button>
+                        <button
+                            type='button'
+                            className={`left-panel-subtab-btn${poiSubTab === 'layers' ? ' active' : ''}`}
+                            onClick={() => switchPoiSubTab('layers')}
+                        >
+                            {`${t('Layers', lang)} (${vectorPois.length})`}
+                        </button>
+                    </div>
+                ) : (
+                    <Label class='left-panel-active-title' text={tabLabels[tab]} />
+                )}
 
                 <div className='left-panel-tab-content'>
                     {tab === 'scene' && (
@@ -2396,11 +2412,8 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
                             )}
                         </Container>
                     )}
-                    {tab === 'poi' && (() => {
-                        const subTab: 'tours' | 'layers' = observerData?.poi?.subTab === 'layers' ? 'layers' : 'tours';
-                        const isVectorItem = (item: PoiItem) => item.layerType === 'vector' || !!item.shape;
-                        const tourPois = poiList.filter(p => !isVectorItem(p));
-                        const vectorPois = poiList.filter(isVectorItem);
+                    {isPoiTabActive && (() => {
+                        const subTab = poiSubTab;
                         const visibleTourPois = draggingPoiId ? tourPois.filter(p => String(p.id) !== draggingPoiId) : tourPois;
 
                         const drawTool: PoiDrawTool = subTab === 'tours' ?
@@ -2429,40 +2442,10 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
                             vectorGroups.set(key, bucket);
                         });
 
-                        const switchSubTab = (next: 'tours' | 'layers') => {
-                            setProperty('poi.subTab', next);
-                            if (next === 'tours') {
-                                setProperty('poi.drawTool', 'pin');
-                            }
-                        };
-
                         return (
                             <Container id='poi-panel' class='tab-panel'>
-                                <input
-                                    ref={this.geoJsonInputRef}
-                                    type='file'
-                                    accept='.geojson,.json,application/geo+json,application/json'
-                                    style={{ display: 'none' }}
-                                    onChange={this.handleGeoJsonImportChange}
-                                />
-                                <div className='poi-subtabs'>
-                                    <button
-                                        type='button'
-                                        className={`poi-subtab-btn${subTab === 'tours' ? ' active' : ''}`}
-                                        onClick={() => switchSubTab('tours')}
-                                    >
-                                        {`${t('Tours', lang)} (${tourPois.length})`}
-                                    </button>
-                                    <button
-                                        type='button'
-                                        className={`poi-subtab-btn${subTab === 'layers' ? ' active' : ''}`}
-                                        onClick={() => switchSubTab('layers')}
-                                    >
-                                        {`${t('Layers', lang)} (${vectorPois.length})`}
-                                    </button>
-                                </div>
-                                <div className='poi-markup-toolbar'>
-                                    {subTab === 'layers' && (
+                                {subTab === 'layers' && (
+                                    <div className='poi-markup-toolbar'>
                                         <div className='poi-markup-tools'>
                                             {([
                                                 { id: 'pin' as PoiDrawTool, label: t('Point', lang) },
@@ -2479,57 +2462,40 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
                                                 </button>
                                             ))}
                                         </div>
-                                    )}
-                                    <div className='poi-markup-colors'>
-                                        {POI_MARKUP_COLORS.map(preset => (
-                                            <button
-                                                key={preset.hex}
-                                                type='button'
-                                                title={presetTitle(preset)}
-                                                className={`poi-markup-swatch${drawColor.toLowerCase() === preset.hex ? ' active' : ''}`}
-                                                style={{ backgroundColor: preset.hex }}
-                                                onClick={() => setProperty('poi.drawColor', preset.hex)}
-                                            />
-                                        ))}
-                                    </div>
-                                    {subTab === 'layers' && drawTool === 'polygon' && draftCount > 0 && (
-                                        <div className='poi-markup-draft-actions'>
-                                            {draftCount >= 3 && (
+                                        <div className='poi-markup-colors'>
+                                            {POI_MARKUP_COLORS.map(preset => (
+                                                <button
+                                                    key={preset.hex}
+                                                    type='button'
+                                                    title={presetTitle(preset)}
+                                                    className={`poi-markup-swatch${drawColor.toLowerCase() === preset.hex ? ' active' : ''}`}
+                                                    style={{ backgroundColor: preset.hex }}
+                                                    onClick={() => setProperty('poi.drawColor', preset.hex)}
+                                                />
+                                            ))}
+                                        </div>
+                                        {drawTool === 'polygon' && draftCount > 0 && (
+                                            <div className='poi-markup-draft-actions'>
+                                                {draftCount >= 3 && (
+                                                    <button
+                                                        type='button'
+                                                        className='poi-markup-action-btn primary'
+                                                        onClick={() => getViewer()?.finishPoiShape?.()}
+                                                    >
+                                                        {t('Close Area', lang)} ({draftCount})
+                                                    </button>
+                                                )}
                                                 <button
                                                     type='button'
-                                                    className='poi-markup-action-btn primary'
-                                                    onClick={() => getViewer()?.finishPoiShape?.()}
+                                                    className='poi-markup-action-btn'
+                                                    onClick={() => getViewer()?.cancelPoiShape?.()}
                                                 >
-                                                    {t('Close Area', lang)} ({draftCount})
+                                                    {t('Cancel', lang)}
                                                 </button>
-                                            )}
-                                            <button
-                                                type='button'
-                                                className='poi-markup-action-btn'
-                                                onClick={() => getViewer()?.cancelPoiShape?.()}
-                                            >
-                                                {t('Cancel', lang)}
-                                            </button>
-                                        </div>
-                                    )}
-                                    <div className='poi-geojson-actions'>
-                                        <button
-                                            type='button'
-                                            className='poi-markup-action-btn'
-                                            onClick={() => this.geoJsonInputRef.current?.click()}
-                                        >
-                                            {t('Import GeoJSON', lang)}
-                                        </button>
-                                        <button
-                                            type='button'
-                                            className='poi-markup-action-btn'
-                                            disabled={(subTab === 'tours' ? tourPois.length : vectorPois.length) === 0}
-                                            onClick={() => getViewer()?.exportPoiGeoJson?.(subTab === 'tours' ? 'tour' : 'vector')}
-                                        >
-                                            {t('Export GeoJSON', lang)}
-                                        </button>
+                                            </div>
+                                        )}
                                     </div>
-                                </div>
+                                )}
                                 <div className='materials-layer-inline-hint'>{toolHint}</div>
                                 {subTab === 'layers' ? (
                                     <div className='poi-list'>
@@ -2847,14 +2813,37 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
                                         </div>
                                     </div>
                                 )}
-                                <div id='poi-save-row'>
-                                    <Button class='secondary' text={t('Save', lang)} onClick={this.handlePoiSave} />
-                                    {this.state.poiSaved && <span className='metadata-saved-feedback'>✓ {t('Saved', lang)}</span>}
-                                </div>
                             </Container>
                         );
                     })()}
                 </div>
+
+                {isPoiTabActive && (
+                    <div id='poi-save-row' className='poi-footer-actions'>
+                        <input
+                            ref={this.geoJsonInputRef}
+                            type='file'
+                            accept='.geojson,.json,application/geo+json,application/json'
+                            style={{ display: 'none' }}
+                            onChange={this.handleGeoJsonImportChange}
+                        />
+                        <button
+                            type='button'
+                            className='poi-footer-btn'
+                            onClick={() => this.geoJsonInputRef.current?.click()}
+                        >
+                            {t('Import GeoJSON', lang)}
+                        </button>
+                        <button
+                            type='button'
+                            className='poi-footer-btn'
+                            disabled={(poiSubTab === 'tours' ? tourPois.length : vectorPois.length) === 0}
+                            onClick={() => getViewer()?.exportPoiGeoJson?.(poiSubTab === 'tours' ? 'tour' : 'vector')}
+                        >
+                            {t('Export GeoJSON', lang)}
+                        </button>
+                    </div>
+                )}
 
                 <div id='scene-scrolly-bits' />
             </Container>
