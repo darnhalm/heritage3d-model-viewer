@@ -184,7 +184,7 @@ const CANVAS_H = 1120;
 const LOD_DOCK_W = 720;
 const LOD_DOCK_H = 312;
 const MARKUP_DOCK_W = 460;
-const MARKUP_DOCK_H = 540;
+const MARKUP_DOCK_H = 590;
 const WRIST_WIDTH_M = 0.205;
 const PINNED_WIDTH_M = 0.52;
 const ASPECT = CANVAS_H / CANVAS_W;
@@ -1287,9 +1287,11 @@ export class XrWristMenu {
             rulerActive: this.opts.isRulerActive(),
             hasRulerMeasurement: this.opts.hasRulerMeasurement(),
             markupActive: this.opts.isMarkupActive(),
-            markupTool: obs.get('poi.drawTool') === 'stroke' ?
-                'stroke' :
-                (obs.get('poi.drawTool') === 'polygon' ? 'polygon' : 'pin'),
+            markupTool: obs.get('poi.drawTool') === 'point' ?
+                'point' :
+                (obs.get('poi.drawTool') === 'stroke' ?
+                    'stroke' :
+                    (obs.get('poi.drawTool') === 'polygon' ? 'polygon' : 'pin')),
             markupColor: String(obs.get('poi.drawColor') || DEFAULT_MARKUP_COLOR),
             markupDraftCount: this.opts.getMarkupDraftCount(),
             mapEnabled: this.opts.isMapEnabled(),
@@ -2615,8 +2617,13 @@ export class XrWristMenu {
         const tools: Array<{ id: PoiDrawTool; title: string; subtitle: string }> = [
             {
                 id: 'pin',
-                title: tr('Точка (POI)', 'Point (POI)', '标记点 (POI)'),
-                subtitle: tr('Маркер', 'Marker', '单点')
+                title: tr('Точка POI (Тур)', 'Tour POI', '导览点 (POI)'),
+                subtitle: tr('С камерой', 'With view', '含视角')
+            },
+            {
+                id: 'point',
+                title: tr('Точка (Слой)', 'Layer Point', '图层点'),
+                subtitle: tr('Метка', 'Simple dot', '标记点')
             },
             {
                 id: 'stroke',
@@ -2630,8 +2637,8 @@ export class XrWristMenu {
             }
         ];
 
-        const toolRowH = 44;
-        const toolGap = 8;
+        const toolRowH = 42;
+        const toolGap = 7;
         tools.forEach((t) => {
             const boxId = `md-tool-${t.id}`;
             const active = s.markupTool === t.id;
@@ -2656,10 +2663,22 @@ export class XrWristMenu {
             ctx.lineJoin = 'round';
             if (t.id === 'pin') {
                 ctx.beginPath();
-                ctx.arc(gx, gy, 5, 0, Math.PI * 2);
+                ctx.arc(gx, gy - 2, 7.5, 0, Math.PI * 2);
+                ctx.stroke();
+                ctx.beginPath();
+                ctx.arc(gx, gy - 2, 3, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.beginPath();
+                ctx.moveTo(gx, gy + 5.5);
+                ctx.lineTo(gx, gy + 10);
+                ctx.stroke();
+            } else if (t.id === 'point') {
+                ctx.beginPath();
+                ctx.arc(gx, gy, 5.5, 0, Math.PI * 2);
                 ctx.fill();
                 ctx.beginPath();
                 ctx.arc(gx, gy, 9.5, 0, Math.PI * 2);
+                ctx.lineWidth = 1.6;
                 ctx.stroke();
             } else if (t.id === 'stroke') {
                 ctx.beginPath();
@@ -2845,15 +2864,21 @@ export class XrWristMenu {
             );
         } else if (s.markupTool === 'polygon') {
             primaryHint = tr(
-                'Кликайте вершины · Наведите на 1-ю точку или Grip — замкнуть',
-                'Click vertices · Aim at 1st point or Grip to close',
-                '依次点击顶点 · 对准首点或按 Grip 闭合'
+                'Кликайте вершины · Двойной клик / щипок — замкнуть',
+                'Click vertices · Double-click / pinch to close',
+                '依次点击顶点 · 双击或双捏合自动闭合'
+            );
+        } else if (s.markupTool === 'point') {
+            primaryHint = tr(
+                'Наведите на модель · Курок / щипок — точка в слой',
+                'Aim at surface · Trigger / pinch to place layer dot',
+                '瞄准表面 · 扳机或捏合放置图层点'
             );
         } else {
             primaryHint = tr(
-                'Наведите на модель · Курок / щипок — поставить точку',
-                'Aim at surface · Trigger / pinch to place pin',
-                '瞄准表面 · 扳机或捏合放置标记点'
+                'Наведите на модель · Курок / щипок — точка тура POI',
+                'Aim at surface · Trigger / pinch to place Tour POI',
+                '瞄准表面 · 扳机或捏合放置导览点'
             );
         }
 

@@ -33,11 +33,13 @@ import type { XrPoiTarget } from './xr-wrist-menu';
 export type XrMapOverviewState = {
     entities: Entity[];
     pending: boolean;
+    readyCount?: number;
+    totalCount?: number;
     bounds?: BoundingBox | null;
 };
 
 const MAP_CANVAS_SIZE = 640;
-const PHOTO_RES = 512;
+const PHOTO_RES = 1024;
 const MAP_WORLD_WIDTH_M = 0.46;
 const MAP_PLOT_INNER = 540;
 const MAP_PLOT_LEFT = (MAP_CANVAS_SIZE - MAP_PLOT_INNER) * 0.5;
@@ -222,19 +224,15 @@ export class XrLookDownMap {
 
     private mapMaxZ = 10;
 
-    private captureState: 'idle' | 'waiting' | 'capturing' | 'done' = 'idle';
-
-    private captureWaitFrames = 0;
-
-    private captureStartedAt = 0;
+    private captureState: 'idle' | 'building' | 'capturing' | 'done' = 'idle';
 
     private lastOverviewCheckAt = 0;
 
-    private lastIntermediateCaptureAt = 0;
+    private lastProgressAt = 0;
 
-    private capturedEntityCount = 0;
+    private buildReadyCount = 0;
 
-    private pendingCaptureFinal = true;
+    private buildTotalCount = 0;
 
     private pendingCaptureEntities: Entity[] = [];
 
@@ -493,13 +491,13 @@ export class XrLookDownMap {
         if (this.photoQuad) this.photoQuad.enabled = false;
         if (this.rootEntity) this.rootEntity.enabled = false;
 
-        this.captureState = 'waiting';
-        this.captureWaitFrames = 15;
-        this.captureStartedAt = performance.now();
+        // Stay idle until the user actually looks down at the map for the first time,
+        // then stream the full uniform cover with a live progress preloader and freeze once ready.
+        this.captureState = 'idle';
         this.lastOverviewCheckAt = 0;
-        this.lastIntermediateCaptureAt = 0;
-        this.capturedEntityCount = 0;
-        this.pendingCaptureFinal = true;
+        this.lastProgressAt = 0;
+        this.buildReadyCount = 0;
+        this.buildTotalCount = 0;
         this.pendingCaptureEntities = [];
         this.trail = [];
         this.shown = false;
@@ -513,7 +511,8 @@ export class XrLookDownMap {
         if (this.orthoCamEntity) this.orthoCamEntity.enabled = false;
         if (this.photoQuad) this.photoQuad.enabled = false;
         this.captureState = 'idle';
-        this.capturedEntityCount = 0;
+        this.buildReadyCount = 0;
+        this.buildTotalCount = 0;
         this.pendingCaptureEntities = [];
         this.trail = [];
         this.poiHitboxes = [];
@@ -526,7 +525,7 @@ export class XrLookDownMap {
 
     private readonly onCapturePreRender = () => {
         if (this.disposed || this.captureState !== 'capturing' || !this.orthoCamEntity) return;
-        // Enable coarsest loaded tiles AFTER TileManager.update() finishes and BEFORE
+        // Enable the complete top-down map cover AFTER TileManager.update() finishes and BEFORE
         // orthoCamEntity renders, so frustum culling never turns them back off mid-frame.
         const coarse = this.pendingCaptureEntities;
         this.tempEnabledRestore = coarse.map(entity => ({
@@ -544,7 +543,7 @@ export class XrLookDownMap {
         if (this.orthoCamEntity) this.orthoCamEntity.enabled = false;
         this.restoreTempTileVisibility();
         if (this.photoQuad && !this.disposed) this.photoQuad.enabled = true;
-        this.captureState = this.pendingCaptureFinal ? 'done' : 'waiting';
+        this.captureState = 'done';
         this.unbindCaptureHooks();
     };
 
@@ -591,43 +590,43 @@ export class XrLookDownMap {
     ): boolean {
         if (this.disposed || !this.initialized || !this.rootEntity || !this.photoQuad || !this.hudQuad) return false;
 
-        // Background overview warmup + single clean top-down snapshot once overview tiles are ready.
-        // If the user looks down before overview finishes streaming, capture one intermediate frame
-        // so the map is never blank, then freeze permanently after the final complete capture.
-        if (this.captureState === 'waiting') {
-            if (this.captureWaitFrames > 0) {
-                this.captureWaitFrames--;
-            } else if (this.orthoCamEntity) {
-                const nowMs = performance.now();
-                if (nowMs - this.lastOverviewCheckAt >= 250) {
-                    this.lastOverviewCheckAt = nowMs;
-                    const overview = this.getOverviewState?.() ?? null;
-                    if (!overview) {
-                        // Static non-tileset model: capture once immediately and freeze.
-                        this.pendingCaptureEntities = [];
-                        this.pendingCaptureFinal = true;
+        // On-demand top-down map builder: begins streaming the complete uniform cover the first
+        // time the user looks down (or continues finishing in background if started), showing a
+        // clear animated preloader until 100% of blocks are ready, then freezes permanently.
+        if (this.captureState === 'idle' && this.shown && this.orthoCamEntity) {
+            this.captureState = 'building';
+            this.lastOverviewCheckAt = 0;
+            this.lastProgressAt = performance.now();
+        }
+
+        if (this.captureState === 'building' && this.orthoCamEntity) {
+            const nowMs = performance.now();
+            if (nowMs - this.lastOverviewCheckAt >= 200) {
+                this.lastOverviewCheckAt = nowMs;
+                const overview = this.getOverviewState?.() ?? null;
+                if (!overview) {
+                    // Static non-tileset model: capture once immediately and freeze.
+                    this.pendingCaptureEntities = [];
+                    this.captureState = 'capturing';
+                    this.bindCaptureHooks();
+                } else {
+                    const ready = overview.readyCount ?? overview.entities.length;
+                    const total = Math.max(ready, overview.totalCount ?? overview.entities.length);
+                    if (ready !== this.buildReadyCount || total !== this.buildTotalCount) {
+                        this.buildReadyCount = ready;
+                        this.buildTotalCount = total;
+                        this.lastProgressAt = nowMs;
+                    }
+                    const stalled = nowMs - this.lastProgressAt >= 25000 && overview.entities.length > 0;
+                    if ((!overview.pending && overview.entities.length > 0) || stalled) {
+                        if (overview.bounds) {
+                            this.applyMapBounds(overview.bounds);
+                        } else if (this.fallbackSceneBounds) {
+                            this.applyMapBounds(this.fallbackSceneBounds);
+                        }
+                        this.pendingCaptureEntities = overview.entities;
                         this.captureState = 'capturing';
                         this.bindCaptureHooks();
-                    } else {
-                        const timedOut = nowMs - this.captureStartedAt >= 25000;
-                        const readyFinal = (!overview.pending && overview.entities.length > 0) || timedOut;
-                        const needIntermediate = !readyFinal && this.shown &&
-                            overview.entities.length > this.capturedEntityCount &&
-                            (this.capturedEntityCount === 0 || nowMs - this.lastIntermediateCaptureAt >= 1200);
-
-                        if (readyFinal || needIntermediate) {
-                            if (overview.bounds) {
-                                this.applyMapBounds(overview.bounds);
-                            } else if (this.fallbackSceneBounds) {
-                                this.applyMapBounds(this.fallbackSceneBounds);
-                            }
-                            this.pendingCaptureEntities = overview.entities;
-                            this.capturedEntityCount = overview.entities.length;
-                            this.pendingCaptureFinal = readyFinal;
-                            if (!readyFinal) this.lastIntermediateCaptureAt = nowMs;
-                            this.captureState = 'capturing';
-                            this.bindCaptureHooks();
-                        }
                     }
                 }
             }
@@ -764,7 +763,7 @@ export class XrLookDownMap {
 
         const now = performance.now();
         const hoverChanged = prevHoveredPoiId !== this.hoveredPoiId;
-        const intervalMs = pointingAtMap ? 33 : 66;
+        const intervalMs = this.captureState === 'building' ? 50 : (pointingAtMap ? 33 : 66);
         if ((hoverChanged || now - this.lastDrawTime >= intervalMs) && this.ctx && this.hudTexture) {
             this.lastDrawTime = now;
             this.renderHud(this.ctx, tmpHeadPos, tmpFlatFwd, metersPerSceneUnit);
@@ -914,6 +913,68 @@ export class XrLookDownMap {
             ctx.stroke();
         }
 
+        if (!hasPhoto) {
+            const cx = MAP_PLOT_LEFT + MAP_PLOT_INNER * 0.5;
+            const cy = MAP_PLOT_TOP + MAP_PLOT_INNER * 0.5;
+            const cardW = 340;
+            const cardH = 156;
+            drawRoundedRect(ctx, cx - cardW * 0.5, cy - cardH * 0.5, cardW, cardH, 16);
+            ctx.fillStyle = 'rgba(26, 27, 31, 0.92)';
+            ctx.fill();
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+            ctx.stroke();
+
+            // Animated spinner ring.
+            const angle = (performance.now() * 0.0045) % (Math.PI * 2);
+            const spinY = cy - 32;
+            ctx.beginPath();
+            ctx.arc(cx, spinY, 20, 0, Math.PI * 2);
+            ctx.lineWidth = 4;
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(cx, spinY, 20, angle, angle + Math.PI * 1.25);
+            ctx.lineWidth = 4;
+            ctx.lineCap = 'round';
+            ctx.strokeStyle = accent;
+            ctx.stroke();
+
+            const pct = this.buildTotalCount > 0 ?
+                Math.min(99, Math.round((this.buildReadyCount / this.buildTotalCount) * 100)) :
+                0;
+            ctx.font = '600 18px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+            ctx.fillStyle = PCUI_TEXT_PRIMARY;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(
+                xrText(lang, 'Идёт построение карты…', 'Building map…', '正在构建地图…'),
+                cx,
+                cy + 14
+            );
+
+            // Progress bar.
+            const barW = cardW - 56;
+            const barH = 8;
+            const barX = cx - barW * 0.5;
+            const barY = cy + 38;
+            drawRoundedRect(ctx, barX, barY, barW, barH, 4);
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
+            ctx.fill();
+            if (pct > 0) {
+                drawRoundedRect(ctx, barX, barY, Math.max(8, (barW * pct) / 100), barH, 4);
+                ctx.fillStyle = accent;
+                ctx.fill();
+            }
+
+            ctx.font = '500 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+            ctx.fillStyle = PCUI_TEXT_SECONDARY;
+            const detailText = this.buildTotalCount > 0 ?
+                `${pct}%  ·  ${this.buildReadyCount} / ${this.buildTotalCount}` :
+                xrText(lang, 'Анализ структуры тайлов…', 'Inspecting tileset…', '正在分析瓦片结构…');
+            ctx.fillText(detailText, cx, cy + 60);
+        }
+
         ctx.strokeStyle = PCUI_BORDER;
         ctx.lineWidth = 2;
         ctx.strokeRect(MAP_PLOT_LEFT, MAP_PLOT_TOP, MAP_PLOT_INNER, MAP_PLOT_INNER);
@@ -934,6 +995,11 @@ export class XrLookDownMap {
             ctx.fill();
             ctx.fillStyle = label === 'N' ? accent : '#ffffff';
             ctx.fillText(label, cx, cy + 1);
+        }
+
+        if (!hasPhoto) {
+            this.poiHitboxes = [];
+            return;
         }
 
         if (this.trail.length > 1) {

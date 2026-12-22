@@ -29,6 +29,7 @@ export type XrRichPoi = XrPoiTarget & {
     description: string;
     color: string;
     isTeleport: boolean;
+    isVectorPoint?: boolean;
     normal?: Vec3 | null;
     shape?: PoiShape;
 };
@@ -885,7 +886,8 @@ export class XrPoiTour {
                 const description = typeof item.description === 'string' ? item.description : '';
                 const color = typeof item.color === 'string' && item.color.trim() ? item.color.trim() : '#f59e0b';
                 const shape = parsePoiShape(item.shape) ?? undefined;
-                const teleport = !shape && isTeleportPoi(color, description);
+                const isVectorPoint = !shape && item.layerType === 'vector';
+                const teleport = !shape && !isVectorPoint && isTeleportPoi(color, description);
 
                 const rawNormal = parseVec3Like(item.normal);
                 const normal = rawNormal && rawNormal.lengthSq() > 1e-6 ? rawNormal.normalize() : null;
@@ -894,10 +896,11 @@ export class XrPoiTour {
                     id: String(item.id ?? i),
                     number: num,
                     title,
-                    label: `${num}. ${title}`,
+                    label: isVectorPoint ? title : `${num}. ${title}`,
                     description,
                     color,
                     isTeleport: teleport,
+                    ...(isVectorPoint ? { isVectorPoint: true } : {}),
                     position: pos,
                     normal,
                     lookAt: parseVec3Like(camObj?.focus),
@@ -1068,6 +1071,15 @@ export class XrPoiTour {
             ctx.lineTo(cx - 18, cy + 8);
             ctx.closePath();
             ctx.fill();
+        } else if (pin.poi.isVectorPoint) {
+            // Simple vector layer point: clean compact colored dot (no tour number badge).
+            ctx.beginPath();
+            ctx.arc(cx, cy, hovered || open ? 32 : 26, 0, Math.PI * 2);
+            ctx.fillStyle = pin.poi.color;
+            ctx.fill();
+            ctx.lineWidth = hovered || open ? 7 : 5;
+            ctx.strokeStyle = '#ffffff';
+            ctx.stroke();
         } else {
             // Standard numbered POI pin matching the main player's style.
             ctx.beginPath();

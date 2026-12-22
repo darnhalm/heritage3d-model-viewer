@@ -2661,25 +2661,43 @@ export class TileManager {
      * @returns Loaded coarse overview entities, whether more overview tiles are still pending,
      * and the tight world-space bounding box of loaded overview geometry (if any).
      */
-    ensureCoarseOverview(): { entities: Entity[]; pending: boolean; bounds: BoundingBox | null } {
+    /**
+     * Collect and stream a uniform complete top-down map cover for the VR field map.
+     *
+     * Uses real geometric-error refinement (`targetError = span / 160`) in breadth-first order
+     * so empty placeholder stubs and partial coarse root fragments (common in large multi-block
+     * Metashape/Agisoft tilesets) refine down to the exact uniform level that covers 100% of
+     * the site without descending into full-resolution close-up blocks.
+     *
+     * @returns Loaded cover entities, pending flag, progress counters, and tight world bounds.
+     */
+    ensureCoarseOverview(): { entities: Entity[]; pending: boolean; readyCount: number; totalCount: number; bounds: BoundingBox | null } {
         const entities: Entity[] = [];
         if (!this.rootTile || this.disposed) {
-            return { entities, pending: false, bounds: null };
+            return { entities, pending: false, readyCount: 0, totalCount: 0, bounds: null };
         }
-        this.overviewWarmupUntil = performance.now() + 2500;
+        this.overviewWarmupUntil = performance.now() + 3000;
         this.overviewProtectedTiles.clear();
 
+        // Derive the target geometric error directly from the tileset's horizontal footprint
+        // (~1/160 of the footprint span). On a 30 GB multi-block site (~7 km root octree),
+        // this skips 300-byte stubs and partial 3 KB roots and lands directly on the ~99 uniform
+        // ~50 KB overview tiles (~5 MB total) that cover 100% of the terrain.
+        const b = this.bounds;
+        const spanXZ = b ? Math.max(b.halfExtents.x, b.halfExtents.z) * 2 : 100;
+        const targetError = Math.max(0.02, spanXZ / 160);
+
         let pending = false;
+        let readyCount = 0;
+        let totalCount = 0;
         let visited = 0;
         let requested = 0;
-        const maxVisited = 4096;
-        const maxBranches = 192;
+        const maxVisited = 8192;
+        const maxCover = 220;
 
-        // Breadth-first traversal so every quadrant / external sub-tileset across a huge
-        // multi-block site is discovered and warmed up evenly at the coarsest level.
         const bfs: Tile[] = [this.rootTile];
         let head = 0;
-        while (head < bfs.length && visited < maxVisited && entities.length + requested < maxBranches) {
+        while (head < bfs.length && visited < maxVisited && totalCount < maxCover) {
             const tile = bfs[head++];
             visited++;
 
@@ -2689,6 +2707,7 @@ export class TileManager {
                     tile.lastUsedFrame = this.frame;
                     this.requestExternalTileset(tile);
                     requested++;
+                    totalCount++;
                     pending = true;
                     continue;
                 }
@@ -2698,6 +2717,7 @@ export class TileManager {
                 } else {
                     this.overviewProtectedTiles.add(tile);
                     tile.lastUsedFrame = this.frame;
+                    totalCount++;
                     pending = true;
                 }
                 continue;
@@ -2707,27 +2727,44 @@ export class TileManager {
                 this.overviewProtectedTiles.add(tile);
                 tile.lastUsedFrame = this.frame;
                 this.expandImplicit(tile, false);
+                totalCount++;
                 pending = true;
                 continue;
             }
 
-            if (tile.contentUris.length > 0 && tile.depth >= this.minimumRenderableDepth) {
+            const hasChildren = tile.children.length > 0;
+            const hasContent = tile.contentUris.length > 0 && tile.depth >= this.minimumRenderableDepth;
+            const needsRefine = hasChildren && (!hasContent || tile.geometricError > targetError);
+
+            if (!needsRefine && hasContent) {
                 if (tile.state === TILE_READY) {
                     const hasGeometry = !!tile.entity && this.getTileMeshInstances(tile).length > 0;
                     if (hasGeometry) {
                         this.overviewProtectedTiles.add(tile);
                         tile.lastUsedFrame = this.frame;
                         entities.push(tile.entity!);
+                        readyCount++;
+                        totalCount++;
                         if (tile.refine !== 'ADD') continue;
+                    } else if (!hasChildren) {
+                        // Truly empty leaf tile: count as done.
+                        readyCount++;
+                        totalCount++;
+                        continue;
                     }
-                    // Empty placeholder content (e.g. 300-byte stub root .b3dm): descend into children.
-                } else if (tile.state !== TILE_FAILED) {
+                    // Empty placeholder stub with children (e.g. 300-byte stub .b3dm): descend into children.
+                } else if (tile.state === TILE_FAILED) {
+                    readyCount++;
+                    totalCount++;
+                    if (tile.refine !== 'ADD') continue;
+                } else {
                     this.overviewProtectedTiles.add(tile);
                     tile.lastUsedFrame = this.frame;
                     if (tile.state === TILE_UNLOADED) {
                         this.requestContent(tile, true);
                     }
                     requested++;
+                    totalCount++;
                     pending = true;
                     if (tile.refine !== 'ADD') continue;
                 }
@@ -2757,7 +2794,7 @@ export class TileManager {
             }
         }
 
-        return { entities, pending, bounds: tightBounds };
+        return { entities, pending, readyCount, totalCount, bounds: tightBounds };
     }
 
     /**

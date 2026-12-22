@@ -19,7 +19,7 @@ import type { LiveShapeDraft } from '../viewer/poi-shape-renderer';
 
 export type XrMarkupCallbacks = {
     onDraftChange: (draft: LiveShapeDraft | null) => void;
-    onAddPin: (point: Vec3, normal: Vec3, color: string) => void;
+    onAddPin: (point: Vec3, normal: Vec3, color: string, layerType?: 'tour' | 'vector') => void;
     onCommitShape: (kind: 'stroke' | 'polygon', points: Vec3[], normals: Vec3[], color: string) => void;
     onUndoLast: () => void;
 };
@@ -68,6 +68,8 @@ export class XrMarkupTool {
 
     private wasGripHeld = false;
 
+    private lastPolygonClickMs = 0;
+
     private lastColorHex = DEFAULT_MARKUP_COLOR;
 
     private cursorHighlighted = false;
@@ -110,6 +112,7 @@ export class XrMarkupTool {
 
     get tool(): PoiDrawTool {
         const raw = this.observer.get('poi.drawTool');
+        if (raw === 'point') return 'point';
         if (raw === 'stroke') return 'stroke';
         if (raw === 'polygon') return 'polygon';
         return 'pin';
@@ -128,7 +131,7 @@ export class XrMarkupTool {
                 this.observer.set('xr.showPois', true);
             }
             const cur = this.observer.get('poi.drawTool');
-            if (cur !== 'pin' && cur !== 'stroke' && cur !== 'polygon') {
+            if (cur !== 'pin' && cur !== 'point' && cur !== 'stroke' && cur !== 'polygon') {
                 this.observer.set('poi.drawTool', 'pin');
             }
         } else {
@@ -155,6 +158,7 @@ export class XrMarkupTool {
     }
 
     finishDraft() {
+        this.lastPolygonClickMs = 0;
         if (!this.draft) {
             this.drawingStroke = false;
             this.callbacks.onDraftChange(null);
@@ -172,6 +176,7 @@ export class XrMarkupTool {
     }
 
     cancelDraft() {
+        this.lastPolygonClickMs = 0;
         this.draft = null;
         this.drawingStroke = false;
         this.callbacks.onDraftChange(null);
@@ -331,9 +336,14 @@ export class XrMarkupTool {
         const triggerJustReleased = !triggerHeld && this.wasTriggerHeld;
         const gripJustPressed = gripHeld && !this.wasGripHeld;
 
-        if (activeTool === 'pin') {
+        if (activeTool === 'pin' || activeTool === 'point') {
             if (triggerJustPressed && hit) {
-                this.callbacks.onAddPin(hit.point.clone(), hit.normal.clone(), colorHex);
+                this.callbacks.onAddPin(
+                    hit.point.clone(),
+                    hit.normal.clone(),
+                    colorHex,
+                    activeTool === 'point' ? 'vector' : 'tour'
+                );
             }
         } else if (activeTool === 'stroke') {
             if (triggerJustPressed && hit) {
@@ -375,6 +385,9 @@ export class XrMarkupTool {
             }
 
             if (triggerJustPressed && hit) {
+                const nowMs = performance.now();
+                const isDoubleTap = this.lastPolygonClickMs > 0 && (nowMs - this.lastPolygonClickMs) <= 460;
+
                 if (!this.draft || this.draft.kind !== 'polygon') {
                     this.draft = {
                         kind: 'polygon',
@@ -384,8 +397,9 @@ export class XrMarkupTool {
                         previewPoint: hit.point.clone(),
                         previewNormal: hit.normal.clone()
                     };
+                    this.lastPolygonClickMs = nowMs;
                     this.emitDraft();
-                } else if (snappingToStart) {
+                } else if (snappingToStart || (isDoubleTap && this.draft.points.length >= 3)) {
                     this.finishDraft();
                 } else {
                     const lastPt = this.draft.points[this.draft.points.length - 1];
@@ -395,6 +409,7 @@ export class XrMarkupTool {
                         this.draft.normals.push(hit.normal.clone());
                         this.emitDraft();
                     }
+                    this.lastPolygonClickMs = nowMs;
                 }
             } else if (gripJustPressed && this.draft && this.draft.kind === 'polygon' && this.draft.points.length >= 3) {
                 this.finishDraft();

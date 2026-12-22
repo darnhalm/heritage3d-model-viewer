@@ -1919,15 +1919,6 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
                             {(!embedEnabled || embedPreset === 'full') && observerData?.camera?.mode !== '2d' && (
                                 <PostProcessingPanel observerData={observerData} setProperty={setProperty} />
                             )}
-                            {!embedEnabled && (
-                                <div id='export-settings-row'>
-                                    <Button
-                                        class={['secondary', 'export-settings-button']}
-                                        text={t('Export viewer settings', lang)}
-                                        onClick={() => exportViewerSettings()}
-                                    />
-                                </div>
-                            )}
                         </>
                     )}
                     {!embedEnabled && tab === 'alignment' && (
@@ -2817,6 +2808,19 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
                         );
                     })()}
                 </div>
+
+                {!embedEnabled && tab === 'scene' && (
+                    <div id='export-settings-row' className='scene-footer-actions'>
+                        <button
+                            type='button'
+                            className='poi-footer-btn export-settings-footer-btn'
+                            onClick={() => exportViewerSettings()}
+                        >
+                            <span className='export-settings-footer-icon' aria-hidden='true' />
+                            <span>{t('Export viewer settings', lang)}</span>
+                        </button>
+                    </div>
+                )}
 
                 {isPoiTabActive && (
                     <div id='poi-save-row' className='poi-footer-actions'>

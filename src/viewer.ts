@@ -2407,14 +2407,14 @@ class Viewer {
             },
             markupCallbacks: {
                 onDraftChange: draft => this.poiShapeRenderer.setDraft(draft),
-                onAddPin: (point, normal, color) => {
+                onAddPin: (point, normal, color, layerType = 'tour') => {
                     const headPos = this.camera.getPosition();
-                    const camView = {
+                    const camView = layerType === 'tour' ? {
                         position: [headPos.x, headPos.y, headPos.z] as [number, number, number],
                         focus: [point.x, point.y, point.z] as [number, number, number],
                         fov: 50
-                    };
-                    this.poiController?.addPoiAtWorldPoint(point, normal, color, camView);
+                    } : undefined;
+                    this.poiController?.addPoiAtWorldPoint(point, normal, color, camView, layerType);
                 },
                 onCommitShape: (kind, points, normals, color) => {
                     const headPos = this.camera.getPosition();

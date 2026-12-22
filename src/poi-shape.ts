@@ -1,6 +1,6 @@
 import { Color, Vec3 } from 'playcanvas';
 
-export type PoiDrawTool = 'pin' | 'stroke' | 'polygon';
+export type PoiDrawTool = 'pin' | 'point' | 'stroke' | 'polygon';
 
 export type PoiShape = {
     kind: 'stroke' | 'polygon';

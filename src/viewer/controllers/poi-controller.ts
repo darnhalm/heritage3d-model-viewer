@@ -719,33 +719,37 @@ class PoiController {
     }
 
     /**
-     * Place a classic pin POI at an explicit 3D surface hit (used by VR Markup tool).
+     * Place a Tour POI pin or a simple Vector Layer Point at an explicit 3D surface hit (used by VR Markup tool).
      *
      * @param point - World-space surface hit point.
      * @param normal - Outward surface normal.
      * @param color - Hex color string.
-     * @param customCamera - Optional camera view.
-     * @returns Created POI id.
+     * @param customCamera - Optional camera view (used for Tour POIs).
+     * @param layerType - `'tour'` for a full Tour POI, or `'vector'` for a simple Layer Point.
+     * @returns Created entry id.
      */
     addPoiAtWorldPoint(
         point: Vec3,
         normal: Vec3,
         color?: string,
-        customCamera?: PoiEntry['camera']
+        customCamera?: PoiEntry['camera'],
+        layerType: 'tour' | 'vector' = 'tour'
     ): string {
         const list = this.getPoiList();
-        const nextNumber = list.filter(p => !p.trigger).length + 1;
+        const isVector = layerType === 'vector';
+        const nextNumber = list.filter(p => !p.trigger && (isVector ? this.isVectorEntry(p) : !this.isVectorEntry(p))).length + 1;
         const hex = /^#[0-9a-f]{6}$/i.test(color ?? '') ? color! : this.getDrawColor();
         const nextPoi: PoiEntry = {
             id: `poi-${Date.now()}-${nextNumber}`,
             number: nextNumber,
-            title: `POI ${nextNumber}`,
+            title: isVector ? `${t('Point', this.observer.get('ui.language'))} ${nextNumber}` : `POI ${nextNumber}`,
             color: hex,
             duration: DEFAULT_POI_DURATION_SECONDS,
             holdTime: DEFAULT_POI_HOLD_TIME_SECONDS,
-            ...(customCamera ? { camera: customCamera } : {}),
+            ...(!isVector && customCamera ? { camera: customCamera } : {}),
             position: [Number(point.x.toFixed(5)), Number(point.y.toFixed(5)), Number(point.z.toFixed(5))],
-            normal: [Number(normal.x.toFixed(4)), Number(normal.y.toFixed(4)), Number(normal.z.toFixed(4))]
+            normal: [Number(normal.x.toFixed(4)), Number(normal.y.toFixed(4)), Number(normal.z.toFixed(4))],
+            ...(isVector ? { layer: this.getDefaultVectorLayerName(), layerType: 'vector' as const } : { layerType: 'tour' as const })
         };
         this.setActivePoi(nextPoi.id);
         this.setPoiList([...list, nextPoi]);
