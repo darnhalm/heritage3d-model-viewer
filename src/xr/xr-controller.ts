@@ -121,6 +121,14 @@ const readStickAxes = (source: XrInputSource | null): { x: number; y: number } =
     };
 };
 
+const tmpFingerV1 = new Vec3();
+const tmpFingerV2 = new Vec3();
+const OPEN_PALM_FINGERS = [
+    ['middle-finger-phalanx-proximal', 'middle-finger-phalanx-intermediate', 'middle-finger-tip'],
+    ['ring-finger-phalanx-proximal', 'ring-finger-phalanx-intermediate', 'ring-finger-tip'],
+    ['pinky-finger-phalanx-proximal', 'pinky-finger-phalanx-intermediate', 'pinky-finger-tip']
+] as const;
+
 const isButtonPressed = (source: XrInputSource | null, index: number): boolean => {
     const btn = source?.gamepad?.buttons?.[index];
     return !!btn && (btn.pressed || btn.value > 0.5);
@@ -1066,16 +1074,17 @@ export class XrSessionController {
                 }
             }
 
-            // Stop smooth hand cruise automatically when the hand opens, loses tracking, or aims at UI.
+            // Stop smooth hand cruise when the user deliberately opens their hand flat
+            // (all 3 non-index fingers straightened for >= 0.16 s) or tracking is lost.
             if (this.microCruiseWalkDir !== 0 || this.microCruiseTurnDir !== 0) {
                 const cruiseSource = this.microCruiseHandSide === 'left' ? leftSource : rightSource;
-                if (!microgesturesEnabled || this.lastPointingAtUi || !cruiseSource?.hand?.tracking) {
+                if (!microgesturesEnabled || !cruiseSource?.hand?.tracking) {
                     this.microCruiseWalkDir = 0;
                     this.microCruiseTurnDir = 0;
                     this.microCruiseOpenTimer = 0;
-                } else if (!this.isHandClosedForCruise(cruiseSource, rigScale)) {
+                } else if (this.isHandClearlyOpen(cruiseSource)) {
                     this.microCruiseOpenTimer += stepDt;
-                    if (this.microCruiseOpenTimer >= 0.12) {
+                    if (this.microCruiseOpenTimer >= 0.16) {
                         this.microCruiseWalkDir = 0;
                         this.microCruiseTurnDir = 0;
                         this.microCruiseOpenTimer = 0;
@@ -1086,16 +1095,16 @@ export class XrSessionController {
             }
 
             // Smooth acceleration / braking for continuous hand-cruise turning & walking.
-            const turnRate = this.microCruiseTurnDir === 0 ? 15 : 10;
+            const turnRate = this.microCruiseTurnDir === 0 ? 12 : 8;
             this.microCruiseTurnBlend += (this.microCruiseTurnDir - this.microCruiseTurnBlend) * (1 - Math.exp(-stepDt * turnRate));
             if (Math.abs(this.microCruiseTurnBlend) < 0.005) this.microCruiseTurnBlend = 0;
 
-            const walkRate = this.microCruiseWalkDir === 0 ? 14 : 9;
+            const walkRate = this.microCruiseWalkDir === 0 ? 12 : 7;
             this.microCruiseWalkBlend += (this.microCruiseWalkDir - this.microCruiseWalkBlend) * (1 - Math.exp(-stepDt * walkRate));
             if (Math.abs(this.microCruiseWalkBlend) < 0.005) this.microCruiseWalkBlend = 0;
 
             if (Math.abs(this.microCruiseTurnBlend) > 0.01 && Math.abs(aimStick.x) === 0) {
-                const handTurnSpeed = Math.max(30, Math.min(150, turnSpeed * 0.72));
+                const handTurnSpeed = Math.max(30, Math.min(160, turnSpeed * 0.78));
                 const cruiseYawRate = this.microCruiseTurnBlend * handTurnSpeed;
                 angularRateDegPerSec += cruiseYawRate;
                 yawDeltaDeg += cruiseYawRate * stepDt;
@@ -1319,23 +1328,37 @@ export class XrSessionController {
         this.lastPointingAtUi = false;
     }
 
-    private isHandClosedForCruise(source: XrInputSource | null, rigScale: number): boolean {
+    /**
+     * Scale-invariant open-hand check: returns `true` only when all three non-index fingers
+     * (middle, ring, pinky) are clearly straightened (`dot(v1, v2) > 0.88`, bend < ~28°).
+     * Works identically across any hand size so relaxed half-closed fingers during smooth
+     * microgesture walking/turning never trigger premature stops.
+     *
+     * @param source - Tracked WebXR hand input source.
+     * @returns `true` if the hand is deliberately opened flat.
+     */
+    private isHandClearlyOpen(source: XrInputSource | null): boolean {
         const hand = source?.hand;
-        if (!hand || !hand.tracking) return false;
-        const palm = hand.getJointById('middle-finger-metacarpal') ?? hand.getJointById('wrist');
-        const palmPos = palm?.getPosition();
-        if (!palmPos) return false;
-        const invScale = 1 / Math.max(1e-4, rigScale);
-        let reachSum = 0;
-        let count = 0;
-        for (const id of ['middle-finger-tip', 'ring-finger-tip', 'pinky-finger-tip'] as const) {
-            const tipPos = hand.getJointById(id)?.getPosition();
-            if (tipPos) {
-                reachSum += tipPos.distance(palmPos) * invScale;
-                count++;
+        if (!hand || !hand.tracking) return true;
+        let straightCount = 0;
+        let checked = 0;
+        for (const [mcpId, pipId, tipId] of OPEN_PALM_FINGERS) {
+            const mcp = hand.getJointById(mcpId)?.getPosition();
+            const pip = hand.getJointById(pipId)?.getPosition();
+            const tip = hand.getJointById(tipId)?.getPosition();
+            if (!mcp || !pip || !tip) continue;
+            tmpFingerV1.sub2(pip, mcp);
+            tmpFingerV2.sub2(tip, pip);
+            const len1 = tmpFingerV1.length();
+            const len2 = tmpFingerV2.length();
+            if (len1 < 1e-5 || len2 < 1e-5) continue;
+            checked++;
+            const cosAngle = tmpFingerV1.dot(tmpFingerV2) / (len1 * len2);
+            if (cosAngle > 0.88) {
+                straightCount++;
             }
         }
-        return count > 0 && (reachSum / count) < 0.095;
+        return checked > 0 && straightCount === checked;
     }
 
     private readHandMicrogestureEdges(source: XrInputSource | null, side: 'left' | 'right'): XrMicrogestureAction[] {

@@ -4,6 +4,7 @@ import {
     BLEND_NORMAL,
     CULLFACE_NONE,
     FILTER_LINEAR,
+    FUNC_ALWAYS,
     PIXELFORMAT_RGBA8,
     SORTMODE_BACK2FRONT,
     SORTMODE_NONE,
@@ -462,9 +463,13 @@ export class XrWristMenu {
         this.material.opacityMap = this.texture;
         this.material.opacityMapChannel = 'a';
         this.material.opacity = 0.98;
+        this.material.alphaTest = 0.05;
         this.material.blendType = BLEND_NORMAL;
-        this.material.depthTest = false;
-        this.material.depthWrite = false;
+        // Draw over scene geometry (FUNC_ALWAYS) while still writing true 3D panel depth
+        // so the subsequent XrHands layer Z-tests fingers cleanly in front of / behind the canvas.
+        this.material.depthTest = true;
+        this.material.depthFunc = FUNC_ALWAYS;
+        this.material.depthWrite = true;
         this.material.cull = CULLFACE_NONE;
         this.material.update();
 
@@ -503,9 +508,11 @@ export class XrWristMenu {
         this.lodMaterial.opacityMap = this.lodTexture;
         this.lodMaterial.opacityMapChannel = 'a';
         this.lodMaterial.opacity = 0.98;
+        this.lodMaterial.alphaTest = 0.05;
         this.lodMaterial.blendType = BLEND_NORMAL;
-        this.lodMaterial.depthTest = false;
-        this.lodMaterial.depthWrite = false;
+        this.lodMaterial.depthTest = true;
+        this.lodMaterial.depthFunc = FUNC_ALWAYS;
+        this.lodMaterial.depthWrite = true;
         this.lodMaterial.cull = CULLFACE_NONE;
         this.lodMaterial.update();
 
@@ -544,9 +551,11 @@ export class XrWristMenu {
         this.markupMaterial.opacityMap = this.markupTexture;
         this.markupMaterial.opacityMapChannel = 'a';
         this.markupMaterial.opacity = 0.98;
+        this.markupMaterial.alphaTest = 0.05;
         this.markupMaterial.blendType = BLEND_NORMAL;
-        this.markupMaterial.depthTest = false;
-        this.markupMaterial.depthWrite = false;
+        this.markupMaterial.depthTest = true;
+        this.markupMaterial.depthFunc = FUNC_ALWAYS;
+        this.markupMaterial.depthWrite = true;
         this.markupMaterial.cull = CULLFACE_NONE;
         this.markupMaterial.update();
 

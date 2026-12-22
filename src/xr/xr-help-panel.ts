@@ -4,6 +4,7 @@ import {
     BLEND_NORMAL,
     CULLFACE_NONE,
     FILTER_LINEAR,
+    FUNC_ALWAYS,
     PIXELFORMAT_RGBA8,
     SORTMODE_NONE,
     Color,
@@ -445,9 +446,11 @@ export class XrHelpPanel {
         this.material.opacityMap = this.texture;
         this.material.opacityMapChannel = 'a';
         this.material.opacity = 0.98;
+        this.material.alphaTest = 0.05;
         this.material.blendType = BLEND_NORMAL;
-        this.material.depthTest = false;
-        this.material.depthWrite = false;
+        this.material.depthTest = true;
+        this.material.depthFunc = FUNC_ALWAYS;
+        this.material.depthWrite = true;
         this.material.cull = CULLFACE_NONE;
         this.material.update();
 

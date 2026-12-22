@@ -6,6 +6,7 @@ import {
     FILTER_LINEAR,
     PIXELFORMAT_RGBA8,
     SHADERLANGUAGE_GLSL,
+    SORTMODE_BACK2FRONT,
     SORTMODE_NONE,
     Color,
     Entity,
@@ -243,6 +244,8 @@ export class XrHandsVisuals {
         left: false,
         right: false
     };
+
+    private handsLayer: Layer | null = null;
 
     private hudLayer: Layer | null = null;
 
@@ -495,14 +498,51 @@ export class XrHandsVisuals {
         return this.postured[side];
     }
 
+    private ensureHandsLayer(): Layer {
+        if (this.handsLayer) return this.handsLayer;
+        this.handsLayer = new Layer({
+            name: 'XrHands',
+            opaqueSortMode: SORTMODE_NONE,
+            transparentSortMode: SORTMODE_BACK2FRONT
+        });
+        // Render hands & controllers strictly AFTER XrWristMenu (which writes its panel depth
+        // via depthFunc = FUNC_ALWAYS + depthWrite = true) so fingers in front of the menu
+        // naturally appear over the canvas while hands behind the menu are occluded by it.
+        const wristLayer = this.app.scene.layers.getLayerByName('XrWristMenu');
+        const wristIdx = wristLayer ? this.app.scene.layers.getTransparentIndex(wristLayer) : -1;
+        if (wristIdx >= 0) {
+            this.app.scene.layers.insert(this.handsLayer, wristIdx + 1);
+        } else {
+            this.app.scene.layers.push(this.handsLayer);
+        }
+        const cam = this.cameraEntity.camera;
+        if (cam && !cam.layers.includes(this.handsLayer.id)) {
+            cam.layers = [...cam.layers, this.handsLayer.id];
+        }
+        return this.handsLayer;
+    }
+
+    private assignEntityToHandsLayer(root: Entity, layerId: number) {
+        const renders = root.findComponents('render') as unknown as Array<{ layers: number[] }>;
+        for (const r of renders) {
+            r.layers = [layerId];
+        }
+    }
+
     private ensureHudLayer(): Layer {
         if (this.hudLayer) return this.hudLayer;
+        const handsLayer = this.ensureHandsLayer();
         this.hudLayer = new Layer({
             name: 'XrHandPhalanxHud',
             opaqueSortMode: SORTMODE_NONE,
             transparentSortMode: SORTMODE_NONE
         });
-        this.app.scene.layers.pushTransparent(this.hudLayer);
+        const handsTransIdx = this.app.scene.layers.getTransparentIndex(handsLayer);
+        if (handsTransIdx >= 0) {
+            this.app.scene.layers.insertTransparent(this.hudLayer, handsTransIdx + 1);
+        } else {
+            this.app.scene.layers.pushTransparent(this.hudLayer);
+        }
         const cam = this.cameraEntity.camera;
         if (cam && !cam.layers.includes(this.hudLayer.id)) {
             cam.layers = [...cam.layers, this.hudLayer.id];
@@ -544,7 +584,7 @@ export class XrHandsVisuals {
         material.opacityMapChannel = 'a';
         material.opacity = 0.92;
         material.blendType = BLEND_NORMAL;
-        material.depthTest = false;
+        material.depthTest = true;
         material.depthWrite = false;
         material.cull = CULLFACE_NONE;
         material.update();
@@ -710,8 +750,10 @@ export class XrHandsVisuals {
 
         this.destroyController(source);
 
+        const handsLayer = this.ensureHandsLayer();
         const entity = container.instantiateRenderEntity();
         this.disableShadows(entity);
+        this.assignEntityToHandsLayer(entity, handsLayer.id);
         const handInstances: MeshInstance[] = [];
         if (source.hand) {
             this.applyCleanHandMaterial(entity, handInstances);
@@ -742,6 +784,7 @@ export class XrHandsVisuals {
     private attachFallbackVisual(source: XrInputSource) {
         this.destroyController(source);
 
+        const handsLayer = this.ensureHandsLayer();
         const root = new Entity(`XrFallback_${source.handedness}`);
         const jointMap = new Map<XrJoint, Entity>();
 
@@ -752,7 +795,8 @@ export class XrHandsVisuals {
                     type: 'sphere',
                     material: this.fallbackHandMat,
                     castShadows: false,
-                    receiveShadows: false
+                    receiveShadows: false,
+                    layers: [handsLayer.id]
                 });
                 const r = Math.max(0.005, Math.min(0.013, joint.radius || 0.008)) * 1.6;
                 dot.setLocalScale(r, r, r);
@@ -765,7 +809,8 @@ export class XrHandsVisuals {
                 type: 'capsule',
                 material: this.fallbackControllerMat,
                 castShadows: false,
-                receiveShadows: false
+                receiveShadows: false,
+                layers: [handsLayer.id]
             });
             handle.setLocalPosition(0, -0.025, 0.02);
             handle.setLocalEulerAngles(-32, 0, 0);
@@ -777,7 +822,8 @@ export class XrHandsVisuals {
                 type: 'cylinder',
                 material: this.fallbackControllerMat,
                 castShadows: false,
-                receiveShadows: false
+                receiveShadows: false,
+                layers: [handsLayer.id]
             });
             cap.setLocalPosition(0, 0.01, -0.015);
             cap.setLocalScale(0.048, 0.014, 0.048);
@@ -892,6 +938,14 @@ export class XrHandsVisuals {
             }
             this.app.scene.layers.remove(this.hudLayer);
             this.hudLayer = null;
+        }
+        if (this.handsLayer) {
+            const cam = this.cameraEntity.camera;
+            if (cam) {
+                cam.layers = cam.layers.filter(id => id !== this.handsLayer!.id);
+            }
+            this.app.scene.layers.remove(this.handsLayer);
+            this.handsLayer = null;
         }
         this.fallbackControllerMat.destroy();
         this.fallbackHandMat.destroy();
