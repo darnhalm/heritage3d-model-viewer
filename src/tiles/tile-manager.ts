@@ -1413,6 +1413,12 @@ export class TileManager {
             } else {
                 this.overviewProtectedTiles.forEach((tile) => {
                     tile.lastUsedFrame = this.frame;
+                    // While the VR map preloader is actively building, give its coarse overview
+                    // tiles top download priority so they don't starve behind close-up floor tiles.
+                    if (tile.state === TILE_QUEUED) {
+                        tile.inFrustum = true;
+                        tile.error = Math.max(tile.error, 1e6);
+                    }
                 });
             }
         }
@@ -2664,10 +2670,10 @@ export class TileManager {
     /**
      * Collect and stream a uniform complete top-down map cover for the VR field map.
      *
-     * Uses real geometric-error refinement (`targetError = span / 160`) in breadth-first order
-     * so empty placeholder stubs and partial coarse root fragments (common in large multi-block
-     * Metashape/Agisoft tilesets) refine down to the exact uniform level that covers 100% of
-     * the site without descending into full-resolution close-up blocks.
+     * Uses geometric-error refinement (`targetError = span / 38`) combined with a frontier
+     * tile budget (`maxCover = 140`) in breadth-first order so empty placeholder stubs and
+     * partial coarse root fragments refine cleanly to the exact uniform level covering 100%
+     * of the site without exploding into hundreds of deep external sub-tilesets.
      *
      * @returns Loaded cover entities, pending flag, progress counters, and tight world bounds.
      */
@@ -2679,21 +2685,21 @@ export class TileManager {
         this.overviewWarmupUntil = performance.now() + 3000;
         this.overviewProtectedTiles.clear();
 
-        // Derive the target geometric error directly from the tileset's horizontal footprint
-        // (~1/160 of the footprint span). On a 30 GB multi-block site (~7 km root octree),
-        // this skips 300-byte stubs and partial 3 KB roots and lands directly on the ~99 uniform
-        // ~50 KB overview tiles (~5 MB total) that cover 100% of the terrain.
+        // Target ~1/38 of the horizontal footprint span (~35 m on a 1.35 km site, ~0.5 m on a
+        // 20 m monument). On a 30 GB multi-block site (Palmira), this skips 300-byte stubs and
+        // partial root tiles and lands directly on the ~99 uniform ~50 KB tiles (~5 MB total)
+        // without descending into the 379 deeper external sub-tilesets.
         const b = this.bounds;
         const spanXZ = b ? Math.max(b.halfExtents.x, b.halfExtents.z) * 2 : 100;
-        const targetError = Math.max(0.02, spanXZ / 160);
+        const targetError = Math.max(0.02, spanXZ / 38);
 
         let pending = false;
         let readyCount = 0;
         let totalCount = 0;
         let visited = 0;
         let requested = 0;
-        const maxVisited = 8192;
-        const maxCover = 220;
+        const maxVisited = 4096;
+        const maxCover = 140;
 
         const bfs: Tile[] = [this.rootTile];
         let head = 0;
@@ -2705,6 +2711,8 @@ export class TileManager {
                 if (tile.state === TILE_UNLOADED) {
                     this.overviewProtectedTiles.add(tile);
                     tile.lastUsedFrame = this.frame;
+                    tile.inFrustum = true;
+                    tile.error = Math.max(tile.error, 1e6);
                     this.requestExternalTileset(tile);
                     requested++;
                     totalCount++;
@@ -2717,6 +2725,8 @@ export class TileManager {
                 } else {
                     this.overviewProtectedTiles.add(tile);
                     tile.lastUsedFrame = this.frame;
+                    tile.inFrustum = true;
+                    tile.error = Math.max(tile.error, 1e6);
                     totalCount++;
                     pending = true;
                 }
@@ -2734,7 +2744,11 @@ export class TileManager {
 
             const hasChildren = tile.children.length > 0;
             const hasContent = tile.contentUris.length > 0 && tile.depth >= this.minimumRenderableDepth;
-            const needsRefine = hasChildren && (!hasContent || tile.geometricError > targetError);
+            const remainingBfs = bfs.length - head;
+            const projectedFrontier = totalCount + remainingBfs + tile.children.length;
+            const childrenAreAllExternal = hasChildren && tile.children.every(c => !!c.externalTilesetUri);
+            const canAffordRefine = projectedFrontier <= maxCover && !(hasContent && childrenAreAllExternal);
+            const needsRefine = hasChildren && (!hasContent || (tile.geometricError > targetError && canAffordRefine));
 
             if (!needsRefine && hasContent) {
                 if (tile.state === TILE_READY) {
@@ -2747,7 +2761,6 @@ export class TileManager {
                         totalCount++;
                         if (tile.refine !== 'ADD') continue;
                     } else if (!hasChildren) {
-                        // Truly empty leaf tile: count as done.
                         readyCount++;
                         totalCount++;
                         continue;
@@ -2760,6 +2773,8 @@ export class TileManager {
                 } else {
                     this.overviewProtectedTiles.add(tile);
                     tile.lastUsedFrame = this.frame;
+                    tile.inFrustum = true;
+                    tile.error = Math.max(tile.error, 1e6);
                     if (tile.state === TILE_UNLOADED) {
                         this.requestContent(tile, true);
                     }

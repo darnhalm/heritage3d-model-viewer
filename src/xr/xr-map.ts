@@ -617,8 +617,8 @@ export class XrLookDownMap {
                         this.buildTotalCount = total;
                         this.lastProgressAt = nowMs;
                     }
-                    const stalled = nowMs - this.lastProgressAt >= 25000 && overview.entities.length > 0;
-                    if ((!overview.pending && overview.entities.length > 0) || stalled) {
+                    const stalled = nowMs - this.lastProgressAt >= 20000;
+                    if (!overview.pending || stalled) {
                         if (overview.bounds) {
                             this.applyMapBounds(overview.bounds);
                         } else if (this.fallbackSceneBounds) {
