@@ -2640,6 +2640,90 @@ export class TileManager {
     }
 
     /**
+     * Request the coarsest non-empty overview branches in the background (even behind the user's
+     * back) so the VR look-down map can capture a single complete top-down snapshot as soon as
+     * the overview tiles finish streaming.
+     *
+     * @returns Loaded coarse overview entities, whether more overview tiles are still pending,
+     * and the tight world-space bounding box of loaded overview geometry (if any).
+     */
+    ensureCoarseOverview(): { entities: Entity[]; pending: boolean; bounds: BoundingBox | null } {
+        const entities: Entity[] = [];
+        if (!this.rootTile || this.disposed) {
+            return { entities, pending: false, bounds: null };
+        }
+        let pending = false;
+        let visited = 0;
+        let requested = 0;
+        const maxVisited = 2048;
+        const maxBranches = 64;
+
+        const walk = (tile: Tile) => {
+            if (++visited > maxVisited || entities.length + requested >= maxBranches) return;
+
+            if (tile.externalTilesetUri) {
+                if (tile.state === TILE_UNLOADED) {
+                    this.requestExternalTileset(tile);
+                    pending = true;
+                    return;
+                }
+                if (tile.state === TILE_FAILED) return;
+                if (tile.externalRoot) {
+                    walk(tile.externalRoot);
+                } else {
+                    pending = true;
+                }
+                return;
+            }
+
+            if (tile.implicit && !tile.implicit.expanded) {
+                this.expandImplicit(tile, false);
+                pending = true;
+                return;
+            }
+
+            if (tile.contentUris.length > 0 && tile.depth >= this.minimumRenderableDepth) {
+                if (tile.state === TILE_READY) {
+                    const hasGeometry = !!tile.entity && this.getTileMeshInstances(tile).length > 0;
+                    if (hasGeometry) {
+                        entities.push(tile.entity!);
+                        if (tile.refine !== 'ADD') return;
+                    }
+                    // Empty placeholder content (e.g. 300-byte stub root .b3dm): descend into children.
+                } else if (tile.state !== TILE_FAILED) {
+                    this.requestContent(tile, false);
+                    requested++;
+                    pending = true;
+                    if (tile.refine !== 'ADD') return;
+                }
+            }
+
+            for (const child of tile.children) {
+                walk(child);
+            }
+        };
+
+        walk(this.rootTile);
+
+        let tightBounds: BoundingBox | null = null;
+        for (const ent of entities) {
+            const renders = ent.findComponents('render') as unknown as Array<{ meshInstances?: MeshInstance[] }>;
+            for (const r of renders) {
+                if (!r.meshInstances) continue;
+                for (const mi of r.meshInstances) {
+                    if (!tightBounds) {
+                        tightBounds = mi.aabb.clone();
+                    } else {
+                        tightBounds.add(mi.aabb);
+                    }
+                }
+            }
+        }
+
+        return { entities, pending, bounds: tightBounds };
+    }
+
+    /**
      * Пройти по видимым сейчас тайлам вместе с их глубиной в дереве.
      *
      * Нужно раскраске блоков по LOD: цвет выбирается по глубине, а меши приходится брать

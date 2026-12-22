@@ -30,6 +30,12 @@ import { getScaledRayOrigin } from './xr-ray-utils';
 import type { WalkSurfaceProbeFn } from './xr-teleport';
 import type { XrPoiTarget } from './xr-wrist-menu';
 
+export type XrMapOverviewState = {
+    entities: Entity[];
+    pending: boolean;
+    bounds?: BoundingBox | null;
+};
+
 const MAP_CANVAS_SIZE = 640;
 const PHOTO_RES = 512;
 const MAP_WORLD_WIDTH_M = 0.46;
@@ -170,7 +176,7 @@ export class XrLookDownMap {
 
     private readonly cameraEntity: Entity;
 
-    private readonly getCoarsestTileEntities?: () => Entity[];
+    private readonly getOverviewState?: () => XrMapOverviewState | null;
 
     private readonly onJumpToPoi?: (poi: XrPoiTarget) => void;
 
@@ -220,6 +226,20 @@ export class XrLookDownMap {
 
     private captureWaitFrames = 0;
 
+    private captureStartedAt = 0;
+
+    private lastOverviewCheckAt = 0;
+
+    private lastIntermediateCaptureAt = 0;
+
+    private capturedEntityCount = 0;
+
+    private pendingCaptureFinal = true;
+
+    private pendingCaptureEntities: Entity[] = [];
+
+    private fallbackSceneBounds: BoundingBox | null = null;
+
     private tempEnabledRestore: Array<{ entity: Entity; wasEnabled: boolean }> = [];
 
     private captureHooksBound = false;
@@ -246,13 +266,13 @@ export class XrLookDownMap {
         app: AppBase,
         observer: Observer,
         cameraEntity: Entity,
-        getCoarsestTileEntities?: () => Entity[],
+        getOverviewState?: () => XrMapOverviewState | null,
         onJumpToPoi?: (poi: XrPoiTarget) => void
     ) {
         this.app = app;
         this.observer = observer;
         this.cameraEntity = cameraEntity;
-        this.getCoarsestTileEntities = getCoarsestTileEntities;
+        this.getOverviewState = getOverviewState;
         this.onJumpToPoi = onJumpToPoi;
     }
 
@@ -427,15 +447,7 @@ export class XrLookDownMap {
         }
     }
 
-    /**
-     * Configure orthographic map bounds and schedule a single-frame top-down snapshot on XR start.
-     *
-     * @param bounds - Current scene bounding box.
-     */
-    prepare(bounds: BoundingBox) {
-        this.ensureInitialized();
-        this.restoreTempTileVisibility();
-
+    private applyMapBounds(bounds: BoundingBox) {
         const min = bounds.getMin();
         const max = bounds.getMax();
         const spanX = Math.max(1, max.x - min.x);
@@ -463,11 +475,32 @@ export class XrLookDownMap {
             }
             this.orthoCamEntity.enabled = false;
         }
+    }
+
+    /**
+     * Configure orthographic map bounds and arm the top-down snapshot on XR start.
+     * For streamed 3D Tiles, waits in the background until the coarse overview is ready
+     * before taking a single clean snapshot (freezing permanently once captured).
+     *
+     * @param bounds - Current scene bounding box.
+     */
+    prepare(bounds: BoundingBox) {
+        this.ensureInitialized();
+        this.restoreTempTileVisibility();
+        this.fallbackSceneBounds = bounds.clone();
+        this.applyMapBounds(bounds);
+
         if (this.photoQuad) this.photoQuad.enabled = false;
         if (this.rootEntity) this.rootEntity.enabled = false;
 
         this.captureState = 'waiting';
         this.captureWaitFrames = 15;
+        this.captureStartedAt = performance.now();
+        this.lastOverviewCheckAt = 0;
+        this.lastIntermediateCaptureAt = 0;
+        this.capturedEntityCount = 0;
+        this.pendingCaptureFinal = true;
+        this.pendingCaptureEntities = [];
         this.trail = [];
         this.shown = false;
     }
@@ -480,6 +513,8 @@ export class XrLookDownMap {
         if (this.orthoCamEntity) this.orthoCamEntity.enabled = false;
         if (this.photoQuad) this.photoQuad.enabled = false;
         this.captureState = 'idle';
+        this.capturedEntityCount = 0;
+        this.pendingCaptureEntities = [];
         this.trail = [];
         this.poiHitboxes = [];
         this.hoveredPoiId = null;
@@ -493,7 +528,7 @@ export class XrLookDownMap {
         if (this.disposed || this.captureState !== 'capturing' || !this.orthoCamEntity) return;
         // Enable coarsest loaded tiles AFTER TileManager.update() finishes and BEFORE
         // orthoCamEntity renders, so frustum culling never turns them back off mid-frame.
-        const coarse = this.getCoarsestTileEntities?.() ?? [];
+        const coarse = this.pendingCaptureEntities;
         this.tempEnabledRestore = coarse.map(entity => ({
             entity,
             wasEnabled: entity.enabled
@@ -509,7 +544,7 @@ export class XrLookDownMap {
         if (this.orthoCamEntity) this.orthoCamEntity.enabled = false;
         this.restoreTempTileVisibility();
         if (this.photoQuad && !this.disposed) this.photoQuad.enabled = true;
-        this.captureState = 'done';
+        this.captureState = this.pendingCaptureFinal ? 'done' : 'waiting';
         this.unbindCaptureHooks();
     };
 
@@ -556,15 +591,45 @@ export class XrLookDownMap {
     ): boolean {
         if (this.disposed || !this.initialized || !this.rootEntity || !this.photoQuad || !this.hudQuad) return false;
 
-        // 1-frame offscreen orthographic snapshot with all coarsest loaded tiles temporarily visible
-        // during prerender -> postrender (after TileManager.update() finishes) so areas behind
-        // the player's back never appear as missing holes or Bayer-dither checkerboards on the map.
+        // Background overview warmup + single clean top-down snapshot once overview tiles are ready.
+        // If the user looks down before overview finishes streaming, capture one intermediate frame
+        // so the map is never blank, then freeze permanently after the final complete capture.
         if (this.captureState === 'waiting') {
             if (this.captureWaitFrames > 0) {
                 this.captureWaitFrames--;
             } else if (this.orthoCamEntity) {
-                this.captureState = 'capturing';
-                this.bindCaptureHooks();
+                const nowMs = performance.now();
+                if (nowMs - this.lastOverviewCheckAt >= 250) {
+                    this.lastOverviewCheckAt = nowMs;
+                    const overview = this.getOverviewState?.() ?? null;
+                    if (!overview) {
+                        // Static non-tileset model: capture once immediately and freeze.
+                        this.pendingCaptureEntities = [];
+                        this.pendingCaptureFinal = true;
+                        this.captureState = 'capturing';
+                        this.bindCaptureHooks();
+                    } else {
+                        const timedOut = nowMs - this.captureStartedAt >= 15000;
+                        const readyFinal = (!overview.pending && overview.entities.length > 0) || timedOut;
+                        const needIntermediate = !readyFinal && this.shown &&
+                            overview.entities.length > this.capturedEntityCount &&
+                            (this.capturedEntityCount === 0 || nowMs - this.lastIntermediateCaptureAt >= 1200);
+
+                        if (readyFinal || needIntermediate) {
+                            if (overview.bounds) {
+                                this.applyMapBounds(overview.bounds);
+                            } else if (this.fallbackSceneBounds) {
+                                this.applyMapBounds(this.fallbackSceneBounds);
+                            }
+                            this.pendingCaptureEntities = overview.entities;
+                            this.capturedEntityCount = overview.entities.length;
+                            this.pendingCaptureFinal = readyFinal;
+                            if (!readyFinal) this.lastIntermediateCaptureAt = nowMs;
+                            this.captureState = 'capturing';
+                            this.bindCaptureHooks();
+                        }
+                    }
+                }
             }
         }
 

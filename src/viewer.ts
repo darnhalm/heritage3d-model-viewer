@@ -2400,7 +2400,7 @@ class Viewer {
                 return Number.isFinite(unitScale) && unitScale > 0 ? unitScale : 1;
             },
             isWalkMode: () => this.cameraControls.mode === 'walk',
-            getCoarsestTileEntities: () => this.tileManager?.getCoarsestLoadedEntities() ?? [],
+            getOverviewState: () => (this.tileManager ? this.tileManager.ensureCoarseOverview() : null),
             getGalleryWallInfo: () => this.orthoCanvas?.getGalleryInfo() ?? null,
             switchRepresentation: (id: string) => {
                 this.switchRepresentation(id).catch(() => {});
