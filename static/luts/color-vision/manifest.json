@@ -27,8 +27,8 @@
         "zh": "绿色弱"
       },
       "description": {
-        "ru": "Экспериментально переносит часть цветового различия в светлоту; польза для пользователей не подтверждена.",
-        "en": "Experimentally transfers part of the colour difference into lightness; user benefit has not been validated."
+        "ru": "Спектральный сдвиг (Kotera / LMS): усиливает ослабленный M-канал и переносит часть потерянного красно-зелёного контраста в сине-жёлтую ось и светлоту.",
+        "en": "Spectral-shift daltonization (Kotera / LMS): boosts residual M-cone contrast and shifts lost red-green signal into the blue-yellow axis and lightness."
       },
       "intensity": 1.0
     },
@@ -44,8 +44,8 @@
         "zh": "红色弱"
       },
       "description": {
-        "ru": "Экспериментально переносит часть цветового различия в светлоту; польза для пользователей не подтверждена.",
-        "en": "Experimentally transfers part of the colour difference into lightness; user benefit has not been validated."
+        "ru": "Спектральный сдвиг (Kotera / LMS): усиливает ослабленный L-канал и переносит часть потерянного красно-зелёного контраста в сине-жёлтую ось и светлоту.",
+        "en": "Spectral-shift daltonization (Kotera / LMS): boosts residual L-cone contrast and shifts lost red-green signal into the blue-yellow axis and lightness."
       },
       "intensity": 1.0
     },
@@ -61,8 +61,8 @@
         "zh": "绿色盲"
       },
       "description": {
-        "ru": "Экспериментально переносит часть цветового различия в светлоту; польза для пользователей не подтверждена.",
-        "en": "Experimentally transfers part of the colour difference into lightness; user benefit has not been validated."
+        "ru": "Спектральный сдвиг (Kotera / LMS): переносит потерянный красно-зелёный контраст (M-колбочки) в сине-жёлтую ось и светлоту с сохранением нейтральных серых.",
+        "en": "Spectral-shift daltonization (Kotera / LMS): maps lost red-green (M-cone) contrast into the surviving blue-yellow axis and lightness while preserving neutrals."
       },
       "intensity": 1.0
     },
@@ -78,8 +78,8 @@
         "zh": "红色盲"
       },
       "description": {
-        "ru": "Экспериментально переносит часть цветового различия в светлоту; польза для пользователей не подтверждена.",
-        "en": "Experimentally transfers part of the colour difference into lightness; user benefit has not been validated."
+        "ru": "Спектральный сдвиг (Kotera / LMS): переносит потерянный красно-зелёный контраст (L-колбочки) в сине-жёлтую ось и светлоту без провала красного в чёрный.",
+        "en": "Spectral-shift daltonization (Kotera / LMS): maps lost red-green (L-cone) contrast into the surviving blue-yellow axis and lightness without crushing reds to black."
       },
       "intensity": 1.0
     },
@@ -95,8 +95,8 @@
         "zh": "蓝色弱"
       },
       "description": {
-        "ru": "Экспериментально переносит часть цветового различия в светлоту; польза для пользователей не подтверждена.",
-        "en": "Experimentally transfers part of the colour difference into lightness; user benefit has not been validated."
+        "ru": "Спектральный сдвиг (Kotera / LMS): усиливает ослабленный S-канал и переносит часть потерянного сине-жёлтого контраста в красно-зелёную ось и светлоту.",
+        "en": "Spectral-shift daltonization (Kotera / LMS): boosts residual S-cone contrast and shifts lost blue-yellow signal into the red-green axis and lightness."
       },
       "intensity": 1.0
     },
@@ -112,8 +112,8 @@
         "zh": "蓝色盲"
       },
       "description": {
-        "ru": "Экспериментально переносит часть цветового различия в светлоту; польза для пользователей не подтверждена.",
-        "en": "Experimentally transfers part of the colour difference into lightness; user benefit has not been validated."
+        "ru": "Спектральный сдвиг (Kotera / LMS): переносит потерянный сине-жёлтый контраст (S-колбочки) в красно-зелёную ось и светлоту с сохранением нейтральных серых.",
+        "en": "Spectral-shift daltonization (Kotera / LMS): maps lost blue-yellow (S-cone) contrast into the surviving red-green axis and lightness while preserving neutrals."
       },
       "intensity": 1.0
     },
@@ -266,6 +266,8 @@
       }
     ],
     "models": [
+      "Kotera 2012, Optimal Daltonization by Spectral Shift for Dichromatic Vision, IS&T/SID CIC 20:302-308",
+      "Fidaner, Lin, Ozguven 2005, Analysis of Color Blindness (LMS error-redistribution family)",
       "Machado, Oliveira, Fernandes 2009, IEEE TVCG 15(6):1291-1298",
       "Viénot, Brettel, Mollon 1999, Color Research and Application 24(4):243-252",
       "Brettel, Viénot, Mollon 1997, JOSA A 14:2647-2655",

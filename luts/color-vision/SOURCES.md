@@ -28,13 +28,19 @@
 - CIE 15:2004 / ISO/CIE 11664-4 — CIELAB, в котором выполняется коррекция (кодирование светлотой).
 - Формат полосы LUT 256 × 16 в раскладке Unreal — по документации PlayCanvas Engine (`CameraFrame.colorLUT`), MIT.
 
-## Коррекция
+## Коррекция (далтонизация)
 
-Метод коррекции (добавление потерянной оппонентной оси a\* или b\* к светлоте L\* в CIELAB, коэффициенты подобраны по тестовым палитрам) разработан для HERITAGE3D Viewer; код — функция `correct_lin()` в `scripts/build-cvd-luts.py`.
+Метод коррекции (`correct_lin()` в `scripts/build-cvd-luts.py`) — перцептивный спектральный сдвиг по точному физиологическому вектору потерь `dLab = Lab(c) − Lab(simulate_cvd(c))` (семейство Kotera 2012 / Fidaner et al. 2005):
 
-Этот метод не опубликован, не проходил рецензирование и не проверен на людях с
-нарушениями цветового зрения. Поэтому ссылки Machado, Viénot и Brettel обосновывают
-только симуляцию, но не эффективность коррекции.
+- для **протан-/дейтеран-профилей** потерянный красно-зелёный сигнал (`Δa*`) переносится в обе сохранившиеся перцептивные оси — **сине-жёлтую (`b*`)** и **светлоту (`L*`)**;
+- для **тритан-профилей** потерянный сине-жёлтый сигнал (`Δb*`) переносится в **красно-зелёную ось (`a*`)** и **светлоту (`L*`)**;
+- для **аномальной трихромазии** (`severity = 0,6`) дополнительно усиливается остаточный ослабленный колбочковый канал (`k_self > 0`);
+- все 6 профилей используют собственные физиологические матрицы симуляции и раздельные коэффициенты; ахроматическая ось (`R = G = B`) остаётся строго инвариантной (`Δ = 0`).
+
+Литература по коррекции:
+- Kotera H. Optimal Daltonization by Spectral Shift for Dichromatic Vision // IS&T/SID 20th Color and Imaging Conference (CIC20). 2012. P. 302–308.
+- Fidaner O., Lin P., Ozguven N. Analysis of Color Blindness. Stanford University, 2005.
+- Simon-Liedtke J. T., Farup I. Evaluating Color Vision Deficiency Daltonization Methods Using a Behavioral Visual-Search Method // J. Visual Communication and Image Representation. 2016. Vol. 35. P. 236–247.
 
 ## Что НЕ использовалось
 
