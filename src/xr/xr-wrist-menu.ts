@@ -1038,11 +1038,13 @@ export class XrWristMenu {
         }
 
         const isRightHand = leftSource.handedness === 'right';
-        tmpWristOffset.set((isRightHand ? -0.11 : 0.11) * rigScale, 0.045 * rigScale, -0.02 * rigScale);
+        // Sit flush beside the flat thumbstick/buttons deck (+Y normal in WebXR gripSpace),
+        // angled just 5° toward the user instead of tilting along the handle.
+        tmpWristOffset.set((isRightHand ? -0.125 : 0.125) * rigScale, 0.018 * rigScale, -0.015 * rigScale);
         tmpWristRot.transformVector(tmpWristOffset, tmpWristOffset);
         tmpMenuPos.add(tmpWristOffset);
 
-        tmpTiltQuat.setFromEulerAngles(-52, isRightHand ? -18 : 18, 0);
+        tmpTiltQuat.setFromEulerAngles(-85, 0, 0);
         tmpWristRot.mul(tmpTiltQuat);
 
         this.rootEntity.setPosition(tmpMenuPos);
