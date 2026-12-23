@@ -5,6 +5,7 @@ import {
     CULLFACE_NONE,
     FILTER_LINEAR,
     PIXELFORMAT_RGBA8,
+    SORTMODE_BACK2FRONT,
     SORTMODE_NONE,
     Color,
     Entity,
@@ -21,6 +22,7 @@ import {
 import { formatShapeSummary, parsePoiShape, type PoiShape } from '../poi-shape';
 import { normalizeXrLang, xrText, type XrLang } from './xr-prefs-cookie';
 import { getHandPalmDotUp, getRigUp, getScaledRayOrigin } from './xr-ray-utils';
+import type { WalkSurfaceProbeFn } from './xr-teleport';
 import type { XrPoiTarget } from './xr-wrist-menu';
 
 export type XrRichPoi = XrPoiTarget & {
@@ -533,9 +535,16 @@ export class XrPoiTour {
      * @param interactive - Whether the dominant ray can hover/click pins and open cards.
      * @param rightSource - Dominant XR input source (controller or hand ray).
      * @param rigScale - Current XR rig scale.
+     * @param probeSurface - Optional scene surface probe to block hovering pins occluded behind walls.
      * @returns `true` if the user is pointing at a POI pin or the open Markdown card.
      */
-    update(visible: boolean, interactive: boolean, rightSource: XrInputSource | null, rigScale: number): boolean {
+    update(
+        visible: boolean,
+        interactive: boolean,
+        rightSource: XrInputSource | null,
+        rigScale: number,
+        probeSurface?: WalkSurfaceProbeFn
+    ): boolean {
         if (this.disposed) return false;
         if (!visible) {
             if (this.rootEntity?.enabled) this.hide();
@@ -629,44 +638,64 @@ export class XrPoiTour {
         // 2. Update 3D billboarded POI pins & ray-sphere hover/click test.
         let bestPin: PinVisual | null = null;
         let bestDist = Infinity;
+        let bestPinSize = 0;
 
         if (!pointing && activeSource) {
             getScaledRayOrigin(activeSource, this.cameraEntity, tmpOrigin);
             tmpDir.copy(activeSource.getDirection()).normalize();
         }
 
-        const maxPinDist = 120 * rigScale;
+        const tourMaxPinDist = 120 * rigScale;
+        const vectorMaxPinDist = 60 * rigScale;
         const minPinDist = 0.15 * rigScale;
         for (const pin of this.pins) {
             const worldPos = pin.poi.position;
             const distToCam = camPos.distance(worldPos);
             const isOpen = this.openPoiId === pin.poi.id;
+            const maxPinDist = pin.poi.isVectorPoint ? vectorMaxPinDist : tourMaxPinDist;
             if (!isOpen && (distToCam > maxPinDist || distToCam < minPinDist)) {
                 pin.root.enabled = false;
                 continue;
             }
-            pin.root.enabled = true;
 
-            // Keep pin readable at any distance (similar to desktop screen-space pins).
-            const clampedDist = Math.max(0.4 * rigScale, distToCam);
-            const basePinSize = Math.max(0.12 * rigScale, Math.min(2.2 * rigScale, clampedDist * 0.048));
-            const hoverOffset = (pin.poi.isTeleport ? 0.14 : 0.22) * rigScale;
             const normal = pin.poi.normal;
-
-            // Pull pin slightly off the surface along its normal & toward the viewer so
-            // depth-tested billboards placed on walls, columns, or 2D paintings never clip.
             tmpToCam.sub2(camPos, worldPos);
             const toCamLen = tmpToCam.length();
             if (toCamLen > 1e-4) tmpToCam.mulScalar(1 / toCamLen);
             else tmpToCam.set(0, 0, 1);
 
-            const camPull = Math.min(distToCam * 0.08, basePinSize * 0.55);
-            const normPush = normal ? Math.max(0.03 * rigScale, basePinSize * 0.35) : 0;
-            const upLift = normal ? Math.max(0, normal.dot(rigUp)) * Math.max(hoverOffset, basePinSize * 0.4) : Math.max(hoverOffset, basePinSize * 0.65);
+            // Hide manually placed surface pins when viewed from the back side of the surface
+            // so wall/column/statue markup never bleeds through thin geometry or tile seams.
+            if (!isOpen && normal && normal.dot(tmpToCam) < -0.15) {
+                pin.root.enabled = false;
+                continue;
+            }
+            pin.root.enabled = true;
 
-            const px = worldPos.x + (normal ? normal.x * normPush : 0) + rigUp.x * upLift + tmpToCam.x * camPull;
-            const py = worldPos.y + (normal ? normal.y * normPush : 0) + rigUp.y * upLift + tmpToCam.y * camPull;
-            const pz = worldPos.z + (normal ? normal.z * normPush : 0) + rigUp.z * upLift + tmpToCam.z * camPull;
+            // Keep pin readable while respecting true 3D depth occlusion (never pull toward camera
+            // across walls/buildings, and keep manual surface layer dots compact and tight to surface).
+            const clampedDist = Math.max(0.4 * rigScale, distToCam);
+            const isVectorPoint = !!pin.poi.isVectorPoint;
+            const basePinSize = isVectorPoint ?
+                Math.max(0.06 * rigScale, Math.min(0.75 * rigScale, clampedDist * 0.024)) :
+                Math.max(0.12 * rigScale, Math.min(2.0 * rigScale, clampedDist * 0.044));
+            const hoverOffset = (pin.poi.isTeleport ? 0.14 : 0.22) * rigScale;
+
+            let normPush = 0;
+            let upLift = 0;
+            if (isVectorPoint) {
+                normPush = normal ? Math.min(0.14 * rigScale, Math.max(0.015 * rigScale, basePinSize * 0.28)) : 0;
+                upLift = normal ? 0 : Math.min(0.18 * rigScale, basePinSize * 0.45);
+            } else if (normal) {
+                normPush = Math.min(0.20 * rigScale, Math.max(0.025 * rigScale, basePinSize * 0.20));
+                upLift = Math.max(0, normal.dot(rigUp)) * Math.min(0.55 * rigScale, Math.max(hoverOffset, basePinSize * 0.42));
+            } else {
+                upLift = Math.max(hoverOffset, basePinSize * 0.55);
+            }
+
+            const px = worldPos.x + (normal ? normal.x * normPush : 0) + rigUp.x * upLift;
+            const py = worldPos.y + (normal ? normal.y * normPush : 0) + rigUp.y * upLift;
+            const pz = worldPos.z + (normal ? normal.z * normPush : 0) + rigUp.z * upLift;
 
             pin.root.setPosition(px, py, pz);
             this.orientBillboard(pin.root, camPos);
@@ -677,10 +706,13 @@ export class XrPoiTour {
                 const proj = tmpVec.dot(tmpDir);
                 if (proj > 0.05 * rigScale && proj < bestDist) {
                     const perpSq = tmpVec.lengthSq() - proj * proj;
-                    const hitRadius = Math.max(basePinSize * 1.15, distToCam * 0.045);
+                    const hitRadius = isVectorPoint ?
+                        Math.max(basePinSize * 1.15, distToCam * 0.028) :
+                        Math.max(basePinSize * 1.15, distToCam * 0.045);
                     if (perpSq <= hitRadius * hitRadius) {
                         bestDist = proj;
                         bestPin = pin;
+                        bestPinSize = basePinSize;
                     }
                 }
             }
@@ -689,11 +721,22 @@ export class XrPoiTour {
             const finalSize = basePinSize * (isHovered || isOpen ? 1.24 : 1.0);
             pin.quad.setLocalScale(finalSize, 1, finalSize);
 
-            const pinKey = `${pin.poi.color}|${pin.poi.number}|${pin.poi.isTeleport ? 1 : 0}|${isHovered ? 1 : 0}|${isOpen ? 1 : 0}`;
+            const pinKey = `${pin.poi.color}|${pin.poi.number}|${pin.poi.isTeleport ? 1 : 0}|${isVectorPoint ? 1 : 0}|${isHovered ? 1 : 0}|${isOpen ? 1 : 0}`;
             if (pinKey !== pin.lastKey) {
                 pin.lastKey = pinKey;
                 this.renderPin(pin, isHovered, isOpen);
                 pin.texture.upload();
+            }
+        }
+
+        // Prevent hovering / showing the un-occluded tooltip through solid walls or terrain.
+        if (bestPin && activeSource && probeSurface) {
+            const occludeMargin = Math.max(0.22 * rigScale, bestPinSize * 0.65);
+            if (bestDist > occludeMargin) {
+                const blocker = probeSurface(tmpOrigin, tmpDir, bestDist - occludeMargin);
+                if (blocker) {
+                    bestPin = null;
+                }
             }
         }
 
@@ -748,7 +791,7 @@ export class XrPoiTour {
         this.layer = new Layer({
             name: 'XrPoiTour',
             opaqueSortMode: SORTMODE_NONE,
-            transparentSortMode: SORTMODE_NONE
+            transparentSortMode: SORTMODE_BACK2FRONT
         });
         const wristLayer = this.app.scene.layers.getLayerByName('XrWristMenu');
         const wristIdx = wristLayer ? this.app.scene.layers.getTransparentIndex(wristLayer) : -1;
@@ -848,6 +891,7 @@ export class XrPoiTour {
         mat.opacityMap = texture;
         mat.opacityMapChannel = 'a';
         mat.opacity = 0.98;
+        if (depthTest) mat.alphaTest = 0.05;
         mat.blendType = BLEND_NORMAL;
         mat.depthTest = depthTest;
         mat.depthWrite = false;
@@ -1072,12 +1116,12 @@ export class XrPoiTour {
             ctx.closePath();
             ctx.fill();
         } else if (pin.poi.isVectorPoint) {
-            // Simple vector layer point: clean compact colored dot (no tour number badge).
+            // Simple vector layer point: crisp compact colored dot filling its quad tightly.
             ctx.beginPath();
-            ctx.arc(cx, cy, hovered || open ? 32 : 26, 0, Math.PI * 2);
+            ctx.arc(cx, cy, hovered || open ? 48 : 42, 0, Math.PI * 2);
             ctx.fillStyle = pin.poi.color;
             ctx.fill();
-            ctx.lineWidth = hovered || open ? 7 : 5;
+            ctx.lineWidth = hovered || open ? 8 : 6;
             ctx.strokeStyle = '#ffffff';
             ctx.stroke();
         } else {

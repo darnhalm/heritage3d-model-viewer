@@ -1209,7 +1209,8 @@ export class XrSessionController {
             poisVisible,
             poisInteractive,
             dominantSource,
-            rigScale
+            rigScale,
+            surfaceProbe
         );
 
         // 3. Teleport:
