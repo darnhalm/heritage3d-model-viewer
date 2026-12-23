@@ -739,6 +739,12 @@ export class XrWristMenu {
             return false;
         }
 
+        const collapsedHeightUnits = widthUnits * (COLLAPSED_PANEL_H / CANVAS_W);
+        // Anchor the top edge cleanly under the wrist when hand-mounted, or centered on the
+        // collapsed card when pinned in 2D space so opening sections unfolds strictly downward.
+        const quadTopY = this.pinned ? (collapsedHeightUnits * 0.5) : (-0.015 * rigScale);
+        const quadCenterY = quadTopY - heightUnits * 0.5;
+        this.quadEntity.setLocalPosition(0, quadCenterY, 0);
         this.quadEntity.setLocalScale(widthUnits, 1, heightUnits);
 
         const isTilesetNow = Boolean(this.opts.observer.get('scene.isTileset'));
@@ -746,7 +752,7 @@ export class XrWristMenu {
         const dockHeight = widthUnits * LOD_DOCK_ASPECT;
         const dockGap = 0.012 * rigScale;
         const activeHeightUnits = widthUnits * (this.activePanelH / CANVAS_W);
-        const panelBottomY = heightUnits * 0.5 - activeHeightUnits;
+        const panelBottomY = quadTopY - activeHeightUnits;
         const dockCenterY = panelBottomY - dockGap - dockHeight * 0.5;
 
         this.lodDockQuad.enabled = showDock;
@@ -761,7 +767,7 @@ export class XrWristMenu {
         const markupHeight = markupWidth * MARKUP_DOCK_ASPECT;
         const sideSign = dominantHand === 'left' ? -1 : 1;
         const markupCenterX = sideSign * (widthUnits * 0.5 + dockGap + markupWidth * 0.5);
-        const markupCenterY = heightUnits * 0.5 - markupHeight * 0.5;
+        const markupCenterY = quadTopY - markupHeight * 0.5;
         const markupRect = showMarkupDock ? {
             centerX: markupCenterX,
             centerY: markupCenterY,
@@ -792,6 +798,7 @@ export class XrWristMenu {
             rightSource,
             widthUnits,
             heightUnits,
+            quadTopY,
             showDock ? { centerY: dockCenterY, height: dockHeight } : null,
             markupRect,
             rigScale
@@ -837,6 +844,7 @@ export class XrWristMenu {
                 rayDir,
                 widthUnits,
                 heightUnits,
+                quadTopY,
                 showDock ? { centerY: dockCenterY, height: dockHeight } : null,
                 markupRect
             );
@@ -891,7 +899,7 @@ export class XrWristMenu {
             this.renderMenu(snapshot);
             this.texture.upload();
             if (showDock) {
-                const updatedBottomY = heightUnits * 0.5 - widthUnits * (this.activePanelH / CANVAS_W);
+                const updatedBottomY = quadTopY - widthUnits * (this.activePanelH / CANVAS_W);
                 this.lodDockQuad.setLocalPosition(0, updatedBottomY - dockGap - dockHeight * 0.5, 0);
             }
         }
@@ -1044,7 +1052,7 @@ export class XrWristMenu {
         }
 
         const isRightHand = leftSource.handedness === 'right';
-        tmpWristOffset.set((isRightHand ? -0.11 : 0.11) * rigScale, 0.08 * rigScale, -0.02 * rigScale);
+        tmpWristOffset.set((isRightHand ? -0.11 : 0.11) * rigScale, 0.02 * rigScale, -0.02 * rigScale);
         tmpWristRot.transformVector(tmpWristOffset, tmpWristOffset);
         tmpMenuPos.add(tmpWristOffset);
 
@@ -1087,6 +1095,7 @@ export class XrWristMenu {
         rightSource: XrInputSource | null,
         widthUnits: number,
         heightUnits: number,
+        quadTopY: number,
         dock: { centerY: number; height: number } | null,
         markupDock: { centerX: number; centerY: number; width: number; height: number } | null,
         rigScale: number
@@ -1122,7 +1131,7 @@ export class XrWristMenu {
         const halfW = widthUnits * 0.5;
         if (Math.abs(tmpTipLocal.x) > halfW) return null;
 
-        const mainCanvasY = (0.5 - (tmpTipLocal.y / heightUnits)) * CANVAS_H;
+        const mainCanvasY = ((quadTopY - tmpTipLocal.y) / heightUnits) * CANVAS_H;
         if (mainCanvasY >= 0 && mainCanvasY <= this.activePanelH) {
             return {
                 surface: 'main',
@@ -1151,6 +1160,7 @@ export class XrWristMenu {
         rayDir: Vec3,
         widthUnits: number,
         heightUnits: number,
+        quadTopY: number,
         dock: { centerY: number; height: number } | null,
         markupDock: { centerX: number; centerY: number; width: number; height: number } | null
     ): { surface: 'main' | 'dock' | 'markup'; canvasX: number; canvasY: number; worldPoint: Vec3 } | null {
@@ -1183,7 +1193,7 @@ export class XrWristMenu {
         const halfW = widthUnits * 0.5;
         if (Math.abs(localX) > halfW) return null;
 
-        const mainCanvasY = (0.5 - (localY / heightUnits)) * CANVAS_H;
+        const mainCanvasY = ((quadTopY - localY) / heightUnits) * CANVAS_H;
         if (mainCanvasY >= 0 && mainCanvasY <= this.activePanelH) {
             tmpHitWorld.copy(rayOrigin).add(rayDir.clone().mulScalar(t));
             return {
