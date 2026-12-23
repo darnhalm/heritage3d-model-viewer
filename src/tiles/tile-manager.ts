@@ -298,6 +298,21 @@ const CACHE_LOW_MEMORY_GB = 4;
 const CACHE_BYTES_MOBILE_MAX = 128 * 1024 * 1024;
 
 /**
+ * VR-бюджет кэша (сжатые GLB): на Quest 3 браузер отдаёт `pointer: coarse`, но при 8 ГБ ОЗУ
+ * и постоянных поворотах головы на 360° нужен запас, чтобы тайлы за спиной не перекачивались.
+ */
+const CACHE_BYTES_VR_MAX = 192 * 1024 * 1024;
+
+/** Потолок числа загруженных тайлов в VR: держит 360°-окружение горячим без лишней выгрузки. */
+const VR_MAX_CACHED_TILES = 448;
+
+/** Угловая скорость поворота головы (град/с), при которой временно придерживаются мелкие запросы. */
+const VR_FAST_TURN_DEG_PER_SEC = 55;
+
+/** Короткая выдержка (мс) после быстрого поворота головы до возобновления мелкого уточнения. */
+const VR_TURN_SETTLE_MS = 140;
+
+/**
  * Во сколько раз нехватка памяти может загрубить порог экранной ошибки.
  *
  * Одного вытеснения мало: видимые тайлы не выгружаются никогда, поэтому если в бюджет не
@@ -342,6 +357,7 @@ const MEMORY_ERROR_RELAX_STEP = 0.005;
 const MEMORY_RELEASE_FRACTION = 0.8;
 
 const tmpMat = new Mat4();
+const tmpXrProjMat = new Mat4();
 const rotationMat = new Mat4();
 const tmpQuat = new Quat();
 const tmpVec = new Vec3();
@@ -661,6 +677,16 @@ export class TileManager {
     private frustum = new Frustum();
 
     private xrFrustums: Frustum[] = [];
+
+    private vrLastForward = new Vec3();
+
+    private vrHasLastForward = false;
+
+    private vrLastUpdateMs = 0;
+
+    private vrFastTurnUntilMs = 0;
+
+    private vrFastTurning = false;
 
     private isSphereInFrustum(sphere: BoundingSphere): boolean {
         if (this.xrFrustums.length > 0) {
@@ -1328,15 +1354,41 @@ export class TileManager {
                 }
                 this.xrFrustums.length = xrViews.length;
                 for (let i = 0; i < xrViews.length; i++) {
-                    this.xrFrustums[i].setFromMat4(xrViews[i].projViewOffMat);
+                    // Widen stereo culling frustum (~+22° horizontal, ~+8° vertical) symmetrically
+                    // around the optical axis so side tiles preload before the head turns onto them.
+                    tmpXrProjMat.copy(xrViews[i].projMat);
+                    tmpXrProjMat.data[0] *= 0.68;
+                    tmpXrProjMat.data[8] *= 0.68;
+                    tmpXrProjMat.data[5] *= 0.84;
+                    tmpXrProjMat.data[9] *= 0.84;
+                    tmpMat.mul2(tmpXrProjMat, xrViews[i].viewOffMat);
+                    this.xrFrustums[i].setFromMat4(tmpMat);
                 }
                 this.frustum.setFromMat4(xrViews[0].projViewOffMat);
                 this.view.cameraPos.copy(this.camera.getPosition());
                 this.view.viewportHeight = xrViews[0].viewport.w > 0 ? xrViews[0].viewport.w : this.renderHeight();
                 const p11 = Math.abs(xrViews[0].projMat.data[5]);
                 this.view.sseDenominator = p11 > 1e-6 ? 2 / p11 : 2 * Math.tan(0.5 * verticalFovRadians(cameraComponent));
+
+                const nowMs = performance.now();
+                const fwd = this.camera.forward;
+                if (this.vrHasLastForward && this.vrLastUpdateMs > 0) {
+                    const dtSec = Math.max(0.004, Math.min(0.25, (nowMs - this.vrLastUpdateMs) * 0.001));
+                    const dot = Math.min(1, Math.max(-1, fwd.dot(this.vrLastForward)));
+                    const angDegPerSec = (Math.acos(dot) * (180 / Math.PI)) / dtSec;
+                    if (angDegPerSec >= VR_FAST_TURN_DEG_PER_SEC) {
+                        this.vrFastTurnUntilMs = nowMs + VR_TURN_SETTLE_MS;
+                    }
+                }
+                this.vrLastForward.copy(fwd);
+                this.vrHasLastForward = true;
+                this.vrLastUpdateMs = nowMs;
+                this.vrFastTurning = nowMs < this.vrFastTurnUntilMs && this.loaded.size > 0;
             } else {
                 this.xrFrustums.length = 0;
+                this.vrHasLastForward = false;
+                this.vrFastTurning = false;
+                this.vrFastTurnUntilMs = 0;
                 tmpMat.mul2(cameraComponent.projectionMatrix, cameraComponent.viewMatrix);
                 this.frustum.setFromMat4(tmpMat);
 
@@ -1464,7 +1516,9 @@ export class TileManager {
         if (!this.frozen && this.errorTargetScale > 1.001 && postEvictBytes < byteBudget * MEMORY_RELEASE_FRACTION) {
             this.onChange();
         }
-        this.queue.dispatch();
+        if (!this.vrFastTurning || selection.length === 0 || this.overviewProtectedTiles.size > 0) {
+            this.queue.dispatch();
+        }
         this.updateStats(selection, byteBudget);
     }
 
@@ -1504,19 +1558,11 @@ export class TileManager {
         // Only the view decides when visible REPLACE children can replace a parent.
         tile.inFrustum = !tile.obb || this.isSphereInFrustum(tile.obb.sphere);
         if (!tile.inFrustum) {
-            // Cesium VR best practice: retain already-loaded coarse/nearby tiles behind the head
-            // in LRU and keep a relaxed-SSE fallback rendered so rapid 180° head turns do not
-            // flash empty voids, without issuing new network requests for off-screen branches.
-            if (this.xrFrustums.length > 0 && tile.state === TILE_READY && tile.contentUris.length > 0) {
-                const offDist = tile.obb ? distanceToObb(tile.obb, this.view.cameraPos) : 0;
-                const culledErr = tile.obb ? this.projectedError(tile) : 0;
-                const offTarget = this.errorTarget(offDist);
-                if (tile.depth <= 2 || culledErr > offTarget * 4) {
-                    tile.lastUsedFrame = this.frame;
-                    if (tile.depth <= 1 || culledErr <= offTarget * 6) {
-                        this.selectSelf(tile, selection);
-                    }
-                }
+            // Cesium VR best practice: keep a lightweight coarse fallback rendered behind the head
+            // (including through empty structural wrapper nodes in multi-block tilesets) without
+            // issuing any new network requests, so rapid 180° head turns never flash empty voids.
+            if (this.xrFrustums.length > 0) {
+                this.selectLoadedRearFallback(tile, selection);
             }
             return true;
         }
@@ -1712,6 +1758,32 @@ export class TileManager {
     }
 
     /**
+     * Walk only already-loaded out-of-frustum branches in VR to keep a shallow coarse cover
+     * ready behind the head (including multi-block tilesets whose depth 0–3 nodes are empty
+     * wrappers) without issuing new downloads or rendering heavy high-LOD leaves off-screen.
+     *
+     * @param tile - Out-of-frustum tile root.
+     * @param selection - Current frame selection list.
+     */
+    private selectLoadedRearFallback(tile: Tile, selection: Tile[]) {
+        if (tile.depth > 5) return;
+        if (tile.state === TILE_READY && tile.contentUris.length > 0) {
+            const offDist = tile.obb ? distanceToObb(tile.obb, this.view.cameraPos) : 0;
+            const culledErr = tile.obb ? this.projectedError(tile) : 0;
+            const offTarget = this.errorTarget(offDist);
+            if (tile.depth <= 3 || culledErr <= offTarget * 8) {
+                tile.lastUsedFrame = this.frame;
+                this.selectSelf(tile, selection);
+                return;
+            }
+        }
+        const children = tile.externalRoot ? [tile.externalRoot] : tile.children;
+        for (const child of children) {
+            this.selectLoadedRearFallback(child, selection);
+        }
+    }
+
+    /**
      * Поставить контент тайла в очередь загрузки.
      *
      * @param tile - Тайл.
@@ -1719,6 +1791,12 @@ export class TileManager {
      */
     private requestContent(tile: Tile, force = false) {
         if (tile.contentUris.length === 0 || tile.state !== TILE_UNLOADED) return;
+        // In VR, pause queuing new fine-detail requests while the user is rapidly turning their
+        // head (Cesium cullRequestsWhileMoving equivalent) so GLB parsing does not hitch frames.
+        if (this.vrFastTurning && !force && tile.depth > 3 && tile.walkPriority !== 'support' &&
+            !this.overviewProtectedTiles.has(tile)) {
+            return;
+        }
         // Walking support is mandatory even while visual refinement is held.
         if (this.interactive && !force && tile.walkPriority !== 'support') {
             this.offerCandidate(tile);
@@ -2467,6 +2545,10 @@ export class TileManager {
             Math.max(CACHE_BYTES_MIN, pixels * CACHE_BYTES_PER_PIXEL)
         );
 
+        if (this.xrFrustums.length > 0) {
+            return Math.min(CACHE_BYTES_VR_MAX, Math.max(CACHE_BYTES_MOBILE_MAX, budget));
+        }
+
         // `deviceMemory` отдаёт только Chromium; где его нет, остаётся общий потолок.
         const memoryGb = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
         const lowMemory = typeof memoryGb === 'number' && memoryGb <= CACHE_LOW_MEMORY_GB;
@@ -2499,7 +2581,9 @@ export class TileManager {
      * @returns Остаток кэшированных байт после вытеснения.
      */
     private evictStale(cachedBytes: number, byteBudget: number): number {
-        let excessTiles = this.loaded.size - this.options.maxCachedTiles;
+        const isVr = this.xrFrustums.length > 0;
+        const effectiveMaxTiles = isVr ? Math.max(this.options.maxCachedTiles, VR_MAX_CACHED_TILES) : this.options.maxCachedTiles;
+        let excessTiles = this.loaded.size - effectiveMaxTiles;
         // When memory pressure coarsened LOD, evict stale tiles past the release threshold so errorTargetScale can recover.
         const targetBytes = this.errorTargetScale > 1.001 ?
             Math.floor(byteBudget * MEMORY_RELEASE_FRACTION * 0.95) :
@@ -2512,7 +2596,24 @@ export class TileManager {
 
         const candidates = [...this.loaded].filter(tile => (!this.imageLayer || tile.depth > 1) && tile !== this.debugPickedTile &&
             !this.recordedTiles.has(tile) && !this.walking.protectedTiles.has(tile) && !tile.selected && tile.lastUsedFrame !== this.frame);
-        candidates.sort((a, b) => compareTilePriority(b, a, this.frame));
+        if (isVr) {
+            const camPos = this.view.cameraPos;
+            candidates.sort((a, b) => {
+                // Keep coarse structural overview tiles longest so turning never shows voids.
+                const coarseA = a.depth <= 3 ? 1 : 0;
+                const coarseB = b.depth <= 3 ? 1 : 0;
+                if (coarseA !== coarseB) return coarseA - coarseB;
+                // True LRU across 360° head turns: evict older unseen tiles before recently viewed ones.
+                const frameDiff = a.lastUsedFrame - b.lastUsedFrame;
+                if (Math.abs(frameDiff) > 90) return frameDiff;
+                // Among similarly aged tiles, evict farthest from the user first.
+                const distA = a.obb ? distanceToObb(a.obb, camPos) : a.distance;
+                const distB = b.obb ? distanceToObb(b.obb, camPos) : b.distance;
+                return distB - distA;
+            });
+        } else {
+            candidates.sort((a, b) => compareTilePriority(b, a, this.frame));
+        }
 
         for (const tile of candidates) {
             if (excessTiles <= 0 && excessBytes <= 0) {
