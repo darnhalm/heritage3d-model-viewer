@@ -740,9 +740,10 @@ export class XrWristMenu {
         }
 
         const collapsedHeightUnits = widthUnits * (COLLAPSED_PANEL_H / CANVAS_W);
-        // Anchor the top edge cleanly under the wrist when hand-mounted, or centered on the
-        // collapsed card when pinned in 2D space so opening sections unfolds strictly downward.
-        const quadTopY = this.pinned ? (collapsedHeightUnits * 0.5) : (-0.015 * rigScale);
+        const isBareHandWrist = !this.pinned && !!leftSource?.hand;
+        // Bare hand: anchor cleanly below the wrist; Touch Plus controller & pinned 2D: center
+        // on the collapsed card so opening sections unfolds smoothly downward from the middle.
+        const quadTopY = isBareHandWrist ? (-0.015 * rigScale) : (collapsedHeightUnits * 0.5);
         const quadCenterY = quadTopY - heightUnits * 0.5;
         this.quadEntity.setLocalPosition(0, quadCenterY, 0);
         this.quadEntity.setLocalScale(widthUnits, 1, heightUnits);
@@ -1037,7 +1038,7 @@ export class XrWristMenu {
         }
 
         const isRightHand = leftSource.handedness === 'right';
-        tmpWristOffset.set((isRightHand ? -0.11 : 0.11) * rigScale, 0.02 * rigScale, -0.02 * rigScale);
+        tmpWristOffset.set((isRightHand ? -0.11 : 0.11) * rigScale, 0.045 * rigScale, -0.02 * rigScale);
         tmpWristRot.transformVector(tmpWristOffset, tmpWristOffset);
         tmpMenuPos.add(tmpWristOffset);
 
