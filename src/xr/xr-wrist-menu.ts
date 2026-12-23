@@ -337,6 +337,16 @@ export class XrWristMenu {
 
     private readonly markupDockQuad: Entity;
 
+    private readonly cursorQuad: Entity;
+
+    private readonly cursorCanvas: HTMLCanvasElement;
+
+    private readonly cursorTexture: Texture;
+
+    private readonly cursorMaterial: StandardMaterial;
+
+    private lastCursorAccent = '';
+
     private readonly canvas: HTMLCanvasElement;
 
     private readonly ctx: CanvasRenderingContext2D;
@@ -604,16 +614,68 @@ export class XrWristMenu {
         this.markupDockQuad.enabled = false;
         this.rootEntity.addChild(this.markupDockQuad);
 
+        // Dedicated 32x32 3D cursor dot so pointer movement never triggers 720x780 canvas redraws
+        // or 2.2 MB gl.texImage2D uploads at 72-90 Hz on Quest 3.
+        this.cursorCanvas = document.createElement('canvas');
+        this.cursorCanvas.width = 32;
+        this.cursorCanvas.height = 32;
+        this.cursorTexture = new Texture(opts.app.graphicsDevice, {
+            name: 'XrWristCursorTexture',
+            width: 32,
+            height: 32,
+            format: PIXELFORMAT_RGBA8,
+            mipmaps: false,
+            flipY: false,
+            minFilter: FILTER_LINEAR,
+            magFilter: FILTER_LINEAR,
+            addressU: ADDRESS_CLAMP_TO_EDGE,
+            addressV: ADDRESS_CLAMP_TO_EDGE
+        });
+        this.cursorTexture.setSource(this.cursorCanvas);
+        this.cursorMaterial = new StandardMaterial();
+        this.cursorMaterial.name = 'XrWristCursorMaterial';
+        this.cursorMaterial.useLighting = false;
+        this.cursorMaterial.useSkybox = false;
+        this.cursorMaterial.useFog = false;
+        this.cursorMaterial.useTonemap = false;
+        this.cursorMaterial.diffuse = new Color(0, 0, 0);
+        this.cursorMaterial.emissive = new Color(1, 1, 1);
+        this.cursorMaterial.emissiveMap = this.cursorTexture;
+        this.cursorMaterial.opacityMap = this.cursorTexture;
+        this.cursorMaterial.opacityMapChannel = 'a';
+        this.cursorMaterial.blendType = BLEND_NORMAL;
+        this.cursorMaterial.depthTest = true;
+        this.cursorMaterial.depthFunc = FUNC_ALWAYS;
+        this.cursorMaterial.depthWrite = false;
+        this.cursorMaterial.cull = CULLFACE_NONE;
+        this.cursorMaterial.update();
+
+        this.cursorQuad = new Entity('XrWristCursorQuad');
+        this.cursorQuad.addComponent('render', {
+            type: 'plane',
+            material: this.cursorMaterial,
+            castShadows: false,
+            receiveShadows: false,
+            layers: [this.layer.id]
+        });
+        this.cursorQuad.setLocalEulerAngles(90, 0, 0);
+        this.cursorQuad.enabled = false;
+        this.rootEntity.addChild(this.cursorQuad);
+
         this.rootEntity.enabled = false;
         opts.app.root.addChild(this.rootEntity);
 
         const instances = [
             ...(this.quadEntity.render?.meshInstances ?? []),
             ...(this.lodDockQuad.render?.meshInstances ?? []),
-            ...(this.markupDockQuad.render?.meshInstances ?? [])
+            ...(this.markupDockQuad.render?.meshInstances ?? []),
+            ...(this.cursorQuad.render?.meshInstances ?? [])
         ];
         for (const mi of instances) {
             mi.cull = false;
+        }
+        for (const mi of this.cursorQuad.render?.meshInstances ?? []) {
+            mi.drawOrder = 10;
         }
     }
 
@@ -652,6 +714,7 @@ export class XrWristMenu {
         this.activePanelH = COLLAPSED_PANEL_H;
         this.lodDockQuad.enabled = false;
         this.markupDockQuad.enabled = false;
+        this.cursorQuad.enabled = false;
         this.rootEntity.enabled = false;
     }
 
@@ -877,9 +940,10 @@ export class XrWristMenu {
         this.wasTriggerHeld = triggerHeld;
 
         const snapshot = this.readSnapshot(mode);
-        const cursorKey = this.cursorX >= 0 ? `${Math.round(this.cursorX / 2)},${Math.round(this.cursorY / 2)}` : '';
+        this.updateCursorDot(snapshot.accent, widthUnits, heightUnits, quadTopY, dockCenterY, dockHeight, rigScale);
+
         const { tileStats: _ts, ...mainState } = snapshot;
-        const renderKey = JSON.stringify([mainState, this.activeSection, this.hoveredId, cursorKey]);
+        const renderKey = JSON.stringify([mainState, this.activeSection, this.hoveredId]);
         if (renderKey !== this.lastRenderKey) {
             this.lastRenderKey = renderKey;
             this.renderMenu(snapshot);
@@ -891,7 +955,6 @@ export class XrWristMenu {
         }
 
         if (showDock) {
-            const lodCursorKey = this.lodCursorX >= 0 ? `${Math.round(this.lodCursorX / 2)},${Math.round(this.lodCursorY / 2)}` : '';
             const lodKey = JSON.stringify([
                 snapshot.tileStats,
                 snapshot.tilePriority,
@@ -906,8 +969,7 @@ export class XrWristMenu {
                 snapshot.tilesetMaxDepth,
                 snapshot.lang,
                 snapshot.accent,
-                this.lodHoveredId,
-                lodCursorKey
+                this.lodHoveredId
             ]);
             if (lodKey !== this.lastLodRenderKey) {
                 this.lastLodRenderKey = lodKey;
@@ -936,6 +998,55 @@ export class XrWristMenu {
         }
 
         return pointingAtMenu;
+    }
+
+    private updateCursorDot(
+        accent: string,
+        widthUnits: number,
+        heightUnits: number,
+        quadTopY: number,
+        dockCenterY: number,
+        dockHeight: number,
+        rigScale: number
+    ) {
+        if (accent !== this.lastCursorAccent) {
+            this.lastCursorAccent = accent;
+            const c = this.cursorCanvas.getContext('2d');
+            if (c) {
+                c.clearRect(0, 0, 32, 32);
+                c.beginPath();
+                c.arc(16, 16, 10, 0, Math.PI * 2);
+                c.fillStyle = 'rgba(255, 255, 255, 0.95)';
+                c.fill();
+                c.lineWidth = 3.5;
+                c.strokeStyle = accent;
+                c.stroke();
+                this.cursorTexture.upload();
+            }
+        }
+
+        const dotSize = widthUnits * (28 / CANVAS_W);
+        const zOffset = 0.002 * rigScale;
+
+        if (this.cursorX >= 0 && this.cursorY >= 0 && this.cursorY <= this.activePanelH) {
+            const lx = ((this.cursorX / CANVAS_W) - 0.5) * widthUnits;
+            const ly = quadTopY - (this.cursorY / CANVAS_H) * heightUnits;
+            this.cursorQuad.setLocalPosition(lx, ly, zOffset);
+            this.cursorQuad.setLocalScale(dotSize, 1, dotSize);
+            this.cursorQuad.enabled = true;
+            return;
+        }
+
+        if (this.lodDockQuad.enabled && this.lodCursorX >= 0 && this.lodCursorY >= 0) {
+            const lx = ((this.lodCursorX / LOD_DOCK_W) - 0.5) * widthUnits;
+            const ly = dockCenterY + (0.5 - this.lodCursorY / LOD_DOCK_H) * dockHeight;
+            this.cursorQuad.setLocalPosition(lx, ly, zOffset);
+            this.cursorQuad.setLocalScale(dotSize, 1, dotSize);
+            this.cursorQuad.enabled = true;
+            return;
+        }
+
+        this.cursorQuad.enabled = false;
     }
 
     private closeMenu() {
@@ -2259,16 +2370,6 @@ export class XrWristMenu {
             CANVAS_W * 0.5,
             panelH - 19
         );
-
-        if (this.cursorX >= 0 && this.cursorY >= 0 && this.cursorY <= panelH) {
-            ctx.beginPath();
-            ctx.arc(this.cursorX, this.cursorY, 10, 0, Math.PI * 2);
-            ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
-            ctx.fill();
-            ctx.lineWidth = 3;
-            ctx.strokeStyle = s.accent;
-            ctx.stroke();
-        }
     }
 
     private renderLodDock(s: MenuStateSnapshot) {
@@ -2375,16 +2476,6 @@ export class XrWristMenu {
         ctx.textBaseline = 'middle';
         const isoText = s.tileLodLock ? `LOD ${currentIso}` : tr('LOD: Все', 'LOD: All', 'LOD: 全部');
         ctx.fillText(isoText, isoX + isoW * 0.5, y4 + btnH * 0.5 + 1);
-
-        if (this.lodCursorX >= 0 && this.lodCursorY >= 0) {
-            ctx.beginPath();
-            ctx.arc(this.lodCursorX, this.lodCursorY, 10, 0, Math.PI * 2);
-            ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
-            ctx.fill();
-            ctx.lineWidth = 3;
-            ctx.strokeStyle = s.accent;
-            ctx.stroke();
-        }
     }
 
     private drawDockButton(
@@ -3138,6 +3229,8 @@ export class XrWristMenu {
         this.lodTexture.destroy();
         this.markupMaterial.destroy();
         this.markupTexture.destroy();
+        this.cursorMaterial.destroy();
+        this.cursorTexture.destroy();
         const cam = this.opts.camera.camera;
         if (cam) {
             cam.layers = cam.layers.filter(id => id !== this.layer.id);
