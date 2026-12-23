@@ -1444,118 +1444,186 @@ export class XrWristMenu {
 
         const padX = 22;
         const rowW = CANVAS_W - padX * 2;
-        const gap = 6;
-        const rowH = 44;
         let y = 84;
 
-        // Top Quick Action Bar: 5 finger-friendly Material tiles:
-        // Ruler | Map | Vignette | HDRI/Color | Hand Gestures
-        const tileGap = 8;
-        const tileW = (rowW - tileGap * 4) / 5;
-        const tileH = 76;
+        // Top Quick Action Grid: 2 finger-friendly rows holding ALL binary ON/OFF toggles.
+        // Row 1 (Tools & Overlays): Ruler | Map | Markup | 3D POIs | Tiles Debug
+        // Row 2 (Comfort & Sky):    Vignette | HDRI/Grid | Haze | Gestures | Scene Light
+        type QuickTileDef = {
+            id: string;
+            icon: IconName;
+            label: string;
+            active: boolean;
+            onClick: () => void;
+        };
+
         const isHdriSky = s.skyboxBackground !== 'Solid Color' && s.skyboxAvailable;
-
-        this.drawQuickTile(
-            ctx,
-            'qt-ruler',
-            padX,
-            y,
-            tileW,
-            tileH,
-            'straighten',
-            s.hasRulerMeasurement && !s.rulerActive ? tr('Сброс м', 'Clear m', '清除测量') : tr('Линейка', 'Ruler', '标尺'),
-            s.rulerActive,
-            s.accent,
-            () => {
-                if (s.hasRulerMeasurement && !s.rulerActive) {
-                    this.opts.onClearRuler();
-                } else {
-                    this.opts.onToggleRuler();
-                }
-            }
-        );
-
-        this.drawQuickTile(
-            ctx,
-            'qt-map',
-            padX + (tileW + tileGap),
-            y,
-            tileW,
-            tileH,
-            'map',
-            tr('Карта', 'Map', '地图'),
-            s.mapEnabled,
-            s.accent,
-            () => this.opts.onToggleMap()
-        );
-
-        this.drawQuickTile(
-            ctx,
-            'qt-vignette',
-            padX + (tileW + tileGap) * 2,
-            y,
-            tileW,
-            tileH,
-            'vignette',
-            tr('Затемнение', 'Vignette', '防晕暗角'),
-            s.comfortVignette,
-            s.accent,
-            () => obs.set('xr.comfortVignette', !s.comfortVignette)
-        );
-
         const isGallery = !!this.opts.isGalleryWall?.();
-        this.drawQuickTile(
-            ctx,
-            'qt-sky',
-            padX + (tileW + tileGap) * 3,
-            y,
-            tileW,
-            tileH,
-            'sky',
-            isHdriSky ? 'HDRI' : (isGallery ? tr('Сетка', 'Grid', '网格') : tr('Цвет', 'Color', '纯色')),
-            isHdriSky,
-            s.accent,
-            () => {
-                if (isHdriSky) {
-                    obs.set('skybox.background', 'Solid Color');
-                    if (isGallery) obs.set('skybox.value', 'None');
-                    this.opts.onSkyBackgroundChanged();
-                } else {
-                    let targetVal = s.skyboxValue;
-                    if (!s.skyboxAvailable || targetVal === 'None') {
-                        const preferred = isGallery ?
-                            (s.skyboxOptions.find(o => o.v === 'Museum Gallery') ?? s.skyboxOptions.find(o => o.v !== 'None')) :
-                            s.skyboxOptions.find(o => o.v !== 'None');
-                        if (preferred) {
-                            targetVal = preferred.v;
-                            obs.set('skybox.value', targetVal);
-                        }
-                    }
-                    obs.set('skybox.background', (isGallery && targetVal === 'Museum Gallery') ? 'Projective Box' : 'Infinite Sphere');
-                    this.opts.onSkyBackgroundChanged();
-                }
-            }
-        );
-
-        this.drawQuickTile(
-            ctx,
-            'qt-gestures',
-            padX + (tileW + tileGap) * 4,
-            y,
-            tileW,
-            tileH,
-            'hand',
-            tr('Жесты', 'Gestures', '手势'),
-            s.handGestures,
-            s.accent,
-            () => obs.set('xr.handGestures', !s.handGestures)
-        );
-
-        y += tileH + 12;
-
-        // Priority Section: Layers / Model Representations & Texture Variants (both 3D & 2D GeoTIFFs).
+        const hasPois = s.pois.length > 0;
         const hasReps = s.representations.length > 1 && !!this.opts.onSwitchRepresentation;
         const hasVariants = s.variants.length > 0;
+
+        const topTilesRow1: QuickTileDef[] = [
+            {
+                id: 'qt-ruler',
+                icon: 'straighten',
+                label: s.hasRulerMeasurement && !s.rulerActive ? tr('Сброс м', 'Clear m', '清除测量') : tr('Линейка', 'Ruler', '标尺'),
+                active: s.rulerActive,
+                onClick: () => {
+                    if (s.hasRulerMeasurement && !s.rulerActive) {
+                        this.opts.onClearRuler();
+                    } else {
+                        this.opts.onToggleRuler();
+                    }
+                }
+            },
+            {
+                id: 'qt-map',
+                icon: 'map',
+                label: tr('Карта', 'Map', '地图'),
+                active: s.mapEnabled,
+                onClick: () => this.opts.onToggleMap()
+            },
+            {
+                id: 'qt-markup',
+                icon: 'poi',
+                label: tr('Разметка', 'Markup', '标注'),
+                active: s.markupActive,
+                onClick: () => this.opts.onToggleMarkup()
+            }
+        ];
+        if (hasPois) {
+            topTilesRow1.push({
+                id: 'qt-show-pois',
+                icon: 'poi',
+                label: tr('Точки 3D', '3D POIs', '3D 标记'),
+                active: s.showPois,
+                onClick: () => obs.set('xr.showPois', !s.showPois)
+            });
+        }
+        if (s.isTileset) {
+            topTilesRow1.push({
+                id: 'qt-tiles-debug',
+                icon: 'tiles',
+                label: tr('Тайлы', 'Tiles', '瓦片'),
+                active: s.showLodStrip,
+                onClick: () => {
+                    this.showLodStrip = !this.showLodStrip;
+                }
+            });
+        }
+
+        const topTilesRow2: QuickTileDef[] = [
+            {
+                id: 'qt-vignette',
+                icon: 'vignette',
+                label: tr('Затемнение', 'Vignette', '防晕暗角'),
+                active: s.comfortVignette,
+                onClick: () => obs.set('xr.comfortVignette', !s.comfortVignette)
+            },
+            {
+                id: 'qt-sky',
+                icon: 'sky',
+                label: isHdriSky ? 'HDRI' : (isGallery ? tr('Сетка', 'Grid', '网格') : tr('Цвет', 'Color', '纯色')),
+                active: isHdriSky,
+                onClick: () => {
+                    if (isHdriSky) {
+                        obs.set('skybox.background', 'Solid Color');
+                        if (isGallery) obs.set('skybox.value', 'None');
+                        this.opts.onSkyBackgroundChanged();
+                    } else {
+                        let targetVal = s.skyboxValue;
+                        if (!s.skyboxAvailable || targetVal === 'None') {
+                            const preferred = isGallery ?
+                                (s.skyboxOptions.find(o => o.v === 'Museum Gallery') ?? s.skyboxOptions.find(o => o.v !== 'None')) :
+                                s.skyboxOptions.find(o => o.v !== 'None');
+                            if (preferred) {
+                                targetVal = preferred.v;
+                                obs.set('skybox.value', targetVal);
+                            }
+                        }
+                        obs.set('skybox.background', (isGallery && targetVal === 'Museum Gallery') ? 'Projective Box' : 'Infinite Sphere');
+                        this.opts.onSkyBackgroundChanged();
+                    }
+                }
+            }
+        ];
+        if (s.mode === 'vr') {
+            topTilesRow2.push({
+                id: 'qt-haze',
+                icon: 'blur',
+                label: tr('Дымка', 'Haze', '薄雾'),
+                active: s.haze,
+                onClick: () => obs.set('xr.haze', !s.haze)
+            });
+        }
+        topTilesRow2.push({
+            id: 'qt-gestures',
+            icon: 'hand',
+            label: tr('Жесты', 'Gestures', '手势'),
+            active: s.handGestures,
+            onClick: () => obs.set('xr.handGestures', !s.handGestures)
+        });
+        if (!s.unlitScene && !s.hasGsplat) {
+            topTilesRow2.push({
+                id: 'qt-light',
+                icon: 'light',
+                label: tr('Свет', 'Light', '灯光'),
+                active: s.lightEnabled,
+                onClick: () => obs.set('light.enabled', !s.lightEnabled)
+            });
+        }
+
+        const tileGap = 8;
+        const tileH = 74;
+        const renderTileRow = (tiles: QuickTileDef[]) => {
+            if (tiles.length === 0) return;
+            const tileW = (rowW - tileGap * (tiles.length - 1)) / tiles.length;
+            tiles.forEach((tile, i) => {
+                this.drawQuickTile(
+                    ctx,
+                    tile.id,
+                    padX + i * (tileW + tileGap),
+                    y,
+                    tileW,
+                    tileH,
+                    tile.icon,
+                    tile.label,
+                    tile.active,
+                    s.accent,
+                    tile.onClick
+                );
+            });
+            y += tileH + 8;
+        };
+
+        renderTileRow(topTilesRow1);
+        renderTileRow(topTilesRow2);
+        y += 6;
+
+        // Compute generous row height based on how many detail rows are active on this scene.
+        let estimatedRows = 0;
+        if (hasReps) estimatedRows++;
+        if (hasVariants) estimatedRows++;
+        if (s.mode === 'mr') estimatedRows++;
+        if (s.mode === 'vr') {
+            estimatedRows += 4;
+            if (s.comfortVignette) estimatedRows++;
+        }
+        if (s.mode === 'vr') estimatedRows++;
+        if (!s.hasGsplat) estimatedRows++;
+        if (!s.unlitScene && !s.hasGsplat && s.lightEnabled) estimatedRows++;
+        if (!s.hasGsplat && s.skyboxOptions.length > 0) estimatedRows++;
+        if (s.skyboxAvailable && !s.hasGsplat) {
+            estimatedRows++;
+            if (s.mode === 'vr' && s.skyboxBackground === 'Infinite Sphere') estimatedRows++;
+        }
+        if (hasPois) estimatedRows++;
+
+        const rowH = estimatedRows >= 12 ? 46 : 52;
+        const gap = estimatedRows >= 12 ? 6 : 7;
+
+        // Priority Section: Layers / Model Representations & Texture Variants (both 3D & 2D GeoTIFFs).
         if (hasReps || hasVariants) {
             y = this.drawSectionLabel(ctx, padX, y, tr('СЛОИ И МОДЕЛИ', 'LAYERS & MODELS', '图层与模型'));
 
@@ -1639,21 +1707,23 @@ export class XrWristMenu {
         }
 
         if (s.mode === 'vr') {
-            this.drawStepperRow(
-                ctx,
-                'vignette-str',
-                padX,
-                y,
-                rowW,
-                rowH,
-                'vignette',
-                tr('Сила затемнения', 'Vignette Strength', '暗角强度'),
-                `${Math.round(s.vignetteStrength * 100)}%`,
-                s.accent,
-                () => obs.set('xr.vignetteStrength', Number(clamp(s.vignetteStrength - 0.15, 0.2, 1.0).toFixed(2))),
-                () => obs.set('xr.vignetteStrength', Number(clamp(s.vignetteStrength + 0.15, 0.2, 1.0).toFixed(2)))
-            );
-            y += rowH + gap;
+            if (s.comfortVignette) {
+                this.drawStepperRow(
+                    ctx,
+                    'vignette-str',
+                    padX,
+                    y,
+                    rowW,
+                    rowH,
+                    'vignette',
+                    tr('Сила затемнения', 'Vignette Strength', '暗角强度'),
+                    `${Math.round(s.vignetteStrength * 100)}%`,
+                    s.accent,
+                    () => obs.set('xr.vignetteStrength', Number(clamp(s.vignetteStrength - 0.15, 0.2, 1.0).toFixed(2))),
+                    () => obs.set('xr.vignetteStrength', Number(clamp(s.vignetteStrength + 0.15, 0.2, 1.0).toFixed(2)))
+                );
+                y += rowH + gap;
+            }
 
             this.drawSegmentedRow(
                 ctx,
@@ -1725,46 +1795,12 @@ export class XrWristMenu {
             y += rowH + gap;
         }
 
-        if (s.isTileset) {
-            this.drawSwitchRow(
-                ctx,
-                'lod-strip-toggle',
-                padX,
-                y,
-                rowW,
-                rowH,
-                'tiles',
-                tr('Отладка тайлов', 'Tiles Debug', '瓦片调试'),
-                s.showLodStrip,
-                s.accent,
-                () => {
-                    this.showLodStrip = !this.showLodStrip;
-                }
-            );
-            y += rowH + 12;
-        } else {
-            y += 6;
-        }
+        y += 4;
 
         // Section 2: Scene & Sky.
         y = this.drawSectionLabel(ctx, padX, y, tr('СЦЕНА И НЕБО', 'SCENE & SKY', '场景与天空'));
 
         if (s.mode === 'vr') {
-            this.drawSwitchRow(
-                ctx,
-                'vr-haze',
-                padX,
-                y,
-                rowW,
-                rowH,
-                'blur',
-                tr('Атмосферная дымка', 'Atmospheric Haze', '大气薄雾'),
-                s.haze,
-                s.accent,
-                () => obs.set('xr.haze', !s.haze)
-            );
-            y += rowH + gap;
-
             this.drawSegmentedRow(
                 ctx,
                 'vr-aa',
@@ -1804,42 +1840,25 @@ export class XrWristMenu {
             y += rowH + gap;
         }
 
-        if (!s.unlitScene && !s.hasGsplat) {
-            this.drawSwitchRow(
+        if (!s.unlitScene && !s.hasGsplat && s.lightEnabled && y < CANVAS_H - 180) {
+            this.drawStepperRow(
                 ctx,
-                'light-enabled',
+                'light-intensity',
                 padX,
                 y,
                 rowW,
                 rowH,
                 'light',
-                tr('Направленный свет', 'Scene Light', '场景灯光'),
-                s.lightEnabled,
+                tr('Яркость света', 'Light Intensity', '光照强度'),
+                s.lightIntensity.toFixed(2),
                 s.accent,
-                () => obs.set('light.enabled', !s.lightEnabled)
+                () => obs.set('light.intensity', Number(clamp(s.lightIntensity - 0.25, 0, 5).toFixed(2))),
+                () => obs.set('light.intensity', Number(clamp(s.lightIntensity + 0.25, 0, 5).toFixed(2)))
             );
             y += rowH + gap;
-
-            if (s.lightEnabled && y < CANVAS_H - 220) {
-                this.drawStepperRow(
-                    ctx,
-                    'light-intensity',
-                    padX,
-                    y,
-                    rowW,
-                    rowH,
-                    'light',
-                    tr('Яркость света', 'Light Intensity', '光照强度'),
-                    s.lightIntensity.toFixed(2),
-                    s.accent,
-                    () => obs.set('light.intensity', Number(clamp(s.lightIntensity - 0.25, 0, 5).toFixed(2))),
-                    () => obs.set('light.intensity', Number(clamp(s.lightIntensity + 0.25, 0, 5).toFixed(2)))
-                );
-                y += rowH + gap;
-            }
         }
 
-        if (!s.hasGsplat && s.skyboxOptions.length > 0 && y < CANVAS_H - 180) {
+        if (!s.hasGsplat && s.skyboxOptions.length > 0 && y < CANVAS_H - 165) {
             const idx = Math.max(0, s.skyboxOptions.findIndex(o => o.v === s.skyboxValue));
             const currentSky = s.skyboxOptions[idx] ?? s.skyboxOptions[0];
             const skyLabel = (isGallery && (currentSky.v === 'None' || !isHdriSky)) ?
@@ -1875,7 +1894,7 @@ export class XrWristMenu {
         }
 
         if (s.skyboxAvailable && !s.hasGsplat) {
-            if (s.mode === 'vr' && s.skyboxBackground === 'Infinite Sphere' && y < CANVAS_H - 165) {
+            if (s.mode === 'vr' && s.skyboxBackground === 'Infinite Sphere' && y < CANVAS_H - 155) {
                 this.drawStepperRow(
                     ctx,
                     'sky-blur',
@@ -1893,7 +1912,7 @@ export class XrWristMenu {
                 y += rowH + gap;
             }
 
-            if (y < CANVAS_H - 165) {
+            if (y < CANVAS_H - 155) {
                 this.drawStepperRow(
                     ctx,
                     'env-ev',
@@ -1912,48 +1931,12 @@ export class XrWristMenu {
             }
         }
 
-        // Section 3: 3D Tour Points of Interest & VR Pin placement.
-        const hasPois = s.pois.length > 0;
-
-        if (y < CANVAS_H - 145) {
+        // Section 3: 3D Tour Points of Interest navigation (Markup & 3D POIs toggles are top tiles).
+        if (hasPois && y < CANVAS_H - 145) {
             y += 4;
             y = this.drawSectionLabel(ctx, padX, y, tr('ТОЧКИ ИНТЕРЕСА (POI)', 'POINTS OF INTEREST', '兴趣点 (POI)'));
 
             if (y < CANVAS_H - 135) {
-                this.drawSwitchRow(
-                    ctx,
-                    'markup-toggle',
-                    padX,
-                    y,
-                    rowW,
-                    rowH,
-                    'poi',
-                    tr('Разметка (POI / Слои)', 'Markup (POI / Layers)', '表面标注 (POI / 图层)'),
-                    s.markupActive,
-                    s.accent,
-                    () => this.opts.onToggleMarkup()
-                );
-                y += rowH + gap;
-            }
-
-            if (hasPois && y < CANVAS_H - 135) {
-                this.drawSwitchRow(
-                    ctx,
-                    'show-pois',
-                    padX,
-                    y,
-                    rowW,
-                    rowH,
-                    'poi',
-                    tr('Точки в 3D-сцене', '3D Tour Markers', '3D 导览标记'),
-                    s.showPois,
-                    s.accent,
-                    () => obs.set('xr.showPois', !s.showPois)
-                );
-                y += rowH + gap;
-            }
-
-            if (hasPois && y < CANVAS_H - 135) {
                 const idx = Math.max(0, s.pois.findIndex(p => p.id === s.activePoiId));
                 const current = s.pois[idx] ?? s.pois[0];
                 this.drawCycleRow(
@@ -2369,49 +2352,6 @@ export class XrWristMenu {
         }
     }
 
-    private drawSwitchRow(
-        ctx: CanvasRenderingContext2D,
-        id: string,
-        x: number,
-        y: number,
-        w: number,
-        h: number,
-        icon: IconName,
-        label: string,
-        value: boolean,
-        accent: string,
-        onClick: () => void
-    ) {
-        const hovered = this.hoveredId === id;
-        drawRoundedRect(ctx, x, y, w, h, 12);
-        ctx.fillStyle = hovered ? BG_HOVER : BG_CARD;
-        ctx.fill();
-
-        drawIcon(ctx, icon, x + 26, y + h * 0.5, 22, value ? accent : TEXT_SECONDARY);
-        ctx.font = '500 19px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-        ctx.fillStyle = TEXT_PRIMARY;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(label, x + 50, y + h * 0.5);
-
-        const sw = 62;
-        const sh = 32;
-        const sx = x + w - sw - 12;
-        const sy = y + (h - sh) * 0.5;
-        drawRoundedRect(ctx, sx, sy, sw, sh, 16);
-        ctx.fillStyle = value ? accent : '#3d4049';
-        ctx.fill();
-
-        const knobR = value ? 12 : 10;
-        const kx = value ? sx + sw - 16 : sx + 16;
-        ctx.beginPath();
-        ctx.arc(kx, sy + sh * 0.5, knobR, 0, Math.PI * 2);
-        ctx.fillStyle = '#ffffff';
-        ctx.fill();
-
-        this.hitboxes.push({ id, x, y, w, h, onClick });
-    }
-
     private drawSegmentedRow(
         ctx: CanvasRenderingContext2D,
         idPrefix: string,
@@ -2439,14 +2379,14 @@ export class XrWristMenu {
         ctx.textBaseline = 'middle';
         ctx.fillText(label, x + 50, y + h * 0.5);
 
-        const btnW = 128;
-        const btnH = 34;
+        const btnW = 136;
+        const btnH = Math.max(36, h - 12);
         const btnY = y + (h - btnH) * 0.5;
         const rightX = x + w - btnW - 8;
-        const leftX = rightX - btnW - 6;
+        const leftX = rightX - btnW - 8;
 
-        this.drawChipButton(ctx, `${idPrefix}-l`, leftX, btnY, btnW, btnH, leftLabel, leftActive, accent);
-        this.drawChipButton(ctx, `${idPrefix}-r`, rightX, btnY, btnW, btnH, rightLabel, !leftActive, accent);
+        this.drawChipButton(ctx, `${idPrefix}-l`, leftX, btnY, btnW, btnH, leftLabel, leftActive, accent, null, 18);
+        this.drawChipButton(ctx, `${idPrefix}-r`, rightX, btnY, btnW, btnH, rightLabel, !leftActive, accent, null, 18);
 
         this.hitboxes.push({ id: `${idPrefix}-l`, x: leftX, y: btnY, w: btnW, h: btnH, onClick: onLeft });
         this.hitboxes.push({ id: `${idPrefix}-r`, x: rightX, y: btnY, w: btnW, h: btnH, onClick: onRight });
@@ -2477,18 +2417,18 @@ export class XrWristMenu {
         ctx.textBaseline = 'middle';
         ctx.fillText(label, x + 50, y + h * 0.5);
 
-        const btnW = 48;
-        const btnH = 34;
+        const btnW = 54;
+        const btnH = Math.max(36, h - 12);
         const btnY = y + (h - btnH) * 0.5;
-        const valW = 104;
+        const valW = 108;
         const incX = x + w - btnW - 8;
-        const valX = incX - valW - 4;
-        const decX = valX - btnW - 4;
+        const valX = incX - valW - 6;
+        const decX = valX - btnW - 6;
 
-        this.drawChipButton(ctx, `${idPrefix}-dec`, decX, btnY, btnW, btnH, '−', false, accent, null, 20);
-        this.drawChipButton(ctx, `${idPrefix}-inc`, incX, btnY, btnW, btnH, '+', false, accent, null, 20);
+        this.drawChipButton(ctx, `${idPrefix}-dec`, decX, btnY, btnW, btnH, '−', false, accent, null, 22);
+        this.drawChipButton(ctx, `${idPrefix}-inc`, incX, btnY, btnW, btnH, '+', false, accent, null, 22);
 
-        ctx.font = '600 18px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.font = '600 19px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
         ctx.fillStyle = TEXT_PRIMARY;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
@@ -2523,18 +2463,18 @@ export class XrWristMenu {
         ctx.textBaseline = 'middle';
         ctx.fillText(label, x + 50, y + h * 0.5);
 
-        const btnW = 44;
-        const btnH = 34;
+        const btnW = 50;
+        const btnH = Math.max(36, h - 12);
         const btnY = y + (h - btnH) * 0.5;
-        const valW = 236;
+        const valW = 228;
         const nextX = x + w - btnW - 8;
-        const valX = nextX - valW - 4;
-        const prevX = valX - btnW - 4;
+        const valX = nextX - valW - 6;
+        const prevX = valX - btnW - 6;
 
-        this.drawChipButton(ctx, `${idPrefix}-prev`, prevX, btnY, btnW, btnH, '◀', false, accent, null, 15);
-        this.drawChipButton(ctx, `${idPrefix}-next`, nextX, btnY, btnW, btnH, '▶', false, accent, null, 15);
+        this.drawChipButton(ctx, `${idPrefix}-prev`, prevX, btnY, btnW, btnH, '◀', false, accent, null, 16);
+        this.drawChipButton(ctx, `${idPrefix}-next`, nextX, btnY, btnW, btnH, '▶', false, accent, null, 16);
 
-        ctx.font = '600 17px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.font = '600 18px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
         ctx.fillStyle = TEXT_PRIMARY;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
