@@ -123,6 +123,13 @@ const readStickAxes = (source: XrInputSource | null): { x: number; y: number } =
 
 const tmpFingerV1 = new Vec3();
 const tmpFingerV2 = new Vec3();
+const tmpPalmFwd = new Vec3();
+const tmpPalmLat = new Vec3();
+const tmpPalmNorm = new Vec3();
+const tmpThumbDelta = new Vec3();
+const tmpThumbLocal = new Vec3();
+const tmpDefVec = new Vec3();
+const tmpCurVec = new Vec3();
 const OPEN_PALM_FINGERS = [
     ['middle-finger-phalanx-proximal', 'middle-finger-phalanx-intermediate', 'middle-finger-tip'],
     ['ring-finger-phalanx-proximal', 'ring-finger-phalanx-intermediate', 'ring-finger-tip'],
@@ -224,6 +231,23 @@ export class XrSessionController {
     private microCruiseHandSide: 'left' | 'right' | null = null;
 
     private microCruiseOpenTimer = 0;
+
+    private microCruiseNeutral = new Vec3();
+
+    private microCruiseHasNeutral = false;
+
+    private microCruisePeak = new Vec3();
+
+    private microCruisePeakDist = 0;
+
+    private microCruiseStartedMs = 0;
+
+    private microCruiseNeutralTimer = 0;
+
+    private readonly thumbHistory: Record<'left' | 'right', Array<{ t: number; x: number; y: number; z: number }>> = {
+        left: [],
+        right: []
+    };
 
     private controllerTurnMode: 'smooth' | 'snap' = 'smooth';
 
@@ -763,11 +787,11 @@ export class XrSessionController {
         const rigScale = Math.max(1e-4, this.opts.vrOrigin.getLocalScale().x);
         const bounds = this.opts.getSceneBounds();
         // WebXR depthNear/depthFar are in physical headset meters (rig-local space).
-        // Keeping near = 0.15 m (instead of desktop's 0.001 m) boosts depth precision ~150x
-        // and eliminates photogrammetry z-fighting / surface flicker in VR.
-        const near = this.galleryWall.isActive ? 0.08 : 0.15;
-        const worldFar = Math.max(350 * units, Math.min(2500 * units, bounds.halfExtents.length() * 4));
-        const far = this.galleryWall.isActive ? 80 : Math.max(25, Math.min(2500, worldFar / rigScale));
+        // Keeping near = 0.18 m (instead of desktop's 0.001 m) boosts depth precision ~180x
+        // and minimizes photogrammetry z-fighting / seam flicker in VR.
+        const near = this.galleryWall.isActive ? 0.08 : 0.18;
+        const worldFar = Math.max(350 * units, Math.min(1800 * units, bounds.halfExtents.length() * 4));
+        const far = this.galleryWall.isActive ? 80 : Math.max(25, Math.min(1800, worldFar / rigScale));
         if (cam) {
             cam.nearClip = near;
             cam.farClip = far;
@@ -934,7 +958,17 @@ export class XrSessionController {
             this.microCruiseOpenTimer = 0;
         }
 
-        // Read Meta Horizon OS hand-tracking microgestures (`buttons[5..9]`) via rising-edge detection.
+        // Read Meta Horizon OS hand-tracking microgestures (`buttons[5..9]`) via rising-edge detection,
+        // and record each hand's thumb position in rigid palm-local space so smooth mode can stop
+        // automatically the moment the user brings their thumb back to neutral.
+        const microNowMs = performance.now();
+        for (const [side, source] of [['left', leftSource], ['right', rightSource]] as const) {
+            const isActiveCruiseHand = (this.microCruiseWalkDir !== 0 || this.microCruiseTurnDir !== 0) &&
+                this.microCruiseHandSide === side;
+            if (!isActiveCruiseHand) {
+                this.recordThumbHistory(source, side, rigScale, microNowMs);
+            }
+        }
         const microEvents: Array<{ side: 'left' | 'right'; action: XrMicrogestureAction }> = [];
         for (const [side, source] of [['left', leftSource], ['right', rightSource]] as const) {
             const triggered = this.readHandMicrogestureEdges(source, side);
@@ -1028,7 +1062,31 @@ export class XrSessionController {
                 this.microCruiseTurnDir = 0;
                 this.microCruiseHandSide = null;
                 this.microCruiseOpenTimer = 0;
+                this.microCruiseHasNeutral = false;
+                this.microCruiseNeutralTimer = 0;
             }
+
+            const beginSmoothCruiseAnchor = (side: 'left' | 'right', wasCruisingSameHand: boolean) => {
+                const src = side === 'left' ? leftSource : rightSource;
+                this.microCruiseHandSide = side;
+                this.microCruiseOpenTimer = 0;
+                this.microCruiseNeutralTimer = 0;
+                this.microCruiseStartedMs = microNowMs;
+
+                if (!wasCruisingSameHand || !this.microCruiseHasNeutral) {
+                    this.microCruiseHasNeutral = this.lookupPreSwipeNeutral(side, microNowMs, this.microCruiseNeutral);
+                }
+                if (this.sampleThumbLocal(src, rigScale, tmpThumbLocal)) {
+                    if (!this.microCruiseHasNeutral) {
+                        this.microCruiseNeutral.copy(tmpThumbLocal);
+                        this.microCruiseHasNeutral = true;
+                    }
+                    this.microCruisePeak.copy(tmpThumbLocal);
+                    this.microCruisePeakDist = tmpThumbLocal.distance(this.microCruiseNeutral);
+                } else {
+                    this.microCruisePeakDist = 0;
+                }
+            };
 
             for (const ev of microEvents) {
                 if (ev.side === dominantHand && this.lastPointingAtUi) continue;
@@ -1036,26 +1094,25 @@ export class XrSessionController {
                 if (turnMode === 'smooth') {
                     this.microGlideDir = 0;
                     this.microGlideTotalM = 0;
+                    const wasCruisingSameHand = (this.microCruiseWalkDir !== 0 || this.microCruiseTurnDir !== 0) &&
+                        this.microCruiseHandSide === ev.side;
                     if (ev.action === 'tap-thumb') {
                         this.microCruiseWalkDir = 0;
                         this.microCruiseTurnDir = 0;
                         this.microCruiseOpenTimer = 0;
+                        this.microCruiseNeutralTimer = 0;
                     } else if (ev.action === 'swipe-left') {
                         this.microCruiseTurnDir = this.microCruiseTurnDir === -1 ? 0 : 1;
-                        this.microCruiseHandSide = ev.side;
-                        this.microCruiseOpenTimer = 0;
+                        if (this.microCruiseTurnDir !== 0) beginSmoothCruiseAnchor(ev.side, wasCruisingSameHand);
                     } else if (ev.action === 'swipe-right') {
                         this.microCruiseTurnDir = this.microCruiseTurnDir === 1 ? 0 : -1;
-                        this.microCruiseHandSide = ev.side;
-                        this.microCruiseOpenTimer = 0;
+                        if (this.microCruiseTurnDir !== 0) beginSmoothCruiseAnchor(ev.side, wasCruisingSameHand);
                     } else if (ev.action === 'swipe-forward') {
                         this.microCruiseWalkDir = this.microCruiseWalkDir === 1 ? 0 : -1;
-                        this.microCruiseHandSide = ev.side;
-                        this.microCruiseOpenTimer = 0;
+                        if (this.microCruiseWalkDir !== 0) beginSmoothCruiseAnchor(ev.side, wasCruisingSameHand);
                     } else if (ev.action === 'swipe-backward') {
                         this.microCruiseWalkDir = this.microCruiseWalkDir === -1 ? 0 : 1;
-                        this.microCruiseHandSide = ev.side;
-                        this.microCruiseOpenTimer = 0;
+                        if (this.microCruiseWalkDir !== 0) beginSmoothCruiseAnchor(ev.side, wasCruisingSameHand);
                     }
                 } else {
                     if (ev.action === 'swipe-left') {
@@ -1072,32 +1129,59 @@ export class XrSessionController {
                 }
             }
 
-            // Stop smooth hand cruise when the user deliberately opens their hand flat
-            // (all 3 non-index fingers straightened for >= 0.16 s) or tracking is lost.
+            // Stop smooth hand cruise automatically when the thumb returns to its neutral resting
+            // position (like releasing a virtual thumbstick), when the hand opens flat, or when
+            // hand tracking is lost.
             if (this.microCruiseWalkDir !== 0 || this.microCruiseTurnDir !== 0) {
                 const cruiseSource = this.microCruiseHandSide === 'left' ? leftSource : rightSource;
                 if (!microgesturesEnabled || !cruiseSource?.hand?.tracking) {
                     this.microCruiseWalkDir = 0;
                     this.microCruiseTurnDir = 0;
                     this.microCruiseOpenTimer = 0;
+                    this.microCruiseNeutralTimer = 0;
                 } else if (this.isHandClearlyOpen(cruiseSource)) {
                     this.microCruiseOpenTimer += stepDt;
-                    if (this.microCruiseOpenTimer >= 0.16) {
+                    if (this.microCruiseOpenTimer >= 0.12) {
                         this.microCruiseWalkDir = 0;
                         this.microCruiseTurnDir = 0;
                         this.microCruiseOpenTimer = 0;
+                        this.microCruiseNeutralTimer = 0;
                     }
                 } else {
                     this.microCruiseOpenTimer = 0;
+                    if (this.microCruiseHasNeutral && this.sampleThumbLocal(cruiseSource, rigScale, tmpThumbLocal)) {
+                        const curDist = tmpThumbLocal.distance(this.microCruiseNeutral);
+                        if (curDist > this.microCruisePeakDist) {
+                            this.microCruisePeakDist = curDist;
+                            this.microCruisePeak.copy(tmpThumbLocal);
+                        }
+                        if (microNowMs - this.microCruiseStartedMs >= 180) {
+                            tmpDefVec.sub2(this.microCruisePeak, this.microCruiseNeutral);
+                            const defLen = tmpDefVec.length();
+                            tmpCurVec.sub2(tmpThumbLocal, this.microCruiseNeutral);
+                            const holdRatio = defLen > 0.008 ? tmpCurVec.dot(tmpDefVec) / (defLen * defLen) : 0;
+                            const returnedToNeutral = curDist < 0.0115 || (defLen >= 0.014 && holdRatio < 0.50);
+                            if (returnedToNeutral) {
+                                this.microCruiseNeutralTimer += stepDt;
+                                if (this.microCruiseNeutralTimer >= 0.06) {
+                                    this.microCruiseWalkDir = 0;
+                                    this.microCruiseTurnDir = 0;
+                                    this.microCruiseNeutralTimer = 0;
+                                }
+                            } else {
+                                this.microCruiseNeutralTimer = 0;
+                            }
+                        }
+                    }
                 }
             }
 
-            // Smooth acceleration / braking for continuous hand-cruise turning & walking.
-            const turnRate = this.microCruiseTurnDir === 0 ? 12 : 8;
+            // Smooth acceleration & crisp neutral-return braking for continuous hand-cruise movement.
+            const turnRate = this.microCruiseTurnDir === 0 ? 18 : 9;
             this.microCruiseTurnBlend += (this.microCruiseTurnDir - this.microCruiseTurnBlend) * (1 - Math.exp(-stepDt * turnRate));
             if (Math.abs(this.microCruiseTurnBlend) < 0.005) this.microCruiseTurnBlend = 0;
 
-            const walkRate = this.microCruiseWalkDir === 0 ? 12 : 7;
+            const walkRate = this.microCruiseWalkDir === 0 ? 18 : 8;
             this.microCruiseWalkBlend += (this.microCruiseWalkDir - this.microCruiseWalkBlend) * (1 - Math.exp(-stepDt * walkRate));
             if (Math.abs(this.microCruiseWalkBlend) < 0.005) this.microCruiseWalkBlend = 0;
 
@@ -1310,8 +1394,86 @@ export class XrSessionController {
         this.microCruiseTurnBlend = 0;
         this.microCruiseHandSide = null;
         this.microCruiseOpenTimer = 0;
+        this.microCruiseHasNeutral = false;
+        this.microCruisePeakDist = 0;
+        this.microCruiseStartedMs = 0;
+        this.microCruiseNeutralTimer = 0;
+        this.thumbHistory.left.length = 0;
+        this.thumbHistory.right.length = 0;
         this.activeInputIsHands = null;
         this.lastPointingAtUi = false;
+    }
+
+    /**
+     * Compute the thumb tip's physical position (meters) in the rigid palm metacarpal coordinate
+     * frame so wrist rotation and arm motion do not affect thumb-deflection detection.
+     *
+     * @param source - Tracked WebXR hand input source.
+     * @param rigScale - Active XR rig scale (world units per physical meter).
+     * @param out - Destination local position vector (in physical meters).
+     * @returns `true` if all required hand joints were available.
+     */
+    private sampleThumbLocal(source: XrInputSource | null, rigScale: number, out: Vec3): boolean {
+        const hand = source?.hand;
+        if (!hand || !hand.tracking) return false;
+        const wrist = hand.getJointById('wrist')?.getPosition();
+        const indexMcp = hand.getJointById('index-finger-metacarpal')?.getPosition();
+        const middleMcp = hand.getJointById('middle-finger-metacarpal')?.getPosition();
+        const pinkyMcp = hand.getJointById('pinky-finger-metacarpal')?.getPosition();
+        const thumbTip = hand.getJointById('thumb-tip')?.getPosition();
+        if (!wrist || !indexMcp || !middleMcp || !pinkyMcp || !thumbTip) return false;
+
+        tmpPalmFwd.sub2(middleMcp, wrist);
+        if (tmpPalmFwd.lengthSq() < 1e-10) return false;
+        tmpPalmFwd.normalize();
+
+        tmpPalmLat.sub2(indexMcp, pinkyMcp);
+        if (tmpPalmLat.lengthSq() < 1e-10) return false;
+
+        tmpPalmNorm.cross(tmpPalmFwd, tmpPalmLat);
+        if (tmpPalmNorm.lengthSq() < 1e-10) return false;
+        tmpPalmNorm.normalize();
+        tmpPalmLat.cross(tmpPalmNorm, tmpPalmFwd).normalize();
+
+        const invScale = 1 / Math.max(1e-4, rigScale);
+        tmpThumbDelta.sub2(thumbTip, indexMcp).mulScalar(invScale);
+        out.set(
+            tmpThumbDelta.dot(tmpPalmLat),
+            tmpThumbDelta.dot(tmpPalmFwd),
+            tmpThumbDelta.dot(tmpPalmNorm)
+        );
+        return true;
+    }
+
+    private recordThumbHistory(source: XrInputSource | null, side: 'left' | 'right', rigScale: number, nowMs: number) {
+        const list = this.thumbHistory[side];
+        if (!this.sampleThumbLocal(source, rigScale, tmpThumbLocal)) {
+            list.length = 0;
+            return;
+        }
+        list.push({ t: nowMs, x: tmpThumbLocal.x, y: tmpThumbLocal.y, z: tmpThumbLocal.z });
+        const cutoff = nowMs - 400;
+        while (list.length > 2 && list[0].t < cutoff) {
+            list.shift();
+        }
+    }
+
+    private lookupPreSwipeNeutral(side: 'left' | 'right', nowMs: number, out: Vec3): boolean {
+        const list = this.thumbHistory[side];
+        if (list.length === 0) return false;
+        // Prefer a resting thumb sample from ~240 ms before the swipe impulse fired.
+        const targetT = nowMs - 240;
+        let best = list[0];
+        let bestDiff = Math.abs(best.t - targetT);
+        for (let i = 1; i < list.length; i++) {
+            const diff = Math.abs(list[i].t - targetT);
+            if (diff < bestDiff) {
+                bestDiff = diff;
+                best = list[i];
+            }
+        }
+        out.set(best.x, best.y, best.z);
+        return true;
     }
 
     /**

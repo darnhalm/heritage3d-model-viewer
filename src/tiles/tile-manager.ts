@@ -1915,23 +1915,28 @@ export class TileManager {
             }
         };
         // Deterministic hardware polygonOffset to eliminate coplanar z-fighting on overlapping
-        // 3D Tile seams and during LOD cross-fades: finer LODs always sit strictly closer than
-        // coarser parents, and adjacent siblings at the same depth get distinct 4-color slots.
-        const quadSlot = (() => {
+        // 3D Tile skirts and during LOD cross-fades: finer LODs always sit strictly closer than
+        // coarser parents, and adjacent siblings (including octree vertical neighbors and
+        // cross-block borders) get distinct 8-color 3D spatial slots.
+        const spatialSlot = (() => {
             if (tile.implicit?.coord) {
                 const c = tile.implicit.coord;
-                return (c.x & 1) | ((c.y & 1) << 1);
+                return (c.x & 1) | ((c.y & 1) << 1) | ((c.z & 1) << 2);
             }
-            if (tile.parent) {
-                const bx = tile.obb.center.x >= tile.parent.obb.center.x ? 1 : 0;
-                const bz = tile.obb.center.z >= tile.parent.obb.center.z ? 1 : 0;
-                return bx | (bz << 1);
+            if (tile.obb) {
+                const sx = Math.max(1e-3, tile.obb.halfAxes[0].length() * 2);
+                const sy = Math.max(1e-3, tile.obb.halfAxes[1].length() * 2);
+                const sz = Math.max(1e-3, tile.obb.halfAxes[2].length() * 2);
+                const gx = Math.round(tile.obb.center.x / sx);
+                const gy = Math.round(tile.obb.center.y / sy);
+                const gz = Math.round(tile.obb.center.z / sz);
+                return (gx & 1) | ((gz & 1) << 1) | ((gy & 1) << 2);
             }
-            return tile.id & 3;
+            return tile.id & 7;
         })();
-        const lodCoarseness = Math.max(0, Math.min(8, 12 - tile.depth));
-        const tileDepthBias = lodCoarseness * 4 + quadSlot;
-        const tileSlopeBias = lodCoarseness * 0.45 + quadSlot * 0.1;
+        const lodCoarseness = Math.max(0, Math.min(10, 14 - tile.depth));
+        const tileDepthBias = lodCoarseness * 24 + spatialSlot * 6;
+        const tileSlopeBias = lodCoarseness * 1.4 + spatialSlot * 0.45;
 
         this.getTileMeshInstances(tile).forEach((meshInstance) => {
             this.materialLighting.apply(meshInstance.material);
