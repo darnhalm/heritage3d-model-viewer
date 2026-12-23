@@ -170,7 +170,7 @@ const ICONS = {
 
 type IconName = keyof typeof ICONS;
 
-type AccordionSection = 'avatar' | 'vignette' | 'scene' | 'sky' | 'layers' | 'poi';
+type AccordionSection = 'avatar' | 'vignette' | 'scene' | 'sky' | 'layers' | 'poi' | 'markup';
 
 const iconPathCache = new Map<IconName, Path2D>();
 const getIconPath = (name: IconName): Path2D => {
@@ -761,25 +761,10 @@ export class XrWristMenu {
             this.lodDockQuad.setLocalScale(widthUnits, 1, dockHeight);
         }
 
-        const showMarkupDock = this.opts.isMarkupActive();
-        const dominantHand = this.opts.observer.get('xr.dominantHand') === 'left' ? 'left' : 'right';
-        const markupWidth = widthUnits * (MARKUP_DOCK_W / CANVAS_W);
-        const markupHeight = markupWidth * MARKUP_DOCK_ASPECT;
-        const sideSign = dominantHand === 'left' ? -1 : 1;
-        const markupCenterX = sideSign * (widthUnits * 0.5 + dockGap + markupWidth * 0.5);
-        const markupCenterY = quadTopY - markupHeight * 0.5;
-        const markupRect = showMarkupDock ? {
-            centerX: markupCenterX,
-            centerY: markupCenterY,
-            width: markupWidth,
-            height: markupHeight
-        } : null;
-
-        this.markupDockQuad.enabled = showMarkupDock;
-        if (showMarkupDock) {
-            this.markupDockQuad.setLocalPosition(markupCenterX, markupCenterY, 0);
-            this.markupDockQuad.setLocalScale(markupWidth, 1, markupHeight);
-        }
+        // Markup controls now live inside the inline accordion drawer (no separate side panel).
+        const showMarkupDock = false;
+        const markupRect: { centerX: number; centerY: number; width: number; height: number } | null = null;
+        this.markupDockQuad.enabled = false;
 
         // 1. Direct finger poke (bare hand-tracking: right index fingertip touching main menu or docked panels).
         let pointingAtMenu = false;
@@ -1389,6 +1374,7 @@ export class XrWristMenu {
         if (activeSec === 'layers' && !hasLayers) activeSec = null;
         if (activeSec === 'vignette' && s.mode !== 'vr') activeSec = null;
         if (activeSec === 'sky' && s.hasGsplat) activeSec = null;
+        if (activeSec === 'markup' && !s.markupActive) activeSec = null;
         if (activeSec !== this.activeSection) {
             this.activeSection = activeSec;
         }
@@ -1397,11 +1383,11 @@ export class XrWristMenu {
             this.activeSection = this.activeSection === sec ? null : sec;
         };
 
-        // Pre-compute active drawer row count so the outer card hugs its exact height.
+        // Pre-compute active drawer height so the outer card hugs its exact height.
         const rowH = 52;
         const gap = 7;
         const drawerRowCount = (() => {
-            if (!activeSec) return 0;
+            if (!activeSec || activeSec === 'markup') return 0;
             if (activeSec === 'avatar') {
                 return s.mode === 'mr' ? 2 : 5;
             }
@@ -1441,10 +1427,13 @@ export class XrWristMenu {
         const topAreaEndY = 84 + tileH + 8 + tileH; // 240
         const drawerPad = 14;
         const drawerHeaderH = 26;
-        const drawerH = drawerRowCount > 0 ?
-            drawerPad + drawerHeaderH + drawerRowCount * rowH + Math.max(0, drawerRowCount - 1) * gap + drawerPad :
-            0;
-        const footerY = drawerRowCount > 0 ? topAreaEndY + 12 + drawerH + 14 : topAreaEndY + 16;
+        const hasDrawer = activeSec === 'markup' || drawerRowCount > 0;
+        const drawerH = activeSec === 'markup' ?
+            262 :
+            (drawerRowCount > 0 ?
+                drawerPad + drawerHeaderH + drawerRowCount * rowH + Math.max(0, drawerRowCount - 1) * gap + drawerPad :
+                0);
+        const footerY = hasDrawer ? topAreaEndY + 12 + drawerH + 14 : topAreaEndY + 16;
         const panelH = Math.min(CANVAS_H, footerY + 48 + 38);
         this.activePanelH = panelH;
 
@@ -1576,8 +1565,20 @@ export class XrWristMenu {
                 id: 'qt-markup',
                 icon: 'poi',
                 label: tr('Разметка', 'Markup', '标注'),
-                active: s.markupActive,
-                onClick: () => this.opts.onToggleMarkup()
+                active: activeSec === 'markup',
+                statusDot: s.markupActive,
+                expanded: activeSec === 'markup',
+                onClick: () => {
+                    if (!s.markupActive) {
+                        this.opts.onToggleMarkup();
+                        this.activeSection = 'markup';
+                    } else if (this.activeSection !== 'markup') {
+                        this.activeSection = 'markup';
+                    } else {
+                        this.opts.onToggleMarkup();
+                        this.activeSection = null;
+                    }
+                }
             }
         ];
         if (hasPois) {
@@ -1672,7 +1673,7 @@ export class XrWristMenu {
         renderTileRow(topTilesRow2);
 
         // Inline Accordion Drawer (only drawn when a category tile is active).
-        if (activeSec && drawerRowCount > 0) {
+        if (activeSec && hasDrawer) {
             const drawerY = topAreaEndY + 12;
             drawRoundedRect(ctx, padX, drawerY, rowW, drawerH, 16);
             ctx.fillStyle = 'rgba(255, 255, 255, 0.025)';
@@ -1691,11 +1692,244 @@ export class XrWristMenu {
                 scene: tr('СЦЕНА И ОСВЕЩЕНИЕ', 'SCENE & LIGHTING', '场景与照明'),
                 sky: tr('НЕБО И ОКРУЖЕНИЕ (HDRI)', 'SKY & ENVIRONMENT', '天空与环境'),
                 layers: tr('СЛОИ И МОДЕЛИ', 'LAYERS & MODELS', '图层与模型'),
-                poi: tr('ТОЧКИ ИНТЕРЕСА (POI)', 'POINTS OF INTEREST', '兴趣点 (POI)')
+                poi: tr('ТОЧКИ ИНТЕРЕСА (POI)', 'POINTS OF INTEREST', '兴趣点 (POI)'),
+                markup: tr('РАЗМЕТКА НА МОДЕЛИ', 'SURFACE MARKUP', '表面标注')
             };
             dy = this.drawSectionLabel(ctx, innerX, dy, sectionTitles[activeSec]);
 
-            if (activeSec === 'avatar') {
+            if (activeSec === 'markup') {
+                // Object counter badge on the right of the section header.
+                ctx.font = '600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+                ctx.fillStyle = TEXT_SECONDARY;
+                ctx.textAlign = 'right';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(`${tr('Объектов', 'Items', '对象')}: ${s.pois.length}`, innerX + innerW - 4, drawerY + drawerPad + 10);
+
+                // Row 1: 4 horizontal tile buttons matching the main menu style (instead of a vertical list).
+                const tools: Array<{ id: PoiDrawTool; title: string }> = [
+                    { id: 'pin', title: tr('Точка POI', 'Tour POI', '导览点') },
+                    { id: 'point', title: tr('Точка слоя', 'Layer Dot', '图层点') },
+                    { id: 'stroke', title: tr('Ломаная', 'Polyline', '折线') },
+                    { id: 'polygon', title: tr('Полигон', 'Polygon', '多边形') }
+                ];
+                const toolGap = 8;
+                const toolTileH = 68;
+                const toolTileW = (innerW - toolGap * (tools.length - 1)) / tools.length;
+                tools.forEach((t, i) => {
+                    const bx = innerX + i * (toolTileW + toolGap);
+                    const boxId = `mk-tool-${t.id}`;
+                    const active = s.markupTool === t.id;
+                    const hovered = this.hoveredId === boxId;
+                    drawRoundedRect(ctx, bx, dy, toolTileW, toolTileH, 13);
+                    ctx.fillStyle = active ? s.accent : (hovered ? BG_HOVER : BG_CARD);
+                    ctx.fill();
+                    ctx.lineWidth = hovered ? 2.5 : 1.5;
+                    ctx.strokeStyle = hovered ? (active ? '#ffffff' : s.accent) : (active ? s.accent : BORDER);
+                    ctx.stroke();
+
+                    // Vector mini-glyph centered in top half of tile.
+                    const gx = bx + toolTileW * 0.5;
+                    const gy = dy + 25;
+                    ctx.save();
+                    ctx.strokeStyle = active ? '#ffffff' : s.markupColor;
+                    ctx.fillStyle = active ? '#ffffff' : s.markupColor;
+                    ctx.lineWidth = 2.4;
+                    ctx.lineCap = 'round';
+                    ctx.lineJoin = 'round';
+                    if (t.id === 'pin') {
+                        ctx.beginPath();
+                        ctx.arc(gx, gy - 2, 7.5, 0, Math.PI * 2);
+                        ctx.stroke();
+                        ctx.beginPath();
+                        ctx.arc(gx, gy - 2, 3, 0, Math.PI * 2);
+                        ctx.fill();
+                        ctx.beginPath();
+                        ctx.moveTo(gx, gy + 5.5);
+                        ctx.lineTo(gx, gy + 10);
+                        ctx.stroke();
+                    } else if (t.id === 'point') {
+                        ctx.beginPath();
+                        ctx.arc(gx, gy, 5.5, 0, Math.PI * 2);
+                        ctx.fill();
+                        ctx.beginPath();
+                        ctx.arc(gx, gy, 9.5, 0, Math.PI * 2);
+                        ctx.lineWidth = 1.6;
+                        ctx.stroke();
+                    } else if (t.id === 'stroke') {
+                        ctx.beginPath();
+                        ctx.moveTo(gx - 11, gy + 6);
+                        ctx.lineTo(gx - 2, gy - 5);
+                        ctx.lineTo(gx + 4, gy + 3);
+                        ctx.lineTo(gx + 11, gy - 6);
+                        ctx.stroke();
+                        for (const [px, py] of [[gx - 11, gy + 6], [gx - 2, gy - 5], [gx + 11, gy - 6]]) {
+                            ctx.beginPath();
+                            ctx.arc(px, py, 2.6, 0, Math.PI * 2);
+                            ctx.fill();
+                        }
+                    } else {
+                        ctx.beginPath();
+                        ctx.moveTo(gx - 10, gy + 6);
+                        ctx.lineTo(gx - 5, gy - 7);
+                        ctx.lineTo(gx + 9, gy - 5);
+                        ctx.lineTo(gx + 10, gy + 7);
+                        ctx.closePath();
+                        ctx.globalAlpha = 0.28;
+                        ctx.fill();
+                        ctx.globalAlpha = 1;
+                        ctx.stroke();
+                    }
+                    ctx.restore();
+
+                    ctx.font = '600 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+                    ctx.fillStyle = active ? '#ffffff' : TEXT_PRIMARY;
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText(truncateText(ctx, t.title, toolTileW - 10), gx, dy + toolTileH - 16);
+
+                    this.hitboxes.push({
+                        id: boxId,
+                        x: bx,
+                        y: dy,
+                        w: toolTileW,
+                        h: toolTileH,
+                        onClick: () => this.opts.onSetMarkupTool(t.id)
+                    });
+                });
+                dy += toolTileH + 12;
+
+                // Row 2: Color palette swatches + active category name on the right.
+                const swatchSize = 40;
+                const swatchGap = 12;
+                let activeCatLabel = '';
+                POI_MARKUP_COLORS.forEach((preset, i) => {
+                    const sx = innerX + i * (swatchSize + swatchGap);
+                    const active = s.markupColor.toLowerCase() === preset.hex;
+                    if (active) {
+                        activeCatLabel = s.lang === 'ru' ? preset.ru : (s.lang === 'zh' ? preset.zh : preset.en);
+                    }
+                    const id = `mk-col-${i}`;
+                    const hovered = this.hoveredId === id;
+                    ctx.save();
+                    ctx.beginPath();
+                    ctx.arc(sx + swatchSize * 0.5, dy + swatchSize * 0.5, swatchSize * 0.45, 0, Math.PI * 2);
+                    ctx.fillStyle = preset.hex;
+                    ctx.fill();
+                    if (active || hovered) {
+                        ctx.lineWidth = active ? 3.5 : 2;
+                        ctx.strokeStyle = '#ffffff';
+                        ctx.stroke();
+                    }
+                    ctx.restore();
+                    this.hitboxes.push({
+                        id,
+                        x: sx,
+                        y: dy,
+                        w: swatchSize,
+                        h: swatchSize,
+                        onClick: () => this.opts.onSetMarkupColor(preset.hex)
+                    });
+                });
+
+                const swatchesEndX = innerX + POI_MARKUP_COLORS.length * (swatchSize + swatchGap) + 4;
+                if (activeCatLabel) {
+                    ctx.font = '600 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+                    ctx.fillStyle = TEXT_PRIMARY;
+                    ctx.textAlign = 'right';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText(
+                        truncateText(ctx, activeCatLabel, Math.max(80, innerX + innerW - swatchesEndX)),
+                        innerX + innerW - 4,
+                        dy + swatchSize * 0.5
+                    );
+                }
+                dy += swatchSize + 12;
+
+                // Row 3: Action buttons (Undo + Finish Polygon / Turn Off).
+                const actH = 44;
+                const undoLabel = s.markupTool === 'polygon' && s.markupDraftCount > 0 ?
+                    tr('Убрать вершину', 'Undo Vertex', '撤销顶点') :
+                    tr('Отменить последн.', 'Undo Last', '撤销上一步');
+
+                if (s.markupTool === 'polygon' && s.markupDraftCount >= 3) {
+                    const finishW = (innerW - 10) * 0.52;
+                    const undoW = innerW - finishW - 10;
+                    const finishHovered = this.hoveredId === 'mk-finish';
+                    drawRoundedRect(ctx, innerX, dy, finishW, actH, 11);
+                    ctx.fillStyle = finishHovered ? '#22c55e' : '#16a34a';
+                    ctx.fill();
+                    ctx.font = '700 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+                    ctx.fillStyle = '#ffffff';
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText(
+                        `${tr('Замкнуть полигон', 'Close Polygon', '闭合多边形')} (${s.markupDraftCount})`,
+                        innerX + finishW * 0.5,
+                        dy + actH * 0.5
+                    );
+                    this.hitboxes.push({
+                        id: 'mk-finish',
+                        x: innerX,
+                        y: dy,
+                        w: finishW,
+                        h: actH,
+                        onClick: () => this.opts.onFinishMarkup()
+                    });
+
+                    this.drawChipButton(ctx, 'mk-undo', innerX + finishW + 10, dy, undoW, actH, undoLabel, false, s.accent, null, 15);
+                    this.hitboxes.push({
+                        id: 'mk-undo',
+                        x: innerX + finishW + 10,
+                        y: dy,
+                        w: undoW,
+                        h: actH,
+                        onClick: () => this.opts.onUndoMarkup()
+                    });
+                } else {
+                    const offW = 190;
+                    const undoW = innerW - offW - 10;
+                    this.drawChipButton(ctx, 'mk-undo', innerX, dy, undoW, actH, undoLabel, false, s.accent, null, 15);
+                    this.hitboxes.push({
+                        id: 'mk-undo',
+                        x: innerX,
+                        y: dy,
+                        w: undoW,
+                        h: actH,
+                        onClick: () => this.opts.onUndoMarkup()
+                    });
+
+                    this.drawChipButton(ctx, 'mk-off', innerX + undoW + 10, dy, offW, actH, tr('Завершить', 'Done', '完成'), false, s.accent, 'close', 15);
+                    this.hitboxes.push({
+                        id: 'mk-off',
+                        x: innerX + undoW + 10,
+                        y: dy,
+                        w: offW,
+                        h: actH,
+                        onClick: () => {
+                            this.opts.onToggleMarkup();
+                            this.activeSection = null;
+                        }
+                    });
+                }
+                dy += actH + 10;
+
+                // Compact context hint.
+                let primaryHint: string;
+                if (s.markupTool === 'stroke') {
+                    primaryHint = tr('Зажмите курок / щипок и ведите по модели', 'Hold trigger / pinch and drag along surface', '按住扳机或捏合并沿表面拖动绘制');
+                } else if (s.markupTool === 'polygon') {
+                    primaryHint = tr('Кликайте вершины · Двойной клик / щипок — замкнуть', 'Click vertices · Double-click / pinch to close', '依次点击顶点 · 双击或双捏合闭合');
+                } else if (s.markupTool === 'point') {
+                    primaryHint = tr('Наведите на модель · Курок / щипок — точка в слой', 'Aim at surface · Trigger / pinch to place dot', '瞄准表面 · 扳机或捏合放置图层点');
+                } else {
+                    primaryHint = tr('Наведите на модель · Курок / щипок — точка тура POI', 'Aim at surface · Trigger / pinch to place POI', '瞄准表面 · 扳机或捏合放置导览点');
+                }
+                ctx.font = '500 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+                ctx.fillStyle = TEXT_SECONDARY;
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(truncateText(ctx, primaryHint, innerW), innerX + innerW * 0.5, dy + 8);
+            } else if (activeSec === 'avatar') {
                 if (s.mode === 'mr') {
                     this.drawSegmentedRow(
                         ctx, 'mr-mode', innerX, dy, innerW, rowH, 'cube',
