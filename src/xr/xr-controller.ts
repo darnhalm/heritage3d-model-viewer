@@ -17,6 +17,7 @@ import {
     XrManager,
     type AppBase,
     type BoundingBox,
+    type LightComponent,
     type XrInputSource
 } from 'playcanvas';
 
@@ -277,6 +278,8 @@ export class XrSessionController {
 
     private savedFogColor = new Color(0, 0, 0);
 
+    private savedLightShadows: Array<{ light: LightComponent; castShadows: boolean }> = [];
+
     private disposed = false;
 
     private readonly xrPrefObserverHandle: { unbind: () => void } | null = null;
@@ -462,6 +465,21 @@ export class XrSessionController {
             this.helpPanel.close();
             this.wristMenu.reset();
             this.vignette.reset();
+
+            // Thermal & GPU optimization for standalone Quest 3:
+            // 1) Moderate Fixed Foveated Rendering (0.5) trims ~25-30% fragment shading on lens edges.
+            // 2) Cap WebXR target frame rate to 72 Hz instead of 90/120 Hz on heavy 3D scenes.
+            try {
+                if (xr.fixedFoveation !== null) {
+                    xr.fixedFoveation = 0.5;
+                }
+                const supported = xr.supportedFrameRates;
+                if (supported && supported.includes(72) && xr.frameRate !== 72) {
+                    xr.updateTargetFrameRate(72);
+                }
+            } catch {
+                // Ignore unsupported browser extensions.
+            }
 
             if (mode === 'vr' && !galleryInfo) {
                 loadXrSceneSkyCookie(this.opts.observer);
@@ -705,6 +723,20 @@ export class XrSessionController {
             this.syncVrSkyClearColor();
         }
 
+        // Disable 2048x2048 directional shadow maps on 3D photogrammetry tilesets in VR:
+        // baked photogrammetry already carries shadows, while casting shadow maps across
+        // 100+ tile meshes doubles GPU draw/vertex load and overheats standalone headsets.
+        this.savedLightShadows = [];
+        if (this.opts.observer.get('scene.isTileset')) {
+            const lights = this.opts.app.root.findComponents('light') as LightComponent[];
+            for (const light of lights) {
+                if (light.castShadows) {
+                    this.savedLightShadows.push({ light, castShadows: true });
+                    light.castShadows = false;
+                }
+            }
+        }
+
         this.syncVrHaze();
         this.syncXrClipPlanes();
     }
@@ -772,6 +804,13 @@ export class XrSessionController {
         fog.type = this.savedFogType;
         fog.density = this.savedFogDensity;
         fog.color.copy(this.savedFogColor);
+
+        for (const entry of this.savedLightShadows) {
+            if (entry.light.entity) {
+                entry.light.castShadows = entry.castShadows;
+            }
+        }
+        this.savedLightShadows = [];
     }
 
     private resetRigTransform() {

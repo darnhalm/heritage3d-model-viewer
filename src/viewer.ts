@@ -8654,10 +8654,11 @@ class Viewer {
 
     private publishTileUiStats() {
         const now = performance.now();
-        if (this.tileUiManager === this.tileManager && now - this.tileUiPublishedAt < 100) return;
+        const intervalMs = this.app.xr?.active ? 250 : 100;
+        if (this.tileUiManager === this.tileManager && now - this.tileUiPublishedAt < intervalMs) return;
         this.tileUiManager = this.tileManager;
         this.tileUiPublishedAt = now;
-        const stats = this.tileManager?.getStats();
+        const stats = this.tileManager?.getQuickStats();
         const json = JSON.stringify(stats ? {
             loading: stats.loading,
             queued: stats.queued,
@@ -8682,7 +8683,7 @@ class Viewer {
         const now = performance.now();
         if (now < this.nextRepresentationWarmup) return;
         this.nextRepresentationWarmup = now + 500;
-        const stats = this.tileManager?.getStats();
+        const stats = this.tileManager?.getQuickStats();
         if (!stats?.ready) return;
         const busy = now - this.cameraMovedAt < MOTION_SETTLE_MS || stats.loading || stats.queued || stats.refinement === 'hold' || stats.refinement === 'trickle' ||
             this.observer.get('scene.representations.loading') || this.observer.get('debug.tileRecording') || this.observer.get('debug.tilePaused');
