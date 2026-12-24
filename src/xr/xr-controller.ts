@@ -280,6 +280,36 @@ export class XrSessionController {
 
     private savedLightShadows: Array<{ light: LightComponent; castShadows: boolean }> = [];
 
+    private autoHzTier: 72 | 90 | 120 = 90;
+
+    private autoFrameMsEma = 11;
+
+    private autoWorkMsEma = 5;
+
+    private autoFrameStartMs = 0;
+
+    private autoOverBudgetSec = 0;
+
+    private autoUnderBudgetSec = 0;
+
+    private autoCooldownUntilMs = 0;
+
+    private autoDropCount = 0;
+
+    private readonly onAppFrameUpdate = () => {
+        if (this.active) {
+            this.autoFrameStartMs = performance.now();
+        }
+    };
+
+    private readonly onAppFrameEnd = () => {
+        if (this.active && this.autoFrameStartMs > 0) {
+            const workMs = Math.min(60, Math.max(0, performance.now() - this.autoFrameStartMs));
+            this.autoWorkMsEma += (workMs - this.autoWorkMsEma) * 0.1;
+            this.autoFrameStartMs = 0;
+        }
+    };
+
     private disposed = false;
 
     private readonly xrPrefObserverHandle: { unbind: () => void } | null = null;
@@ -430,6 +460,9 @@ export class XrSessionController {
         const xr = opts.app.xr;
         if (!xr) return;
 
+        opts.app.on('frameupdate', this.onAppFrameUpdate);
+        opts.app.on('frameend', this.onAppFrameEnd);
+
         this.nativeVrAvailable = xr.isAvailable(XRTYPE_VR);
         this.nativeArAvailable = xr.isAvailable(XRTYPE_AR);
 
@@ -471,7 +504,7 @@ export class XrSessionController {
 
             // Thermal & GPU optimization for standalone Quest 3:
             // 1) Moderate Fixed Foveated Rendering (0.5) trims ~25-30% fragment shading on lens edges.
-            // 2) Apply user's preferred WebXR refresh rate (72 Hz eco default or 90 Hz high-refresh).
+            // 2) Apply user's preferred WebXR refresh rate (Auto adaptive default, or fixed 72/90/120 Hz).
             try {
                 if (xr.fixedFoveation !== null) {
                     xr.fixedFoveation = 0.5;
@@ -479,6 +512,14 @@ export class XrSessionController {
             } catch {
                 // Ignore unsupported browser extensions.
             }
+            const isHeavyTileset = Boolean(this.opts.observer.get('scene.isTileset')) && !galleryInfo;
+            this.autoHzTier = isHeavyTileset ? 90 : 120;
+            this.autoFrameMsEma = 1000 / this.autoHzTier;
+            this.autoWorkMsEma = 5;
+            this.autoOverBudgetSec = 0;
+            this.autoUnderBudgetSec = 0;
+            this.autoCooldownUntilMs = performance.now() + 3000;
+            this.autoDropCount = 0;
             this.syncVrFrameRate();
 
             if (mode === 'vr' && !galleryInfo) {
@@ -741,6 +782,12 @@ export class XrSessionController {
         this.syncXrClipPlanes();
     }
 
+    private getFrameRateSetting(): 'auto' | 72 | 90 | 120 {
+        const raw = this.opts.observer.get('xr.frameRate');
+        if (raw === 72 || raw === 90 || raw === 120) return raw;
+        return 'auto';
+    }
+
     private syncVrFrameRate() {
         if (!this.active) return;
         const xr = this.opts.app.xr;
@@ -748,16 +795,81 @@ export class XrSessionController {
         try {
             const supported = xr.supportedFrameRates;
             if (!supported || supported.length === 0) return;
-            const rawDesired = Number(this.opts.observer.get('xr.frameRate'));
-            const desired = rawDesired === 120 ? 120 : (rawDesired === 90 ? 90 : 72);
+            const mode = this.getFrameRateSetting();
+            const desired = mode === 'auto' ? this.autoHzTier : mode;
             const target = supported.includes(desired) ?
                 desired :
                 (desired === 120 && supported.includes(90) ? 90 : (supported.includes(72) ? 72 : supported[0]));
             if (xr.frameRate !== target) {
                 xr.updateTargetFrameRate(target);
             }
+            if (this.opts.observer.get('xr.activeFrameRate') !== target) {
+                this.opts.observer.set('xr.activeFrameRate', target);
+            }
         } catch {
             // Ignore unsupported browser extensions.
+        }
+    }
+
+    /**
+     * Adaptive refresh-rate governor for `Auto` mode: steps down quickly (2.2 s) whenever
+     * VSync or frame work exceeds budget to prevent Quest 3 thermal throttling / ASW stutter,
+     * and steps back up conservatively with cooldown to avoid oscillation.
+     *
+     * @param stepDt - Clamped frame delta time in seconds.
+     */
+    private updateAutoFrameRate(stepDt: number) {
+        if (this.getFrameRateSetting() !== 'auto') return;
+        const xr = this.opts.app.xr;
+        const supported = xr?.supportedFrameRates;
+        if (!supported || supported.length < 2) return;
+
+        const dtMs = stepDt * 1000;
+        if (dtMs > 0 && dtMs < 90) {
+            this.autoFrameMsEma += (dtMs - this.autoFrameMsEma) * 0.12;
+        }
+
+        const budgetMs = 1000 / this.autoHzTier;
+        const now = performance.now();
+        const overloaded = this.autoFrameMsEma > budgetMs * 1.15 || this.autoWorkMsEma > budgetMs * 0.85;
+
+        if (overloaded) {
+            this.autoOverBudgetSec += stepDt;
+            this.autoUnderBudgetSec = 0;
+            if (this.autoOverBudgetSec >= 2.2) {
+                const nextDown: 72 | 90 | 120 = this.autoHzTier === 120 ? 90 : 72;
+                if (nextDown !== this.autoHzTier) {
+                    this.autoHzTier = nextDown;
+                    this.autoDropCount++;
+                    this.autoOverBudgetSec = 0;
+                    this.autoCooldownUntilMs = now + (this.autoDropCount >= 2 ? 45000 : 15000);
+                    this.syncVrFrameRate();
+                } else {
+                    this.autoOverBudgetSec = 0;
+                }
+            }
+            return;
+        }
+
+        this.autoOverBudgetSec = Math.max(0, this.autoOverBudgetSec - stepDt * 2);
+        if (now < this.autoCooldownUntilMs) return;
+
+        const isHeavyTileset = Boolean(this.opts.observer.get('scene.isTileset')) && !this.galleryWall.isActive;
+        const maxAutoTier: 90 | 120 = isHeavyTileset ? 90 : 120;
+        if (this.autoHzTier >= maxAutoTier) return;
+
+        const nextUp: 90 | 120 = this.autoHzTier === 72 ? 90 : 120;
+        const nextBudgetMs = 1000 / nextUp;
+        if (this.autoFrameMsEma <= budgetMs * 1.06 && this.autoWorkMsEma < nextBudgetMs * 0.52) {
+            this.autoUnderBudgetSec += stepDt;
+            if (this.autoUnderBudgetSec >= 6.0) {
+                this.autoHzTier = nextUp;
+                this.autoUnderBudgetSec = 0;
+                this.autoCooldownUntilMs = now + 8000;
+                this.syncVrFrameRate();
+            }
+        } else {
+            this.autoUnderBudgetSec = 0;
         }
     }
 
@@ -1436,6 +1548,9 @@ export class XrSessionController {
         const vignetteEnabled = !isMrTabletop && this.opts.observer.get('xr.comfortVignette') !== false;
         const vignetteStrength = Number(this.opts.observer.get('xr.vignetteStrength') ?? 0.75);
         this.vignette.update(angularRateDegPerSec, walkAmount, stepDt, vignetteEnabled, vignetteStrength);
+
+        // 6. Adaptive Auto refresh-rate scaling (steps down under heavy load, recovers when cool).
+        this.updateAutoFrameRate(stepDt);
     }
 
     private resetMicrogestureState() {
@@ -1755,6 +1870,8 @@ export class XrSessionController {
             this.end();
         }
         this.disposed = true;
+        this.opts.app.off('frameupdate', this.onAppFrameUpdate);
+        this.opts.app.off('frameend', this.onAppFrameEnd);
         this.xrPrefObserverHandle?.unbind();
         this.hands.destroy();
         this.ruler.destroy();

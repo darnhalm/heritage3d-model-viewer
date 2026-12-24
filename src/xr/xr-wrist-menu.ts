@@ -101,7 +101,8 @@ type MenuStateSnapshot = {
     dominantHand: XrDominantHand;
     haze: boolean;
     antiAliasing: 'standard' | 'high';
-    frameRate: 72 | 90 | 120;
+    frameRate: 'auto' | 72 | 90 | 120;
+    activeFrameRate: number;
     handGestures: boolean;
     comfortVignette: boolean;
     vignetteStrength: number;
@@ -1439,7 +1440,11 @@ export class XrWristMenu {
             dominantHand: obs.get('xr.dominantHand') === 'left' ? 'left' : 'right',
             haze: obs.get('xr.haze') !== false,
             antiAliasing: obs.get('xr.antiAliasing') === 'high' ? 'high' : 'standard',
-            frameRate: Number(obs.get('xr.frameRate')) === 120 ? 120 : (Number(obs.get('xr.frameRate')) === 90 ? 90 : 72),
+            frameRate: (() => {
+                const raw = obs.get('xr.frameRate');
+                return raw === 72 || raw === 90 || raw === 120 ? raw : 'auto';
+            })(),
+            activeFrameRate: Math.round(Number(obs.get('xr.activeFrameRate') ?? 72)) || 72,
             handGestures: obs.get('xr.handGestures') !== false,
             comfortVignette: obs.get('xr.comfortVignette') !== false,
             vignetteStrength: Number(obs.get('xr.vignetteStrength') ?? 0.75),
@@ -2131,7 +2136,7 @@ export class XrWristMenu {
                     );
                     dy += rowH + gap;
 
-                    // 3-button row: 72 | 90 | 120 Hz (single-tap live WebXR refresh rate switch).
+                    // 4-button row: Auto | 72 | 90 | 120 Hz (single-tap live WebXR refresh rate switch).
                     drawRoundedRect(ctx, innerX, dy, innerW, rowH, 12);
                     ctx.fillStyle = BG_CARD;
                     ctx.fill();
@@ -2140,26 +2145,34 @@ export class XrWristMenu {
                     ctx.fillStyle = TEXT_PRIMARY;
                     ctx.textAlign = 'left';
                     ctx.textBaseline = 'middle';
-                    ctx.fillText(tr('Частота (Гц)', 'Refresh Rate', '刷新率'), innerX + 50, dy + rowH * 0.5);
+                    const hzTitle = s.frameRate === 'auto' ?
+                        `${tr('Частота', 'Hz', '刷新率')} (${s.activeFrameRate})` :
+                        tr('Частота (Гц)', 'Refresh Rate', '刷新率');
+                    ctx.fillText(hzTitle, innerX + 50, dy + rowH * 0.5);
 
-                    const hzRates: Array<72 | 90 | 120> = [72, 90, 120];
-                    const hzBtnW = 88;
-                    const hzGap = 8;
+                    const hzOptions: Array<{ val: 'auto' | 72 | 90 | 120; label: string; w: number }> = [
+                        { val: 'auto', label: tr('Авто', 'Auto', '自动'), w: 84 },
+                        { val: 72, label: '72', w: 66 },
+                        { val: 90, label: '90', w: 66 },
+                        { val: 120, label: '120', w: 68 }
+                    ];
+                    const hzGap = 6;
                     const hzBtnH = Math.max(36, rowH - 12);
                     const hzBtnY = dy + (rowH - hzBtnH) * 0.5;
-                    const hzStartX = innerX + innerW - 8 - (hzBtnW * 3 + hzGap * 2);
-                    hzRates.forEach((rate, idx) => {
-                        const bx = hzStartX + idx * (hzBtnW + hzGap);
-                        const id = `vr-hz-${rate}`;
-                        this.drawChipButton(ctx, id, bx, hzBtnY, hzBtnW, hzBtnH, `${rate}`, s.frameRate === rate, s.accent, null, 18);
+                    const totalHzW = hzOptions.reduce((sum, o) => sum + o.w, 0) + hzGap * (hzOptions.length - 1);
+                    let curHzX = innerX + innerW - 8 - totalHzW;
+                    hzOptions.forEach((opt) => {
+                        const id = `vr-hz-${opt.val}`;
+                        this.drawChipButton(ctx, id, curHzX, hzBtnY, opt.w, hzBtnH, opt.label, s.frameRate === opt.val, s.accent, null, 17);
                         this.hitboxes.push({
                             id,
-                            x: bx,
+                            x: curHzX,
                             y: hzBtnY,
-                            w: hzBtnW,
+                            w: opt.w,
                             h: hzBtnH,
-                            onClick: () => obs.set('xr.frameRate', rate)
+                            onClick: () => obs.set('xr.frameRate', opt.val)
                         });
+                        curHzX += opt.w + hzGap;
                     });
                     dy += rowH + gap;
                 }
