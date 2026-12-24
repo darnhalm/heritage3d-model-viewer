@@ -197,8 +197,8 @@ const ASPECT = CANVAS_H / CANVAS_W;
 const LOD_DOCK_ASPECT = LOD_DOCK_H / LOD_DOCK_W;
 const MARKUP_DOCK_ASPECT = MARKUP_DOCK_H / MARKUP_DOCK_W;
 
-const WRIST_SHOW_DOT = 0.48;
-const WRIST_HIDE_DOT = 0.32;
+const WRIST_SHOW_DOT = 0.44;
+const WRIST_HIDE_DOT = 0.25;
 // Direct finger-poke thresholds (meters along menu local +Z normal).
 const POKE_HOVER_MAX_Z = 0.085;
 const POKE_PRESS_Z = 0.014;
@@ -218,12 +218,11 @@ const tmpLaserColor = new Color(1, 0.35, 0.15, 1);
 const tmpRight = new Vec3();
 const tmpUp = new Vec3();
 const tmpForward = new Vec3();
-const tmpWristOffset = new Vec3();
 const tmpWristRot = new Quat();
-const tmpTiltQuat = new Quat();
 const tmpMat = new Mat4();
 const tmpRayOrigin = new Vec3();
 const tmpRigUp = new Vec3();
+const tmpTargetRot = new Quat();
 
 const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
 
@@ -390,6 +389,16 @@ export class XrWristMenu {
     private pinnedPos = new Vec3();
 
     private pinnedRot = new Quat();
+
+    private smoothedWristPos = new Vec3();
+
+    private smoothedWristRot = new Quat();
+
+    private hasSmoothedWristPose = false;
+
+    private lastHandFacingDot = 0;
+
+    private lastUpdateMs = 0;
 
     private wristGazeOpen = false;
 
@@ -714,6 +723,9 @@ export class XrWristMenu {
         this.wasFingerPoking = false;
         this.activeSection = null;
         this.activePanelH = COLLAPSED_PANEL_H;
+        this.hasSmoothedWristPose = false;
+        this.lastHandFacingDot = 0;
+        this.lastUpdateMs = 0;
         this.lodDockQuad.enabled = false;
         this.markupDockQuad.enabled = false;
         this.cursorQuad.enabled = false;
@@ -758,16 +770,23 @@ export class XrWristMenu {
         const widthUnits = (this.pinned ? PINNED_WIDTH_M : WRIST_WIDTH_M) * rigScale;
         const heightUnits = widthUnits * ASPECT;
 
+        const nowMs = performance.now();
+        const dtSec = this.lastUpdateMs > 0 ? clamp((nowMs - this.lastUpdateMs) / 1000, 0.001, 0.1) : 1 / 72;
+        this.lastUpdateMs = nowMs;
+
+        const wasVisible = this.visible;
         if (this.pinned) {
+            this.hasSmoothedWristPose = false;
             this.rootEntity.setPosition(this.pinnedPos);
             this.rootEntity.setRotation(this.pinnedRot);
             this.visible = !this.manuallyClosed;
         } else if (leftSource) {
-            const hasPose = this.updateWristPose(leftSource, rigScale);
+            const hasPose = this.updateWristPose(leftSource, rigScale, dtSec, wasVisible);
             if (!hasPose) {
+                this.hasSmoothedWristPose = false;
                 this.visible = false;
             } else {
-                const facingHead = this.computeHeadFacingDot();
+                const facingHead = this.lastHandFacingDot;
                 if (this.manuallyOpened) {
                     this.visible = true;
                 } else if (!this.manuallyClosed) {
@@ -785,7 +804,12 @@ export class XrWristMenu {
                 }
             }
         } else if (!this.manuallyOpened) {
+            this.hasSmoothedWristPose = false;
             this.visible = false;
+        }
+
+        if (!this.visible) {
+            this.hasSmoothedWristPose = false;
         }
 
         this.rootEntity.enabled = this.visible;
@@ -805,10 +829,9 @@ export class XrWristMenu {
         }
 
         const collapsedHeightUnits = widthUnits * (COLLAPSED_PANEL_H / CANVAS_W);
-        const isBareHandWrist = !this.pinned && !!leftSource?.hand;
-        // Bare hand: anchor cleanly below the wrist; Touch Plus controller & pinned 2D: center
-        // on the collapsed card so opening sections unfolds smoothly downward from the middle.
-        const quadTopY = isBareHandWrist ? (-0.015 * rigScale) : (collapsedHeightUnits * 0.5);
+        // Center vertically on the collapsed card in all modes (palm palette, controller palette,
+        // and pinned 2D) so accordion drawers unfold cleanly downward without shifting top buttons.
+        const quadTopY = collapsedHeightUnits * 0.5;
         const quadCenterY = quadTopY - heightUnits * 0.5;
         this.quadEntity.setLocalPosition(0, quadCenterY, 0);
         this.quadEntity.setLocalScale(widthUnits, 1, heightUnits);
@@ -1095,7 +1118,24 @@ export class XrWristMenu {
         this.manuallyOpened = true;
     }
 
-    private updateWristPose(leftSource: XrInputSource, rigScale: number): boolean {
+    /**
+     * Ergonomic Meta HandMenu / Tilt Brush palette placement:
+     * - Position tracks the inner (chest-center) side of the off-hand palm or controller
+     *   so fingers and thumbstick stay completely clear and the arm rests relaxed at chest height.
+     * - Orientation billboards upright (level horizon) toward the user's eyes instead of
+     *   rigidly locking to wrist roll/pitch, eliminating awkward wrist-twisting.
+     * - Exponential low-pass smoothing removes hand micro-tremor for crisp button aiming.
+     * - Bare-hand activation checks palm-toward-face (`-Y` palm normal), while controller
+     *   activation checks thumbstick faceplate (`+Y` grip normal).
+     *
+     * @param leftSource - Off-hand tracked hand or controller.
+     * @param rigScale - Active XR rig scale.
+     * @param dtSec - Frame delta in seconds.
+     * @param wasVisible - Whether the menu was already visible on the previous frame.
+     * @returns True when a valid pose was computed.
+     */
+    private updateWristPose(leftSource: XrInputSource, rigScale: number, dtSec: number, wasVisible: boolean): boolean {
+        const isRightSide = leftSource.handedness === 'right';
         if (leftSource.hand) {
             if (!leftSource.hand.tracking) return false;
             const wrist = leftSource.hand.getJointById('wrist');
@@ -1106,75 +1146,82 @@ export class XrWristMenu {
 
             tmpMenuPos.copy(wPos);
             tmpWristRot.copy(wRot);
-
-            const isRightWrist = leftSource.handedness === 'right';
-            tmpWristOffset.set((isRightWrist ? 0.03 : -0.03) * rigScale, 0.055 * rigScale, 0.025 * rigScale);
-            tmpWristRot.transformVector(tmpWristOffset, tmpWristOffset);
-            tmpMenuPos.add(tmpWristOffset);
-
-            // Orthonormal basis mapping menu (+X, +Y, +Z) -> wrist (-Z, -X, +Y) for left wrist,
-            // or (+Z, +X, +Y) for right wrist (both det = +1, watch-dial orientation).
-            if (isRightWrist) {
-                tmpMat.set([
-                    0, 0, 1, 0,
-                    1, 0, 0, 0,
-                    0, 1, 0, 0,
-                    0, 0, 0, 1
-                ]);
-            } else {
-                tmpMat.set([
-                    0, 0, -1, 0,
-                    -1, 0, 0, 0,
-                    0, 1, 0, 0,
-                    0, 0, 0, 1
-                ]);
-            }
-            tmpTiltQuat.setFromMat4(tmpMat);
-            tmpWristRot.mul(tmpTiltQuat);
-
-            this.rootEntity.setPosition(tmpMenuPos);
-            this.rootEntity.setRotation(tmpWristRot);
-            return true;
-        }
-
-        const pos = leftSource.getLocalPosition();
-        const rot = leftSource.getLocalRotation();
-        if (!pos || !rot) return false;
-        const parent = this.opts.camera.parent;
-
-        if (parent) {
-            parent.getWorldTransform().transformPoint(pos, tmpMenuPos);
-            tmpWristRot.copy(parent.getRotation()).mul(rot);
+            // WebXR wrist -Y points out of the inner palm (relaxed palm-up / phone-holding pose).
+            tmpWristRot.transformVector(Vec3.DOWN, tmpMenuNormal);
         } else {
-            tmpMenuPos.copy(pos);
-            tmpWristRot.copy(rot);
+            const pos = leftSource.getLocalPosition();
+            const rot = leftSource.getLocalRotation();
+            if (!pos || !rot) return false;
+            const parent = this.opts.camera.parent;
+
+            if (parent) {
+                parent.getWorldTransform().transformPoint(pos, tmpMenuPos);
+                tmpWristRot.copy(parent.getRotation()).mul(rot);
+            } else {
+                tmpMenuPos.copy(pos);
+                tmpWristRot.copy(rot);
+            }
+            // WebXR controller grip +Y points out of the top thumbstick/buttons deck.
+            tmpWristRot.transformVector(Vec3.UP, tmpMenuNormal);
         }
 
-        const isRightHand = leftSource.handedness === 'right';
-        // Sit flush beside the flat thumbstick/buttons deck (+Y normal in WebXR gripSpace),
-        // angled just 5° toward the user instead of tilting along the handle.
-        tmpWristOffset.set((isRightHand ? -0.125 : 0.125) * rigScale, 0.018 * rigScale, -0.015 * rigScale);
-        tmpWristRot.transformVector(tmpWristOffset, tmpWristOffset);
-        tmpMenuPos.add(tmpWristOffset);
-
-        tmpTiltQuat.setFromEulerAngles(-85, 0, 0);
-        tmpWristRot.mul(tmpTiltQuat);
-
-        this.rootEntity.setPosition(tmpMenuPos);
-        this.rootEntity.setRotation(tmpWristRot);
-        return true;
-    }
-
-    private computeHeadFacingDot(): number {
         tmpHeadPos.copy(this.opts.camera.getPosition());
-        tmpMenuPos.copy(this.rootEntity.getPosition());
-        tmpToHead.copy(tmpHeadPos).sub(tmpMenuPos);
-        if (tmpToHead.lengthSq() < 1e-6) return 0;
-        tmpToHead.normalize();
+        getRigUp(this.opts.camera, tmpRigUp);
 
-        this.rootEntity.getRotation().transformVector(Vec3.BACK, tmpMenuNormal);
+        // Evaluate whether the user's palm / controller deck is turned toward their face.
+        tmpToHead.copy(tmpHeadPos).sub(tmpMenuPos);
+        if (tmpToHead.lengthSq() < 1e-6) return false;
+        tmpToHead.normalize();
         tmpMenuNormal.normalize();
-        return tmpMenuNormal.dot(tmpToHead);
+        this.lastHandFacingDot = tmpMenuNormal.dot(tmpToHead);
+
+        // Offset inward toward chest center (clear of fingers/thumbstick) and slightly up.
+        tmpRight.cross(tmpRigUp, tmpToHead);
+        if (tmpRight.lengthSq() < 1e-6) {
+            tmpRight.set(1, 0, 0);
+        } else {
+            tmpRight.normalize();
+        }
+        const inwardSign = isRightSide ? -1 : 1;
+        const inwardMeters = leftSource.hand ? 0.135 : 0.14;
+        const upMeters = leftSource.hand ? 0.03 : 0.035;
+        tmpMenuPos.addScaled(tmpRight, inwardSign * inwardMeters * rigScale);
+        tmpMenuPos.addScaled(tmpRigUp, upMeters * rigScale);
+
+        // Upright horizon-locked billboard facing smoothly into the user's eyes.
+        tmpToHead.copy(tmpHeadPos).sub(tmpMenuPos);
+        if (tmpToHead.lengthSq() < 1e-6) return false;
+        tmpToHead.normalize();
+        tmpRight.cross(tmpRigUp, tmpToHead);
+        if (tmpRight.lengthSq() < 1e-6) {
+            tmpRight.set(1, 0, 0);
+        } else {
+            tmpRight.normalize();
+        }
+        tmpUp.cross(tmpToHead, tmpRight).normalize();
+
+        tmpMat.set([
+            tmpRight.x, tmpRight.y, tmpRight.z, 0,
+            tmpUp.x, tmpUp.y, tmpUp.z, 0,
+            tmpToHead.x, tmpToHead.y, tmpToHead.z, 0,
+            0, 0, 0, 1
+        ]);
+        tmpTargetRot.setFromMat4(tmpMat);
+
+        if (!this.hasSmoothedWristPose || !wasVisible) {
+            this.smoothedWristPos.copy(tmpMenuPos);
+            this.smoothedWristRot.copy(tmpTargetRot);
+            this.hasSmoothedWristPose = true;
+        } else {
+            const posAlpha = 1 - Math.exp(-14 * dtSec);
+            const rotAlpha = 1 - Math.exp(-10 * dtSec);
+            this.smoothedWristPos.lerp(this.smoothedWristPos, tmpMenuPos, posAlpha);
+            this.smoothedWristRot.slerp(this.smoothedWristRot, tmpTargetRot, rotAlpha);
+        }
+
+        this.rootEntity.setPosition(this.smoothedWristPos);
+        this.rootEntity.setRotation(this.smoothedWristRot);
+        return true;
     }
 
     private findHitboxIn(list: MenuHitbox[], canvasX: number, canvasY: number): string | null {
