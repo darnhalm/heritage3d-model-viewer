@@ -199,13 +199,20 @@ const MARKUP_DOCK_ASPECT = MARKUP_DOCK_H / MARKUP_DOCK_W;
 
 const WRIST_SHOW_DOT = 0.44;
 const WRIST_HIDE_DOT = 0.25;
-// Direct finger-poke thresholds (meters along menu local +Z normal).
-const POKE_HOVER_MAX_Z = 0.085;
-const POKE_PRESS_Z = 0.014;
-const POKE_RELEASE_Z = 0.032;
-const POKE_MIN_Z = -0.045;
+// Direct finger-poke thresholds (meters along menu local +Z normal),
+// tuned to Meta Horizon OS / ISDK near-touch ergonomics (fingertip pad thickness + hysteresis).
+const POKE_HOVER_MAX_Z = 0.11;
+const POKE_PRESS_Z = 0.018;
+const POKE_RELEASE_Z = 0.038;
+const POKE_MIN_Z = -0.05;
 
 const tmpInvMat = new Mat4();
+const tmpParentInvMat = new Mat4();
+const tmpParentInvRot = new Quat();
+const tmpLocalTargetPos = new Vec3();
+const tmpLocalTargetRot = new Quat();
+const tmpWorldMenuPos = new Vec3();
+const tmpWorldMenuRot = new Quat();
 const tmpRayOriginLocal = new Vec3();
 const tmpRayDirLocal = new Vec3();
 const tmpTipLocal = new Vec3();
@@ -439,6 +446,8 @@ export class XrWristMenu {
     private lastMarkupRenderKey = '';
 
     private lastRigScale = 1;
+
+    private pokeAudioCtx: AudioContext | null = null;
 
     private disposed = false;
 
@@ -900,6 +909,7 @@ export class XrWristMenu {
             if (poke.pressed && !this.wasFingerPoking && hitId) {
                 pokedNow = true;
                 this.wasFingerPoking = true;
+                this.playPokeClick();
                 const target = list.find(b => b.id === hitId);
                 if (target) target.onClick();
             } else if (poke.released) {
@@ -909,8 +919,12 @@ export class XrWristMenu {
             this.wasFingerPoking = false;
         }
 
-        // 2. Ray-plane intersection with dominant controller / far hand ray.
-        if (!poke && rightSource) {
+        // 2. Ray-plane intersection:
+        // Per Meta Horizon OS / ISDK hand-tracking guidelines, near hand-attached menus use
+        // Direct Poke ONLY for bare hands (no awkward close-range pinch ray); Ray + Pinch/Trigger
+        // remains active for pinned distant 2D panels and for physical Touch Plus controllers.
+        const allowRay = !!rightSource && (this.pinned || !rightSource.hand);
+        if (!poke && allowRay) {
             const rayOrigin = getScaledRayOrigin(rightSource, this.opts.camera, tmpRayOrigin);
             const rayDir = rightSource.getDirection();
             const hit = this.intersectMenuPlane(
@@ -950,7 +964,7 @@ export class XrWristMenu {
 
         const triggerBtn = rightSource?.gamepad?.buttons?.[0];
         const triggerHeld = !!rightSource?.selecting || (!!triggerBtn && (triggerBtn.pressed || triggerBtn.value > 0.5));
-        if (!pokedNow && !poke && pointingAtMenu && triggerHeld && !this.wasTriggerHeld) {
+        if (!pokedNow && !poke && allowRay && pointingAtMenu && triggerHeld && !this.wasTriggerHeld) {
             if (this.hoveredId) {
                 const target = this.hitboxes.find(b => b.id === this.hoveredId);
                 if (target) target.onClick();
@@ -965,7 +979,16 @@ export class XrWristMenu {
         this.wasTriggerHeld = triggerHeld;
 
         const snapshot = this.readSnapshot(mode);
-        this.updateCursorDot(snapshot.accent, widthUnits, heightUnits, quadTopY, dockCenterY, dockHeight, rigScale);
+        this.updateCursorDot(
+            snapshot.accent,
+            widthUnits,
+            heightUnits,
+            quadTopY,
+            dockCenterY,
+            dockHeight,
+            rigScale,
+            poke ? poke.proximity : null
+        );
 
         const { tileStats: _ts, ...mainState } = snapshot;
         const renderKey = JSON.stringify([mainState, this.activeSection, this.hoveredId]);
@@ -1032,7 +1055,8 @@ export class XrWristMenu {
         quadTopY: number,
         dockCenterY: number,
         dockHeight: number,
-        rigScale: number
+        rigScale: number,
+        pokeProximity: number | null
     ) {
         if (accent !== this.lastCursorAccent) {
             this.lastCursorAccent = accent;
@@ -1050,7 +1074,10 @@ export class XrWristMenu {
             }
         }
 
-        const dotSize = widthUnits * (28 / CANVAS_W);
+        // In direct poke mode, tighten the cursor dot smoothly as the fingertip approaches touch
+        // so depth-to-press is immediately clear without relying on a close-range laser.
+        const proximityScale = pokeProximity === null ? 1 : (0.78 + pokeProximity * 0.57);
+        const dotSize = widthUnits * (28 / CANVAS_W) * proximityScale;
         const zOffset = 0.002 * rigScale;
 
         if (this.cursorX >= 0 && this.cursorY >= 0 && this.cursorY <= this.activePanelH) {
@@ -1072,6 +1099,36 @@ export class XrWristMenu {
         }
 
         this.cursorQuad.enabled = false;
+    }
+
+    /** Subtle synthesized audio click for bare-hand direct poke confirmation (no controller haptics). */
+    private playPokeClick() {
+        try {
+            const AudioCtor = window.AudioContext ||
+                (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+            if (!AudioCtor) return;
+            if (!this.pokeAudioCtx) {
+                this.pokeAudioCtx = new AudioCtor();
+            }
+            const ctx = this.pokeAudioCtx;
+            if (ctx.state === 'suspended') {
+                ctx.resume().catch(() => {});
+            }
+            const now = ctx.currentTime;
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'triangle';
+            osc.frequency.setValueAtTime(920, now);
+            osc.frequency.exponentialRampToValueAtTime(420, now + 0.018);
+            gain.gain.setValueAtTime(0.065, now);
+            gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.022);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(now);
+            osc.stop(now + 0.024);
+        } catch {
+            // Ignore when Web Audio is unavailable or autoplay-restricted.
+        }
     }
 
     private closeMenu() {
@@ -1208,19 +1265,46 @@ export class XrWristMenu {
         ]);
         tmpTargetRot.setFromMat4(tmpMat);
 
-        if (!this.hasSmoothedWristPose || !wasVisible) {
-            this.smoothedWristPos.copy(tmpMenuPos);
-            this.smoothedWristRot.copy(tmpTargetRot);
-            this.hasSmoothedWristPose = true;
-        } else {
-            const posAlpha = 1 - Math.exp(-14 * dtSec);
-            const rotAlpha = 1 - Math.exp(-10 * dtSec);
-            this.smoothedWristPos.lerp(this.smoothedWristPos, tmpMenuPos, posAlpha);
-            this.smoothedWristRot.slerp(this.smoothedWristRot, tmpTargetRot, rotAlpha);
-        }
+        // Smooth in vrOrigin-LOCAL space rather than world space so snap-turns, walking,
+        // and teleport jumps move the menu 100% rigidly with the user's body (zero ping-pong lag),
+        // while still filtering physical hand micro-tremor smoothly.
+        const parent = this.opts.camera.parent;
+        if (parent) {
+            tmpParentInvMat.copy(parent.getWorldTransform()).invert();
+            tmpParentInvMat.transformPoint(tmpMenuPos, tmpLocalTargetPos);
+            tmpParentInvRot.copy(parent.getRotation()).invert();
+            tmpLocalTargetRot.copy(tmpParentInvRot).mul(tmpTargetRot);
 
-        this.rootEntity.setPosition(this.smoothedWristPos);
-        this.rootEntity.setRotation(this.smoothedWristRot);
+            if (!this.hasSmoothedWristPose || !wasVisible) {
+                this.smoothedWristPos.copy(tmpLocalTargetPos);
+                this.smoothedWristRot.copy(tmpLocalTargetRot);
+                this.hasSmoothedWristPose = true;
+            } else {
+                const posAlpha = 1 - Math.exp(-22 * dtSec);
+                const rotAlpha = 1 - Math.exp(-16 * dtSec);
+                this.smoothedWristPos.lerp(this.smoothedWristPos, tmpLocalTargetPos, posAlpha);
+                this.smoothedWristRot.slerp(this.smoothedWristRot, tmpLocalTargetRot, rotAlpha);
+            }
+
+            parent.getWorldTransform().transformPoint(this.smoothedWristPos, tmpWorldMenuPos);
+            tmpWorldMenuRot.copy(parent.getRotation()).mul(this.smoothedWristRot);
+            this.rootEntity.setPosition(tmpWorldMenuPos);
+            this.rootEntity.setRotation(tmpWorldMenuRot);
+        } else {
+            if (!this.hasSmoothedWristPose || !wasVisible) {
+                this.smoothedWristPos.copy(tmpMenuPos);
+                this.smoothedWristRot.copy(tmpTargetRot);
+                this.hasSmoothedWristPose = true;
+            } else {
+                const posAlpha = 1 - Math.exp(-22 * dtSec);
+                const rotAlpha = 1 - Math.exp(-16 * dtSec);
+                this.smoothedWristPos.lerp(this.smoothedWristPos, tmpMenuPos, posAlpha);
+                this.smoothedWristRot.slerp(this.smoothedWristRot, tmpTargetRot, rotAlpha);
+            }
+
+            this.rootEntity.setPosition(this.smoothedWristPos);
+            this.rootEntity.setRotation(this.smoothedWristRot);
+        }
         return true;
     }
 
@@ -1247,7 +1331,7 @@ export class XrWristMenu {
         dock: { centerY: number; height: number } | null,
         markupDock: { centerX: number; centerY: number; width: number; height: number } | null,
         rigScale: number
-    ): { surface: 'main' | 'dock' | 'markup'; canvasX: number; canvasY: number; pressed: boolean; released: boolean } | null {
+    ): { surface: 'main' | 'dock' | 'markup'; canvasX: number; canvasY: number; pressed: boolean; released: boolean; proximity: number } | null {
         if (!rightSource?.hand || !rightSource.hand.tracking) return null;
         const tip = rightSource.hand.getJointById('index-finger-tip');
         if (!tip) return null;
@@ -1261,6 +1345,7 @@ export class XrWristMenu {
         if (zMeters > POKE_HOVER_MAX_Z || zMeters < POKE_MIN_Z) {
             return null;
         }
+        const proximity = clamp((zMeters - POKE_PRESS_Z) / Math.max(1e-4, POKE_HOVER_MAX_Z - POKE_PRESS_Z), 0, 1);
 
         if (
             markupDock &&
@@ -1272,7 +1357,8 @@ export class XrWristMenu {
                 canvasX: (((tmpTipLocal.x - markupDock.centerX) / markupDock.width) + 0.5) * MARKUP_DOCK_W,
                 canvasY: (0.5 - ((tmpTipLocal.y - markupDock.centerY) / markupDock.height)) * MARKUP_DOCK_H,
                 pressed: zMeters <= POKE_PRESS_Z,
-                released: zMeters >= POKE_RELEASE_Z
+                released: zMeters >= POKE_RELEASE_Z,
+                proximity
             };
         }
 
@@ -1286,7 +1372,8 @@ export class XrWristMenu {
                 canvasX: ((tmpTipLocal.x / widthUnits) + 0.5) * CANVAS_W,
                 canvasY: mainCanvasY,
                 pressed: zMeters <= POKE_PRESS_Z,
-                released: zMeters >= POKE_RELEASE_Z
+                released: zMeters >= POKE_RELEASE_Z,
+                proximity
             };
         }
 
@@ -1296,7 +1383,8 @@ export class XrWristMenu {
                 canvasX: ((tmpTipLocal.x / widthUnits) + 0.5) * LOD_DOCK_W,
                 canvasY: (0.5 - ((tmpTipLocal.y - dock.centerY) / dock.height)) * LOD_DOCK_H,
                 pressed: zMeters <= POKE_PRESS_Z,
-                released: zMeters >= POKE_RELEASE_Z
+                released: zMeters >= POKE_RELEASE_Z,
+                proximity
             };
         }
 
@@ -3325,6 +3413,10 @@ export class XrWristMenu {
         this.markupTexture.destroy();
         this.cursorMaterial.destroy();
         this.cursorTexture.destroy();
+        if (this.pokeAudioCtx) {
+            this.pokeAudioCtx.close().catch(() => {});
+            this.pokeAudioCtx = null;
+        }
         const cam = this.opts.camera.camera;
         if (cam) {
             cam.layers = cam.layers.filter(id => id !== this.layer.id);
