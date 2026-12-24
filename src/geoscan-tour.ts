@@ -2,6 +2,95 @@ import { Mat4, Quat, Vec3, math } from 'playcanvas';
 
 import type { OrthoGeoReference, OrthoProfile } from './tiles/ortho-profile';
 
+export type SourceTransform = Mat4 | Float64Array;
+
+const matData = (m: SourceTransform): Float32Array | Float64Array => (m instanceof Float64Array ? m : m.data);
+
+/**
+ * Transform a 3D point using a column-major 4x4 matrix in full IEEE-754 Float64 arithmetic.
+ *
+ * @param m - PlayCanvas Mat4 or Float64Array(16).
+ * @param p - Input point.
+ * @returns Transformed point as Vec3.
+ */
+export function transformPoint64(m: SourceTransform, p: Vec3): Vec3 {
+    const d = matData(m);
+    const x = p.x, y = p.y, z = p.z;
+    return new Vec3(
+        d[0] * x + d[4] * y + d[8] * z + d[12],
+        d[1] * x + d[5] * y + d[9] * z + d[13],
+        d[2] * x + d[6] * y + d[10] * z + d[14]
+    );
+}
+
+/**
+ * Transform a 3D direction vector (ignoring translation) in full IEEE-754 Float64 arithmetic.
+ *
+ * @param m - PlayCanvas Mat4 or Float64Array(16).
+ * @param v - Input vector.
+ * @returns Transformed vector as Vec3.
+ */
+export function transformVector64(m: SourceTransform, v: Vec3): Vec3 {
+    const d = matData(m);
+    const x = v.x, y = v.y, z = v.z;
+    return new Vec3(
+        d[0] * x + d[4] * y + d[8] * z,
+        d[1] * x + d[5] * y + d[9] * z,
+        d[2] * x + d[6] * y + d[10] * z
+    );
+}
+
+/**
+ * Invert a column-major 4x4 matrix in full IEEE-754 Float64 arithmetic so ECEF translations
+ * (~6.4e6 m) invert to sub-millimeter precision instead of Float32 (~20 cm) quantization.
+ *
+ * @param m - PlayCanvas Mat4 or Float64Array(16).
+ * @returns Inverted 16-element Float64Array, or null if singular.
+ */
+export function invertMat4x4Float64(m: SourceTransform): Float64Array | null {
+    const a = matData(m);
+    const a00 = a[0], a01 = a[1], a02 = a[2], a03 = a[3];
+    const a10 = a[4], a11 = a[5], a12 = a[6], a13 = a[7];
+    const a20 = a[8], a21 = a[9], a22 = a[10], a23 = a[11];
+    const a30 = a[12], a31 = a[13], a32 = a[14], a33 = a[15];
+
+    const b00 = a00 * a11 - a01 * a10;
+    const b01 = a00 * a12 - a02 * a10;
+    const b02 = a00 * a13 - a03 * a10;
+    const b03 = a01 * a12 - a02 * a11;
+    const b04 = a01 * a13 - a03 * a11;
+    const b05 = a02 * a13 - a03 * a12;
+    const b06 = a20 * a31 - a21 * a30;
+    const b07 = a20 * a32 - a22 * a30;
+    const b08 = a20 * a33 - a23 * a30;
+    const b09 = a21 * a32 - a22 * a31;
+    const b10 = a21 * a33 - a23 * a31;
+    const b11 = a22 * a33 - a23 * a32;
+
+    const det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
+    if (!Number.isFinite(det) || Math.abs(det) < 1e-18) return null;
+    const invDet = 1 / det;
+
+    const out = new Float64Array(16);
+    out[0] = (a11 * b11 - a12 * b10 + a13 * b09) * invDet;
+    out[1] = (a02 * b10 - a01 * b11 - a03 * b09) * invDet;
+    out[2] = (a31 * b05 - a32 * b04 + a33 * b03) * invDet;
+    out[3] = (a22 * b04 - a21 * b05 - a23 * b03) * invDet;
+    out[4] = (a12 * b08 - a10 * b11 - a13 * b07) * invDet;
+    out[5] = (a00 * b11 - a02 * b08 + a03 * b07) * invDet;
+    out[6] = (a32 * b02 - a30 * b05 - a33 * b01) * invDet;
+    out[7] = (a20 * b05 - a22 * b02 + a23 * b01) * invDet;
+    out[8] = (a10 * b10 - a11 * b08 + a13 * b06) * invDet;
+    out[9] = (a01 * b08 - a00 * b10 - a03 * b06) * invDet;
+    out[10] = (a30 * b04 - a31 * b02 + a33 * b00) * invDet;
+    out[11] = (a21 * b02 - a20 * b04 - a23 * b00) * invDet;
+    out[12] = (a11 * b07 - a10 * b09 - a12 * b06) * invDet;
+    out[13] = (a00 * b09 - a01 * b07 + a02 * b06) * invDet;
+    out[14] = (a31 * b01 - a30 * b03 - a32 * b00) * invDet;
+    out[15] = (a20 * b03 - a21 * b01 + a22 * b00) * invDet;
+    return out;
+}
+
 type Triple = [number, number, number];
 export type GeoscanTourPoint = {
     id: string;
@@ -100,15 +189,15 @@ const projectWgs84ToCog = (
  * @param localCoordinates - The selected dataset declares LOCALCS in the public project.
  * @returns Viewer camera pose, or null for a degenerate orientation.
  */
-export function convertGeoscanCamera(camera: NonNullable<GeoscanTourPoint['camera']>, sourceToWorld: Mat4, reference: Vec3, localCoordinates = false) {
+export function convertGeoscanCamera(camera: NonNullable<GeoscanTourPoint['camera']>, sourceToWorld: SourceTransform, reference: Vec3, localCoordinates = false) {
     // Geoscan displays LOCALCS datasets in ENU at lon=0, lat=0, height=0. Its saved
     // camera remains ECEF. Invert that exact frame before applying our model frame:
     // source ENU (x,y,z) -> ECEF (6378137+z,x,y). Direction/up omit the translation.
     const point = localCoordinates ? new Vec3(camera.position[1], camera.position[2], camera.position[0] - 6378137) : new Vec3(camera.position);
     const vector = (v: Triple) => (localCoordinates ? new Vec3(v[1], v[2], v[0]) : new Vec3(v));
-    const position = sourceToWorld.transformPoint(point);
-    const direction = sourceToWorld.transformVector(vector(camera.direction)).normalize();
-    const up = sourceToWorld.transformVector(vector(camera.up)).normalize();
+    const position = transformPoint64(sourceToWorld, point);
+    const direction = transformVector64(sourceToWorld, vector(camera.direction)).normalize();
+    const up = transformVector64(sourceToWorld, vector(camera.up)).normalize();
     if (direction.length() < 0.9 || up.length() < 0.9 || new Vec3().cross(direction, up).length() < 1e-6) return null;
     const yaw = Math.atan2(-direction.x, -direction.z) * math.RAD_TO_DEG;
     const pitch = Math.atan2(direction.y, Math.hypot(direction.x, direction.z)) * math.RAD_TO_DEG;
@@ -136,14 +225,14 @@ export function geodeticToEcef(coordinates: Triple): Vec3 {
 const convertOrthoTourPoint = (
     p: GeoscanTourPoint,
     index: number,
-    sourceToWorld: Mat4,
+    sourceToWorld: SourceTransform,
     ortho: GeoscanOrthoTourTarget
 ) => {
     const { profile, center } = ortho;
     const localCoordinates = !!ortho.localCoordinates;
     const geo = profile.geo;
-    const canvasUp = sourceToWorld.transformVector(profile.up).normalize();
-    const canvasNormal = sourceToWorld.transformVector(profile.normal).normalize();
+    const canvasUp = transformVector64(sourceToWorld, profile.up).normalize();
+    const canvasNormal = transformVector64(sourceToWorld, profile.normal).normalize();
     const canvasRight = new Vec3().cross(canvasUp, canvasNormal).normalize();
     const widthMeters = profile.widthPx * profile.gsdMeters;
     const heightMeters = profile.heightPx * profile.gsdMeters;
@@ -243,7 +332,7 @@ const convertOrthoTourPoint = (
  * @param ortho - Optional 2D ortho target so GeoJSON points map directly onto the raster plane.
  * @returns POI entries ready for the existing marker and tour controls.
  */
-export function convertGeoscanTour(input: unknown, sourceToWorld: Mat4, ortho?: GeoscanOrthoTourTarget) {
+export function convertGeoscanTour(input: unknown, sourceToWorld: SourceTransform, ortho?: GeoscanOrthoTourTarget) {
     const triple = (v: unknown): v is Triple => Array.isArray(v) && v.length === 3 && v.every(n => typeof n === 'number' && Number.isFinite(n));
     const points = Array.isArray(input) ? input.slice(0, 1000) as GeoscanTourPoint[] : [];
     const seen = new Set<string>();
@@ -254,15 +343,15 @@ export function convertGeoscanTour(input: unknown, sourceToWorld: Mat4, ortho?: 
         seen.add(p.id);
         if (ortho) return [convertOrthoTourPoint(p, seen.size, sourceToWorld, ortho)];
         const ecef = geodeticToEcef(p.coordinates);
-        const position = sourceToWorld.transformPoint(ecef);
+        const position = transformPoint64(sourceToWorld, ecef);
         const lon = p.coordinates[0] * math.DEG_TO_RAD;
         const lat = p.coordinates[1] * math.DEG_TO_RAD;
-        const normal = sourceToWorld.transformVector(new Vec3(Math.cos(lat) * Math.cos(lon), Math.cos(lat) * Math.sin(lon), Math.sin(lat))).normalize();
+        const normal = transformVector64(sourceToWorld, new Vec3(Math.cos(lat) * Math.cos(lon), Math.cos(lat) * Math.sin(lon), Math.sin(lat))).normalize();
         let camera: { position: Triple; focus: Triple; roll: number } | undefined;
         if (triple(p.camera?.position) && triple(p.camera?.direction) && triple(p.camera?.up)) {
-            const cameraPosition = sourceToWorld.transformPoint(new Vec3(p.camera.position));
-            const direction = sourceToWorld.transformVector(new Vec3(p.camera.direction)).normalize();
-            const up = sourceToWorld.transformVector(new Vec3(p.camera.up)).normalize();
+            const cameraPosition = transformPoint64(sourceToWorld, new Vec3(p.camera.position));
+            const direction = transformVector64(sourceToWorld, new Vec3(p.camera.direction)).normalize();
+            const up = transformVector64(sourceToWorld, new Vec3(p.camera.up)).normalize();
             if (direction.length() > 0.9 && new Vec3().cross(direction, up).length() > 1e-6) {
                 // Preserve roll as well as heading/pitch; Pose.look otherwise assumes world-up.
                 const yaw = Math.atan2(-direction.x, -direction.z) * math.RAD_TO_DEG;

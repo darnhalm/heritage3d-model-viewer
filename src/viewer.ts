@@ -6090,13 +6090,13 @@ class Viewer {
     }
 
     /**
-     * Export POI tour viewpoints (`'tour'`) or vector markup layers (`'vector'`)
+     * Export POI tour viewpoints (`'tour'`), vector markup layers (`'vector'`), or both (`'all'`)
      * to a Geoscan Cloud / QGIS compatible `.geojson` file (`EPSG:4326`).
      *
-     * @param kind - `'tour'` for camera viewpoints (`Тур.geojson`), `'vector'` for shapes/points (`Слой.geojson`).
+     * @param kind - `'tour'` (`Тур.geojson`), `'vector'` (`Слой.geojson`), or `'all'` (`Разметка.geojson`).
      * @returns Number of exported features.
      */
-    exportPoiGeoJson(kind: 'tour' | 'vector'): number {
+    exportPoiGeoJson(kind: 'tour' | 'vector' | 'all'): number {
         let pois: ExportablePoiEntry[] = [];
         try {
             const parsed = JSON.parse(String(this.observer.get('poi.list') ?? '[]'));
@@ -6104,7 +6104,7 @@ class Viewer {
         } catch {
             pois = [];
         }
-        const sourceToWorld = this.tileManager ? this.tileManager.getSourceToWorldTransform() : null;
+        const sourceToWorld = this.tileManager ? this.tileManager.getSourceToWorldTransform64() : null;
         const localCoords = !!this.lastModelFile?.geoscanLocalCoordinates;
         const metersPerUnit = this.getMetersPerSceneUnit();
         const geojson = exportPoisToGeoscanGeoJson(pois, kind, sourceToWorld, localCoords, metersPerUnit);
@@ -6119,7 +6119,9 @@ class Viewer {
         const lang = this.observer.get('ui.language');
         const basePrefix = kind === 'tour' ?
             (lang === 'ru' ? 'Тур' : 'Tour') :
-            (lang === 'ru' ? 'Слой' : 'Layer');
+            (kind === 'all' ?
+                (lang === 'ru' ? 'Разметка' : 'Markup') :
+                (lang === 'ru' ? 'Слой' : 'Layer'));
         const rawScene = String(this.lastModelFile?.filename ?? '').replace(/\.[^.]+$/, '').replace(/[^\p{L}\p{N}_-]+/gu, '_').slice(0, 40);
         const filename = rawScene ? `${basePrefix}_${rawScene}.geojson` : `${basePrefix}.geojson`;
 
@@ -6144,7 +6146,7 @@ class Viewer {
      * @returns Number of imported features and detected target subtab (`'tour' | 'vector'`).
      */
     importPoiGeoJson(text: string, fileName: string): { count: number; detectedType: 'tour' | 'vector' } {
-        const sourceToWorld = this.tileManager ? this.tileManager.getSourceToWorldTransform() : new Mat4();
+        const sourceToWorld = this.tileManager ? this.tileManager.getSourceToWorldTransform64() : new Mat4();
         const localCoords = !!this.lastModelFile?.geoscanLocalCoordinates;
         const metersPerUnit = this.getMetersPerSceneUnit();
         const ortho = this.tileManager?.orthoProfile ? {
@@ -8609,7 +8611,7 @@ class Viewer {
                 center: manager.bounds.center,
                 localCoordinates
             } : undefined;
-            const sourceToWorld = manager.getSourceToWorldTransform();
+            const sourceToWorld = manager.getSourceToWorldTransform64();
             const importedTour = convertGeoscanTour(points, sourceToWorld, ortho).map(item => ({
                 ...item,
                 layerType: 'tour' as const

@@ -126,7 +126,7 @@ type ViewerApi = {
     updatePoiTitle?: (id: string, value: string) => void;
     finishPoiShape?: () => void;
     cancelPoiShape?: () => void;
-    exportPoiGeoJson?: (kind: 'tour' | 'vector') => number;
+    exportPoiGeoJson?: (kind: 'tour' | 'vector' | 'all') => number;
     importPoiGeoJson?: (text: string, fileName: string) => { count: number; detectedType: 'tour' | 'vector' };
     setPoiLayerVisibility?: (layerName: string, visible: boolean) => void;
     removePoiLayer?: (layerName: string) => void;
@@ -2823,7 +2823,7 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
                 )}
 
                 {isPoiTabActive && (
-                    <div id='poi-save-row' className='poi-footer-actions'>
+                    <div id='poi-save-row' className='poi-footer-actions poi-footer-actions-3'>
                         <input
                             ref={this.geoJsonInputRef}
                             type='file'
@@ -2834,17 +2834,28 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
                         <button
                             type='button'
                             className='poi-footer-btn'
+                            title={t('Import GeoJSON', lang)}
                             onClick={() => this.geoJsonInputRef.current?.click()}
                         >
-                            {t('Import GeoJSON', lang)}
+                            {t('Import', lang)}
                         </button>
                         <button
                             type='button'
                             className='poi-footer-btn'
+                            title={poiSubTab === 'tours' ? t('Export Tour GeoJSON', lang) : t('Export Layer GeoJSON', lang)}
                             disabled={(poiSubTab === 'tours' ? tourPois.length : vectorPois.length) === 0}
                             onClick={() => getViewer()?.exportPoiGeoJson?.(poiSubTab === 'tours' ? 'tour' : 'vector')}
                         >
-                            {t('Export GeoJSON', lang)}
+                            {poiSubTab === 'tours' ? t('Export Tour', lang) : t('Export Layer', lang)}
+                        </button>
+                        <button
+                            type='button'
+                            className='poi-footer-btn'
+                            title={t('Export All GeoJSON', lang)}
+                            disabled={(tourPois.length + vectorPois.length) === 0}
+                            onClick={() => getViewer()?.exportPoiGeoJson?.('all')}
+                        >
+                            {t('All', lang)}
                         </button>
                     </div>
                 )}

@@ -1,7 +1,15 @@
-import { Mat4, Quat, Vec3, math } from 'playcanvas';
+import { Quat, Vec3, math } from 'playcanvas';
 
 import type { GeoscanVectorLayer } from './geoscan';
-import { convertGeoscanCamera, geodeticToEcef, type GeoscanOrthoTourTarget } from './geoscan-tour';
+import {
+    convertGeoscanCamera,
+    geodeticToEcef,
+    invertMat4x4Float64,
+    transformPoint64,
+    transformVector64,
+    type GeoscanOrthoTourTarget,
+    type SourceTransform
+} from './geoscan-tour';
 import { DEFAULT_POI_DURATION_SECONDS, DEFAULT_POI_HOLD_TIME_SECONDS } from './poi-defaults';
 import { computeShapeAnchor, computeShapeMetrics, type PoiShape } from './poi-shape';
 
@@ -79,14 +87,14 @@ export function ecefToGeodetic(ecef: Vec3): Triple {
 
 const wgs84ToWorld = (
     coord: Triple,
-    sourceToWorld: Mat4,
+    sourceToWorld: SourceTransform,
     localCoordinates: boolean,
     ortho?: GeoscanOrthoTourTarget
 ): { point: Vec3; normal: Vec3 } => {
     if (ortho) {
         const { profile, center } = ortho;
-        const canvasUp = sourceToWorld.transformVector(profile.up).normalize();
-        const canvasNormal = sourceToWorld.transformVector(profile.normal).normalize();
+        const canvasUp = transformVector64(sourceToWorld, profile.up).normalize();
+        const canvasNormal = transformVector64(sourceToWorld, profile.normal).normalize();
         const canvasRight = new Vec3().cross(canvasUp, canvasNormal).normalize();
         const widthMeters = profile.widthPx * profile.gsdMeters;
         const heightMeters = profile.heightPx * profile.gsdMeters;
@@ -100,21 +108,21 @@ const wgs84ToWorld = (
     }
     const ecef = geodeticToEcef(coord);
     const sourcePt = localCoordinates ? new Vec3(ecef.y, ecef.z, ecef.x - WGS84_A) : ecef;
-    const point = sourceToWorld.transformPoint(sourcePt);
+    const point = transformPoint64(sourceToWorld, sourcePt);
     const lon = coord[0] * math.DEG_TO_RAD;
     const lat = coord[1] * math.DEG_TO_RAD;
     const upEcef = new Vec3(Math.cos(lat) * Math.cos(lon), Math.cos(lat) * Math.sin(lon), Math.sin(lat));
     const upSource = localCoordinates ? new Vec3(upEcef.y, upEcef.z, upEcef.x) : upEcef;
-    const normal = sourceToWorld.transformVector(upSource).normalize();
+    const normal = transformVector64(sourceToWorld, upSource).normalize();
     return { point, normal: normal.lengthSq() > 1e-6 ? normal : Vec3.UP.clone() };
 };
 
 const worldToEcefPoint = (
     worldPoint: Vec3,
-    worldToSource: Mat4 | null,
+    worldToSource: Float64Array | null,
     localCoordinates: boolean
 ): Vec3 => {
-    const src = worldToSource ? worldToSource.transformPoint(worldPoint, new Vec3()) : worldPoint.clone();
+    const src = worldToSource ? transformPoint64(worldToSource, worldPoint) : worldPoint.clone();
     if (localCoordinates || src.length() < 1e5) {
         // Local coordinates / non-georeferenced models map into Geoscan's LOCALCS ENU frame at (0, 0, 0).
         return new Vec3(WGS84_A + src.z, src.x, src.y);
@@ -124,11 +132,11 @@ const worldToEcefPoint = (
 
 const worldToEcefVector = (
     worldDir: Vec3,
-    worldToSource: Mat4 | null,
+    worldToSource: Float64Array | null,
     localCoordinates: boolean,
     isGeoOrigin: boolean
 ): Vec3 => {
-    const src = worldToSource ? worldToSource.transformVector(worldDir, new Vec3()) : worldDir.clone();
+    const src = worldToSource ? transformVector64(worldToSource, worldDir) : worldDir.clone();
     src.normalize();
     if (localCoordinates || !isGeoOrigin) {
         return new Vec3(src.z, src.x, src.y).normalize();
@@ -156,7 +164,7 @@ const stripClosingVertex = (pts: Vec3[]): Vec3[] => {
  */
 export function convertGeoscanVectorLayers(
     layers: GeoscanVectorLayer[],
-    sourceToWorld: Mat4,
+    sourceToWorld: SourceTransform,
     localCoordinates = false,
     metersPerUnit = 1,
     ortho?: GeoscanOrthoTourTarget
@@ -234,29 +242,30 @@ export function convertGeoscanVectorLayers(
 }
 
 /**
- * Export viewer POI tour points or vector shapes to a Geoscan Cloud / QGIS compatible
- * GeoJSON FeatureCollection (`EPSG:4326`, `[lon, lat, alt]` + `ac_*` metadata).
+ * Export viewer POI tour points (`'tour'`), vector markup layers (`'vector'`), or both (`'all'`)
+ * to a Geoscan Cloud / QGIS compatible GeoJSON FeatureCollection (`EPSG:4326`, `[lon, lat, alt]` + `ac_*`).
  *
  * @param pois - Current viewer `poi.list` entries.
- * @param kind - `'tour'` exports camera viewpoints (`ac_point_of_view`); `'vector'` exports points/lines/polygons.
- * @param sourceToWorld - Optional tileset global-source to world transform.
+ * @param kind - `'tour'` exports camera viewpoints; `'vector'` exports points/lines/polygons; `'all'` exports both.
+ * @param sourceToWorld - Optional tileset global-source to world transform (Float64Array preferred).
  * @param localCoordinates - True when the active dataset uses Geoscan `LOCALCS`.
  * @param metersPerUnit - Calibrated scene meters per world unit.
- * @returns Pretty-printed GeoJSON string ready to save as `.geojson`.
+ * @returns GeoJSON string ready to save as `.geojson`.
  */
 export function exportPoisToGeoscanGeoJson(
     pois: ExportablePoiEntry[],
-    kind: 'tour' | 'vector',
-    sourceToWorld: Mat4 | null,
+    kind: 'tour' | 'vector' | 'all',
+    sourceToWorld: SourceTransform | null,
     localCoordinates = false,
     metersPerUnit = 1
 ): string {
-    const worldToSource = sourceToWorld ? sourceToWorld.clone().invert() : null;
-    const isGeoOrigin = !!sourceToWorld && !localCoordinates &&
-        worldToSource!.transformPoint(Vec3.ZERO, new Vec3()).length() > 1e5;
+    const worldToSource = sourceToWorld ? invertMat4x4Float64(sourceToWorld) : null;
+    const isGeoOrigin = !!worldToSource && !localCoordinates &&
+        transformPoint64(worldToSource, Vec3.ZERO).length() > 1e5;
 
     const filtered = pois.filter((poi) => {
         if (!poi || poi.trigger) return false;
+        if (kind === 'all') return true;
         if (kind === 'tour') {
             return poi.layerType !== 'vector' && !poi.shape;
         }
@@ -266,12 +275,13 @@ export function exportPoisToGeoscanGeoJson(
     const features: Array<Record<string, unknown>> = [];
 
     for (const poi of filtered) {
-        const color = normalizeHex6(poi.color, kind === 'tour' ? '#e0b642' : '#57e042');
+        const isVectorItem = poi.layerType === 'vector' || !!poi.shape;
+        const color = normalizeHex6(poi.color, isVectorItem ? '#57e042' : '#e0b642');
         const name = (poi.title || `POI ${poi.number}`).trim();
         const desc = (poi.description || '').trim();
         const visible = poi.visible !== false;
 
-        if (kind === 'vector' && poi.shape && poi.shape.points.length >= 2) {
+        if (isVectorItem && poi.shape && poi.shape.points.length >= 2) {
             const worldPts = poi.shape.points.map(p => new Vec3(p[0], p[1], p[2]));
             const geoPts = worldPts.map(p => ecefToGeodetic(worldToEcefPoint(p, worldToSource, localCoordinates)));
             const metrics = computeShapeMetrics(poi.shape.kind, poi.shape.points, metersPerUnit);
@@ -333,7 +343,7 @@ export function exportPoisToGeoscanGeoJson(
             ac_visibility: visible
         };
 
-        if (kind === 'tour') {
+        if (!isVectorItem) {
             if (typeof poi.holdTime === 'number' && Number.isFinite(poi.holdTime)) {
                 props.ac_duration = poi.holdTime;
             }
@@ -387,7 +397,7 @@ export function exportPoisToGeoscanGeoJson(
 export function importGeoscanGeoJsonText(
     text: string,
     defaultLayerName: string,
-    sourceToWorld: Mat4,
+    sourceToWorld: SourceTransform,
     localCoordinates = false,
     metersPerUnit = 1,
     ortho?: GeoscanOrthoTourTarget

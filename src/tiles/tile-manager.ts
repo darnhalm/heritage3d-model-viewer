@@ -1160,26 +1160,43 @@ export class TileManager {
             this.root.setLocalScale(...this.sourceFrame.scale);
             return;
         }
-        const transform = new Mat4();
-        if (rootTransform?.length === 16) {
-            transform.set(rootTransform);
-        }
-
-        // Центр тайлсета в его собственной системе.
-        const center = new Vec3();
+        // Центр тайлсета в его собственной системе — считаем в Float64,
+        // чтобы ECEF-координаты (~6.4e6 м) не теряли ~15–25 см точности в Float32 Mat4.
+        let bx = 0;
+        let by = 0;
+        let bz = 0;
         if (box && box.length >= 12) {
-            center.set(box[0], box[1], box[2]);
+            bx = box[0];
+            by = box[1];
+            bz = box[2];
         } else if (sphere && sphere.length >= 4) {
-            center.set(sphere[0], sphere[1], sphere[2]);
+            bx = sphere[0];
+            by = sphere[1];
+            bz = sphere[2];
         }
-        transform.transformPoint(center, center);
+        let cx = bx;
+        let cy = by;
+        let cz = bz;
+        if (rootTransform?.length === 16) {
+            cx = rootTransform[0] * bx + rootTransform[4] * by + rootTransform[8] * bz + rootTransform[12];
+            cy = rootTransform[1] * bx + rootTransform[5] * by + rootTransform[9] * bz + rootTransform[13];
+            cz = rootTransform[2] * bx + rootTransform[6] * by + rootTransform[10] * bz + rootTransform[14];
+        }
 
-        const matrix = new Mat4().mul2(
+        const center = new Vec3(cx, cy, cz);
+        const rotMat = new Mat4().mul2(
             new Mat4().setFromAxisAngle(Vec3.RIGHT, UP_AXIS_ROTATION),
             ecefToEnuRotation(center)
         );
-        matrix.mul2(matrix, new Mat4().setTranslate(-center.x, -center.y, -center.z));
-        setLocalFromMat4(this.root, matrix);
+        const r = rotMat.data;
+        const rotQuat = new Quat().setFromMat4(rotMat);
+        // -R * center computed strictly in IEEE-754 Float64.
+        const tx = -(r[0] * cx + r[4] * cy + r[8] * cz);
+        const ty = -(r[1] * cx + r[5] * cy + r[9] * cz);
+        const tz = -(r[2] * cx + r[6] * cy + r[10] * cz);
+        this.root.setLocalPosition(tx, ty, tz);
+        this.root.setLocalRotation(rotQuat);
+        this.root.setLocalScale(1, 1, 1);
     }
 
     /**
@@ -1188,6 +1205,55 @@ export class TileManager {
      */
     getSourceToWorldTransform(): Mat4 {
         return this.root.getWorldTransform().clone();
+    }
+
+    /**
+     * Full IEEE-754 Float64 source-to-world 4x4 column-major matrix (avoids Float32 ~20 cm
+     * quantization of 6.4e6 m ECEF translations during GeoJSON import/export round-trips).
+     *
+     * @returns 16-element column-major Float64Array transform.
+     */
+    getSourceToWorldTransform64(): Float64Array {
+        const p = this.root.getLocalPosition();
+        const q = this.root.getLocalRotation();
+        const s = this.root.getLocalScale();
+        const x = q.x, y = q.y, z = q.z, w = q.w;
+        const x2 = x + x, y2 = y + y, z2 = z + z;
+        const xx = x * x2, xy = x * y2, xz = x * z2;
+        const yy = y * y2, yz = y * z2, zz = z * z2;
+        const wx = w * x2, wy = w * y2, wz = w * z2;
+
+        const local = new Float64Array(16);
+        local[0] = (1 - (yy + zz)) * s.x;
+        local[1] = (xy + wz) * s.x;
+        local[2] = (xz - wy) * s.x;
+        local[3] = 0;
+        local[4] = (xy - wz) * s.y;
+        local[5] = (1 - (xx + zz)) * s.y;
+        local[6] = (yz + wx) * s.y;
+        local[7] = 0;
+        local[8] = (xz + wy) * s.z;
+        local[9] = (yz - wx) * s.z;
+        local[10] = (1 - (xx + yy)) * s.z;
+        local[11] = 0;
+        local[12] = p.x;
+        local[13] = p.y;
+        local[14] = p.z;
+        local[15] = 1;
+
+        const parent = this.root.parent;
+        if (!parent) return local;
+        const pm = parent.getWorldTransform().data;
+        const out = new Float64Array(16);
+        for (let col = 0; col < 4; col++) {
+            const c = col * 4;
+            const b0 = local[c], b1 = local[c + 1], b2 = local[c + 2], b3 = local[c + 3];
+            out[c] = pm[0] * b0 + pm[4] * b1 + pm[8] * b2 + pm[12] * b3;
+            out[c + 1] = pm[1] * b0 + pm[5] * b1 + pm[9] * b2 + pm[13] * b3;
+            out[c + 2] = pm[2] * b0 + pm[6] * b1 + pm[10] * b2 + pm[14] * b3;
+            out[c + 3] = pm[3] * b0 + pm[7] * b1 + pm[11] * b2 + pm[15] * b3;
+        }
+        return out;
     }
 
     /**
