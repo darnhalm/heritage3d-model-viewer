@@ -506,6 +506,7 @@ export class XrSessionController {
             }
             this.poiTour.closeCard();
             this.helpPanel.close();
+            this.wristMenu.setDepthResetActive(false);
             this.wristMenu.reset();
             this.vignette.reset();
 
@@ -554,6 +555,7 @@ export class XrSessionController {
                 this.placeRigAtStart();
             }
             this.syncXrClipPlanes();
+            this.wristMenu.setDepthResetActive(true);
 
             this.opts.observer.set('runtime.xrActive', true);
             this.opts.observer.set('runtime.xrMode', mode);
@@ -576,6 +578,7 @@ export class XrSessionController {
             this.lookDownMap.reset();
             this.poiTour.hide();
             this.helpPanel.close();
+            this.wristMenu.setDepthResetActive(false);
             this.wristMenu.reset();
             this.vignette.reset();
             this.restoreVisuals();

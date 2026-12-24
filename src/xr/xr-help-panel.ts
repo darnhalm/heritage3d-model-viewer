@@ -4,7 +4,7 @@ import {
     BLEND_NORMAL,
     CULLFACE_NONE,
     FILTER_LINEAR,
-    FUNC_ALWAYS,
+    FUNC_LESSEQUAL,
     PIXELFORMAT_RGBA8,
     SORTMODE_NONE,
     Color,
@@ -372,7 +372,7 @@ export class XrHelpPanel {
                 this.hoveredId = this.findHitbox(hit.canvasX, hit.canvasY);
                 const rgb = parseRgb(accent);
                 if (rgb) tmpLaserColor.set(rgb[0], rgb[1], rgb[2]);
-                this.app.drawLine(tmpOrigin, hit.worldPoint, tmpLaserColor, false, this.layer ?? undefined);
+                this.app.drawLine(tmpOrigin, hit.worldPoint, tmpLaserColor, true, this.layer ?? undefined);
             }
         }
 
@@ -449,7 +449,7 @@ export class XrHelpPanel {
         this.material.alphaTest = 0.05;
         this.material.blendType = BLEND_NORMAL;
         this.material.depthTest = true;
-        this.material.depthFunc = FUNC_ALWAYS;
+        this.material.depthFunc = FUNC_LESSEQUAL;
         this.material.depthWrite = true;
         this.material.cull = CULLFACE_NONE;
         this.material.update();

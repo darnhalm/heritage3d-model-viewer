@@ -4,7 +4,7 @@ import {
     BLEND_NORMAL,
     CULLFACE_NONE,
     FILTER_LINEAR,
-    FUNC_ALWAYS,
+    FUNC_LESSEQUAL,
     PIXELFORMAT_RGBA8,
     SORTMODE_BACK2FRONT,
     SORTMODE_NONE,
@@ -337,6 +337,8 @@ const truncateText = (ctx: CanvasRenderingContext2D, text: string, maxWidth: num
 export class XrWristMenu {
     private readonly opts: XrWristMenuOptions;
 
+    private readonly depthResetLayer: Layer;
+
     private readonly layer: Layer;
 
     private readonly rootEntity: Entity;
@@ -456,6 +458,19 @@ export class XrWristMenu {
     constructor(opts: XrWristMenuOptions) {
         this.opts = opts;
 
+        // Clears the scene depth buffer once per XR frame right before all foreground VR UI
+        // (Map, Wrist Menu, Help Panel, Hands) so every foreground panel sorts pixel-perfectly
+        // via hardware Z-testing (FUNC_LESSEQUAL) without ever being clipped by nearby 3D walls.
+        // Kept disabled outside XR so desktop/mobile rendering pays zero cost.
+        this.depthResetLayer = new Layer({
+            name: 'XrUiDepthReset',
+            opaqueSortMode: SORTMODE_NONE,
+            transparentSortMode: SORTMODE_NONE,
+            clearDepthBuffer: true,
+            enabled: false
+        });
+        opts.app.scene.layers.pushTransparent(this.depthResetLayer);
+
         this.layer = new Layer({
             name: 'XrWristMenu',
             opaqueSortMode: SORTMODE_NONE,
@@ -464,8 +479,11 @@ export class XrWristMenu {
         opts.app.scene.layers.pushTransparent(this.layer);
 
         const cam = opts.camera.camera;
-        if (cam && !cam.layers.includes(this.layer.id)) {
-            cam.layers = [...cam.layers, this.layer.id];
+        if (cam) {
+            const nextLayers = [...cam.layers];
+            if (!nextLayers.includes(this.depthResetLayer.id)) nextLayers.push(this.depthResetLayer.id);
+            if (!nextLayers.includes(this.layer.id)) nextLayers.push(this.layer.id);
+            cam.layers = nextLayers;
         }
 
         this.canvas = document.createElement('canvas');
@@ -505,10 +523,10 @@ export class XrWristMenu {
         this.material.opacity = 0.98;
         this.material.alphaTest = 0.05;
         this.material.blendType = BLEND_NORMAL;
-        // Draw over scene geometry (FUNC_ALWAYS) while still writing true 3D panel depth
-        // so the subsequent XrHands layer Z-tests fingers cleanly in front of / behind the canvas.
+        // Depth was cleared by XrUiDepthReset right before foreground VR UI, so standard
+        // FUNC_LESSEQUAL + depthWrite sorts all panels (Map, Wrist Menu, Help, Hands) accurately in 3D.
         this.material.depthTest = true;
-        this.material.depthFunc = FUNC_ALWAYS;
+        this.material.depthFunc = FUNC_LESSEQUAL;
         this.material.depthWrite = true;
         this.material.cull = CULLFACE_NONE;
         this.material.update();
@@ -551,7 +569,7 @@ export class XrWristMenu {
         this.lodMaterial.alphaTest = 0.05;
         this.lodMaterial.blendType = BLEND_NORMAL;
         this.lodMaterial.depthTest = true;
-        this.lodMaterial.depthFunc = FUNC_ALWAYS;
+        this.lodMaterial.depthFunc = FUNC_LESSEQUAL;
         this.lodMaterial.depthWrite = true;
         this.lodMaterial.cull = CULLFACE_NONE;
         this.lodMaterial.update();
@@ -594,7 +612,7 @@ export class XrWristMenu {
         this.markupMaterial.alphaTest = 0.05;
         this.markupMaterial.blendType = BLEND_NORMAL;
         this.markupMaterial.depthTest = true;
-        this.markupMaterial.depthFunc = FUNC_ALWAYS;
+        this.markupMaterial.depthFunc = FUNC_LESSEQUAL;
         this.markupMaterial.depthWrite = true;
         this.markupMaterial.cull = CULLFACE_NONE;
         this.markupMaterial.update();
@@ -665,10 +683,11 @@ export class XrWristMenu {
         this.cursorMaterial.emissiveMap = this.cursorTexture;
         this.cursorMaterial.opacityMap = this.cursorTexture;
         this.cursorMaterial.opacityMapChannel = 'a';
+        this.cursorMaterial.alphaTest = 0.1;
         this.cursorMaterial.blendType = BLEND_NORMAL;
         this.cursorMaterial.depthTest = true;
-        this.cursorMaterial.depthFunc = FUNC_ALWAYS;
-        this.cursorMaterial.depthWrite = false;
+        this.cursorMaterial.depthFunc = FUNC_LESSEQUAL;
+        this.cursorMaterial.depthWrite = true;
         this.cursorMaterial.cull = CULLFACE_NONE;
         this.cursorMaterial.update();
 
@@ -708,6 +727,15 @@ export class XrWristMenu {
      */
     get uiLayer(): Layer {
         return this.layer;
+    }
+
+    /**
+     * Enable the foreground UI depth-buffer reset layer while an XR session is active.
+     *
+     * @param active - True during XR sessions, false on desktop/mobile.
+     */
+    setDepthResetActive(active: boolean) {
+        this.depthResetLayer.enabled = active;
     }
 
     /** Reset visibility and interaction state when starting or ending an XR session. */
@@ -960,7 +988,7 @@ export class XrWristMenu {
 
                 const accent = parseAccentColor(this.opts.observer.get('theme.primaryColor'));
                 parseAccentToColor(accent, tmpLaserColor);
-                this.opts.app.drawLine(rayOrigin, hit.worldPoint, tmpLaserColor, false, this.layer);
+                this.opts.app.drawLine(rayOrigin, hit.worldPoint, tmpLaserColor, true, this.layer);
             }
         }
 
@@ -3431,8 +3459,9 @@ export class XrWristMenu {
         }
         const cam = this.opts.camera.camera;
         if (cam) {
-            cam.layers = cam.layers.filter(id => id !== this.layer.id);
+            cam.layers = cam.layers.filter(id => id !== this.layer.id && id !== this.depthResetLayer.id);
         }
         this.opts.app.scene.layers.remove(this.layer);
+        this.opts.app.scene.layers.remove(this.depthResetLayer);
     }
 }

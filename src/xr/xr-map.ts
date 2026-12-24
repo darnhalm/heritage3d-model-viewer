@@ -4,6 +4,7 @@ import {
     BLEND_NORMAL,
     CULLFACE_NONE,
     FILTER_LINEAR,
+    FUNC_LESSEQUAL,
     LAYERID_WORLD,
     PIXELFORMAT_DEPTH,
     PIXELFORMAT_RGBA8,
@@ -303,6 +304,8 @@ export class XrLookDownMap {
 
     private cursorY = -1;
 
+    private pokeProximity: number | null = null;
+
     private wasTriggerHeld = false;
 
     private wasFingerPoking = false;
@@ -340,14 +343,25 @@ export class XrLookDownMap {
             opaqueSortMode: SORTMODE_NONE,
             transparentSortMode: SORTMODE_NONE
         });
-        this.app.scene.layers.pushTransparent(this.photoLayer);
 
         this.layer = new Layer({
             name: 'XrLookDownMap',
             opaqueSortMode: SORTMODE_NONE,
             transparentSortMode: SORTMODE_NONE
         });
-        this.app.scene.layers.pushTransparent(this.layer);
+
+        // Insert map layers strictly AFTER XrUiDepthReset and BEFORE XrWristMenu (and therefore
+        // strictly before XrHands and XrComfortVignette) so hardware Z-testing sorts the map,
+        // wrist menu, help panel, and poking fingers accurately in true 3D depth.
+        const wristLayer = this.app.scene.layers.getLayerByName('XrWristMenu');
+        const wristIdx = wristLayer ? this.app.scene.layers.getTransparentIndex(wristLayer) : -1;
+        if (wristIdx >= 0) {
+            this.app.scene.layers.insertTransparent(this.photoLayer, wristIdx);
+            this.app.scene.layers.insertTransparent(this.layer, wristIdx + 1);
+        } else {
+            this.app.scene.layers.pushTransparent(this.photoLayer);
+            this.app.scene.layers.pushTransparent(this.layer);
+        }
 
         const cam = this.cameraEntity.camera;
         if (cam) {
@@ -415,8 +429,9 @@ export class XrLookDownMap {
             this.photoMaterial.emissiveMapTiling = new Vec2(1, -1);
             this.photoMaterial.emissiveMapOffset = new Vec2(0, 1);
         }
-        this.photoMaterial.depthTest = false;
-        this.photoMaterial.depthWrite = false;
+        this.photoMaterial.depthTest = true;
+        this.photoMaterial.depthFunc = FUNC_LESSEQUAL;
+        this.photoMaterial.depthWrite = true;
         this.photoMaterial.cull = CULLFACE_NONE;
         this.photoMaterial.update();
 
@@ -451,9 +466,11 @@ export class XrLookDownMap {
         this.hudMaterial.opacityMap = this.hudTexture;
         this.hudMaterial.opacityMapChannel = 'a';
         this.hudMaterial.opacity = 0.98;
+        this.hudMaterial.alphaTest = 0.05;
         this.hudMaterial.blendType = BLEND_NORMAL;
-        this.hudMaterial.depthTest = false;
-        this.hudMaterial.depthWrite = false;
+        this.hudMaterial.depthTest = true;
+        this.hudMaterial.depthFunc = FUNC_LESSEQUAL;
+        this.hudMaterial.depthWrite = true;
         this.hudMaterial.cull = CULLFACE_NONE;
         this.hudMaterial.update();
 
@@ -535,7 +552,7 @@ export class XrLookDownMap {
             tmpFlatFwd.normalize();
         }
 
-        tmpMapPos.copy(tmpHeadPos).addScaled(tmpFlatFwd, 0.66 * rigScale);
+        tmpMapPos.copy(tmpHeadPos).addScaled(tmpFlatFwd, 0.54 * rigScale);
         tmpMapPos.y -= 0.12 * rigScale;
 
         tmpToHead.sub2(tmpHeadPos, tmpMapPos).normalize();
@@ -852,9 +869,9 @@ export class XrLookDownMap {
                 this.rootEntity.setRotation(this.pinnedLocalRot);
             }
         } else {
-            // Look-down Indiana Jones field map: comfortably below the chin, angled toward eyes.
+            // Look-down Indiana Jones field map: comfortably below the chin, within easy finger-poke reach.
             tmpMapPos.copy(tmpHeadPos).addScaled(tmpFlatFwd, 0.32 * rigScale);
-            tmpMapPos.y -= 0.48 * rigScale;
+            tmpMapPos.y -= 0.44 * rigScale;
 
             tmpToHead.sub2(tmpHeadPos, tmpMapPos).normalize();
             tmpRight.cross(Vec3.UP, tmpToHead);
@@ -899,6 +916,7 @@ export class XrLookDownMap {
         this.hoveredButtonId = null;
         this.cursorX = -1;
         this.cursorY = -1;
+        this.pokeProximity = null;
 
         if (interactive) {
             const poke = this.checkFingerPoke(rightSource, w, h, rigScale);
@@ -906,6 +924,7 @@ export class XrLookDownMap {
                 pointingAtMap = true;
                 this.cursorX = poke.canvasX;
                 this.cursorY = poke.canvasY;
+                this.pokeProximity = poke.proximity;
                 const hitBtn = this.findButtonAt(poke.canvasX, poke.canvasY);
                 const hitPoi = hitBtn ? null : this.findPoiAt(poke.canvasX, poke.canvasY);
                 this.hoveredButtonId = hitBtn?.id ?? null;
@@ -936,7 +955,7 @@ export class XrLookDownMap {
                     this.hoveredButtonId = hitBtn?.id ?? null;
                     this.hoveredPoiId = hitPoi?.poi.id ?? null;
                     parseCssToColor(parseAccent(this.observer.get('theme.primaryColor')), tmpLaserColor);
-                    this.app.drawLine(rayOrigin, hit.worldPoint, tmpLaserColor, false, this.layer ?? undefined);
+                    this.app.drawLine(rayOrigin, hit.worldPoint, tmpLaserColor, true, this.layer ?? undefined);
                 }
             }
 
@@ -1098,7 +1117,7 @@ export class XrLookDownMap {
         widthUnits: number,
         heightUnits: number,
         rigScale: number
-    ): { canvasX: number; canvasY: number; pressed: boolean; released: boolean } | null {
+    ): { canvasX: number; canvasY: number; pressed: boolean; released: boolean; proximity: number } | null {
         if (!rightSource?.hand || !rightSource.hand.tracking || !this.rootEntity) return null;
         const tip = rightSource.hand.getJointById('index-finger-tip');
         if (!tip) return null;
@@ -1114,12 +1133,14 @@ export class XrLookDownMap {
 
         const zMeters = tmpTipLocal.z / Math.max(1e-4, rigScale);
         if (zMeters > POKE_HOVER_MAX_Z || zMeters < POKE_MIN_Z) return null;
+        const proximity = Math.max(0, Math.min(1, (zMeters - POKE_PRESS_Z) / Math.max(1e-4, POKE_HOVER_MAX_Z - POKE_PRESS_Z)));
 
         return {
             canvasX: ((tmpTipLocal.x / widthUnits) + 0.5) * MAP_CANVAS_W,
             canvasY: (0.5 - (tmpTipLocal.y / heightUnits)) * MAP_CANVAS_H,
             pressed: zMeters <= POKE_PRESS_Z,
-            released: zMeters >= POKE_RELEASE_Z
+            released: zMeters >= POKE_RELEASE_Z,
+            proximity
         };
     }
 
@@ -1729,10 +1750,11 @@ export class XrLookDownMap {
             }
         );
 
-        // Draw pointer cursor dot when aiming/poking the map.
+        // Draw pointer cursor dot (shrinks smoothly as fingertip approaches direct poke touch).
         if (this.cursorX >= 0 && this.cursorY >= 0) {
+            const radius = this.pokeProximity === null ? 8 : (6.5 + this.pokeProximity * 5);
             ctx.beginPath();
-            ctx.arc(this.cursorX, this.cursorY, 8, 0, Math.PI * 2);
+            ctx.arc(this.cursorX, this.cursorY, radius, 0, Math.PI * 2);
             ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
             ctx.fill();
             ctx.lineWidth = 2.5;
