@@ -2,6 +2,12 @@ import type { Observer } from '@playcanvas/observer';
 
 export type XrLang = 'en' | 'ru' | 'zh';
 export type XrDominantHand = 'right' | 'left';
+export type XrTurnMode = 'smooth' | 'mixed' | 'snap';
+
+export const normalizeXrTurnMode = (raw: unknown, fallback: XrTurnMode = 'smooth'): XrTurnMode => {
+    if (raw === 'smooth' || raw === 'mixed' || raw === 'snap') return raw;
+    return fallback;
+};
 
 const XR_PREFS_COOKIE = 'model-viewer-xr-prefs-v3';
 const XR_PREFS_COOKIE_PREVIOUS = 'model-viewer-xr-prefs-v2';
@@ -10,8 +16,8 @@ const XR_PREFS_COOKIE_MAX_AGE = 60 * 60 * 24 * 365;
 export type XrExtraPrefs = {
     heightOffset: number;
     mapEnabled: boolean;
-    controllerTurnMode: 'smooth' | 'snap';
-    handTurnMode: 'smooth' | 'snap';
+    controllerTurnMode: XrTurnMode;
+    handTurnMode: XrTurnMode;
 };
 
 type SerializedXrPrefs = {
@@ -123,11 +129,11 @@ export const loadXrPrefsCookie = (observer: Observer): XrExtraPrefs => {
         if (typeof parsed.vs === 'number' && Number.isFinite(parsed.vs)) {
             observer.set('xr.vignetteStrength', Number(clamp(parsed.vs, 0.2, 1.0).toFixed(2)));
         }
-        if (parsed.tm === 'smooth' || parsed.tm === 'snap') {
+        if (parsed.tm === 'smooth' || parsed.tm === 'mixed' || parsed.tm === 'snap') {
             defaults.controllerTurnMode = parsed.tm;
             observer.set('xr.turnMode', parsed.tm);
         }
-        if (parsed.htm === 'smooth' || parsed.htm === 'snap') {
+        if (parsed.htm === 'smooth' || parsed.htm === 'mixed' || parsed.htm === 'snap') {
             defaults.handTurnMode = parsed.htm;
         }
         if (typeof parsed.ms === 'number' && Number.isFinite(parsed.ms)) {

@@ -27,7 +27,7 @@ import { XrHelpPanel } from './xr-help-panel';
 import { XrLookDownMap, type XrMapOverviewState } from './xr-map';
 import { XrMarkupTool, type XrMarkupCallbacks } from './xr-markup-tool';
 import { XrPoiTour } from './xr-poi-tour';
-import { loadXrPrefsCookie, loadXrSceneSkyCookie, saveXrPrefsCookie, saveXrSceneSkyCookie } from './xr-prefs-cookie';
+import { loadXrPrefsCookie, loadXrSceneSkyCookie, normalizeXrTurnMode, saveXrPrefsCookie, saveXrSceneSkyCookie, type XrTurnMode } from './xr-prefs-cookie';
 import { getHandPalmDotUp, getScaledRayOrigin } from './xr-ray-utils';
 import { XrRulerTool } from './xr-ruler';
 import { XrTeleportHelper, type WalkSurfaceProbeFn } from './xr-teleport';
@@ -250,9 +250,9 @@ export class XrSessionController {
         right: []
     };
 
-    private controllerTurnMode: 'smooth' | 'snap' = 'smooth';
+    private controllerTurnMode: XrTurnMode = 'smooth';
 
-    private handTurnMode: 'smooth' | 'snap' = 'snap';
+    private handTurnMode: XrTurnMode = 'snap';
 
     private activeInputIsHands: boolean | null = null;
 
@@ -363,7 +363,7 @@ export class XrSessionController {
         this.handTurnMode = restoredPrefs.handTurnMode;
         this.xrPrefObserverHandle = opts.observer.on('*:set', (path: string) => {
             if (path === 'xr.turnMode' && !this.syncingTurnMode) {
-                const mode = this.opts.observer.get('xr.turnMode') === 'snap' ? 'snap' : 'smooth';
+                const mode = normalizeXrTurnMode(this.opts.observer.get('xr.turnMode'), 'smooth');
                 if (this.activeInputIsHands === true) {
                     this.handTurnMode = mode;
                 } else {
@@ -1233,15 +1233,20 @@ export class XrSessionController {
                 }
             }
         } else {
-            // 1. Turning (Dominant thumbstick X, or Meta hand microgesture swipe-left / swipe-right).
-            const turnMode = this.opts.observer.get('xr.turnMode') === 'snap' ? 'snap' : 'smooth';
+            // 1. Turning & locomotion mode:
+            // - 'smooth': continuous smooth walking + continuous smooth turning
+            // - 'mixed':  continuous smooth walking (forward/back) + discrete snap turning (left/right)
+            // - 'snap':   discrete stride walking (hands) + discrete snap turning
+            const turnMode = normalizeXrTurnMode(this.opts.observer.get('xr.turnMode'), 'smooth');
+            const smoothTurn = turnMode === 'smooth';
+            const smoothWalk = turnMode === 'smooth' || turnMode === 'mixed';
             const turnSpeed = Math.max(20, Math.min(220, Number(this.opts.observer.get('xr.turnSpeed')) || 90));
             const snapAngle = Math.max(15, Math.min(90, Number(this.opts.observer.get('xr.snapAngle')) || 45));
             const baseSpeed = Math.max(0.4, Math.min(6, Number(this.opts.observer.get('xr.moveSpeed')) || 1.8));
 
             let yawDeltaDeg = 0;
 
-            if (turnMode === 'smooth') {
+            if (smoothTurn) {
                 if (Math.abs(aimStick.x) > 0) {
                     angularRateDegPerSec = -aimStick.x * turnSpeed;
                     yawDeltaDeg = angularRateDegPerSec * stepDt;
@@ -1258,12 +1263,16 @@ export class XrSessionController {
             }
 
             // Apply Meta Horizon OS hand microgestures (thumb swipes along index phalanx):
-            // - In 'snap' mode: discrete turns by `snapAngle` & fixed single-stride steps.
-            // - In 'smooth' mode: continuous unbounded turning & walking while hand stays closed,
-            //   stopping smoothly on opening the hand, opposite swipe, or thumb tap.
-            if (turnMode !== 'smooth') {
-                this.microCruiseWalkDir = 0;
+            // - 'snap':   discrete turns by `snapAngle` & fixed single-stride steps.
+            // - 'mixed':  discrete turns by `snapAngle` & continuous smooth walking forward/back.
+            // - 'smooth': continuous unbounded turning & walking while thumb stays deflected.
+            if (!smoothTurn) {
                 this.microCruiseTurnDir = 0;
+            }
+            if (!smoothWalk) {
+                this.microCruiseWalkDir = 0;
+            }
+            if (!smoothTurn && !smoothWalk) {
                 this.microCruiseHandSide = null;
                 this.microCruiseOpenTimer = 0;
                 this.microCruiseHasNeutral = false;
@@ -1295,39 +1304,33 @@ export class XrSessionController {
             for (const ev of microEvents) {
                 if (ev.side === dominantHand && this.lastPointingAtUi) continue;
                 this.hands.notifyMicrogesture(ev.side, ev.action);
-                if (turnMode === 'smooth') {
-                    this.microGlideDir = 0;
-                    this.microGlideTotalM = 0;
-                    const wasCruisingSameHand = (this.microCruiseWalkDir !== 0 || this.microCruiseTurnDir !== 0) &&
-                        this.microCruiseHandSide === ev.side;
-                    if (ev.action === 'tap-thumb') {
-                        this.microCruiseWalkDir = 0;
-                        this.microCruiseTurnDir = 0;
-                        this.microCruiseOpenTimer = 0;
-                        this.microCruiseNeutralTimer = 0;
-                    } else if (ev.action === 'swipe-left') {
-                        this.microCruiseTurnDir = this.microCruiseTurnDir === -1 ? 0 : 1;
+                const wasCruisingSameHand = (this.microCruiseWalkDir !== 0 || this.microCruiseTurnDir !== 0) &&
+                    this.microCruiseHandSide === ev.side;
+
+                if (ev.action === 'tap-thumb') {
+                    this.microCruiseWalkDir = 0;
+                    this.microCruiseTurnDir = 0;
+                    this.microCruiseOpenTimer = 0;
+                    this.microCruiseNeutralTimer = 0;
+                } else if (ev.action === 'swipe-left' || ev.action === 'swipe-right') {
+                    if (smoothTurn) {
+                        const targetDir = ev.action === 'swipe-left' ? 1 : -1;
+                        this.microCruiseTurnDir = this.microCruiseTurnDir === -targetDir ? 0 : targetDir;
                         if (this.microCruiseTurnDir !== 0) beginSmoothCruiseAnchor(ev.side, wasCruisingSameHand);
-                    } else if (ev.action === 'swipe-right') {
-                        this.microCruiseTurnDir = this.microCruiseTurnDir === 1 ? 0 : -1;
-                        if (this.microCruiseTurnDir !== 0) beginSmoothCruiseAnchor(ev.side, wasCruisingSameHand);
-                    } else if (ev.action === 'swipe-forward') {
-                        this.microCruiseWalkDir = this.microCruiseWalkDir === 1 ? 0 : -1;
-                        if (this.microCruiseWalkDir !== 0) beginSmoothCruiseAnchor(ev.side, wasCruisingSameHand);
-                    } else if (ev.action === 'swipe-backward') {
-                        this.microCruiseWalkDir = this.microCruiseWalkDir === -1 ? 0 : 1;
-                        if (this.microCruiseWalkDir !== 0) beginSmoothCruiseAnchor(ev.side, wasCruisingSameHand);
+                    } else {
+                        yawDeltaDeg += ev.action === 'swipe-left' ? snapAngle : -snapAngle;
+                        this.vignette.pulse(0.75);
                     }
-                } else {
-                    if (ev.action === 'swipe-left') {
-                        yawDeltaDeg += snapAngle;
-                        this.vignette.pulse(0.75);
-                    } else if (ev.action === 'swipe-right') {
-                        yawDeltaDeg -= snapAngle;
-                        this.vignette.pulse(0.75);
+                } else if (ev.action === 'swipe-forward' || ev.action === 'swipe-backward') {
+                    if (smoothWalk) {
+                        this.microGlideDir = 0;
+                        this.microGlideTotalM = 0;
+                        const targetDir = ev.action === 'swipe-forward' ? -1 : 1;
+                        this.microCruiseWalkDir = this.microCruiseWalkDir === -targetDir ? 0 : targetDir;
+                        if (this.microCruiseWalkDir !== 0) beginSmoothCruiseAnchor(ev.side, wasCruisingSameHand);
                     } else if (ev.action === 'swipe-forward') {
                         this.startMicrogestureGlide(-1, Math.max(0.85, Math.min(2.2, baseSpeed * 0.72)));
-                    } else if (ev.action === 'swipe-backward') {
+                    } else {
                         this.startMicrogestureGlide(1, Math.max(0.75, Math.min(1.8, baseSpeed * 0.6)));
                     }
                 }

@@ -23,7 +23,7 @@ import {
 import { lodColorCss, lodContrastTextColor } from '../lod-palette';
 import { DEFAULT_MARKUP_COLOR, POI_MARKUP_COLORS, type PoiDrawTool } from '../poi-shape';
 import type { XrSessionMode } from './xr-controller';
-import { nextXrLang, normalizeXrLang, xrLangBadge, xrText, type XrDominantHand, type XrLang } from './xr-prefs-cookie';
+import { nextXrLang, normalizeXrLang, normalizeXrTurnMode, xrLangBadge, xrText, type XrDominantHand, type XrLang, type XrTurnMode } from './xr-prefs-cookie';
 import { getRigUp, getScaledRayOrigin } from './xr-ray-utils';
 
 export type XrPoiTarget = {
@@ -108,7 +108,7 @@ type MenuStateSnapshot = {
     handGestures: boolean;
     comfortVignette: boolean;
     vignetteStrength: number;
-    turnMode: 'smooth' | 'snap';
+    turnMode: XrTurnMode;
     moveSpeed: number;
     tilePriority: 'default' | 'foveated' | 'walk';
     renderMode: string;
@@ -1634,7 +1634,7 @@ export class XrWristMenu {
             handGestures: obs.get('xr.handGestures') !== false,
             comfortVignette: obs.get('xr.comfortVignette') !== false,
             vignetteStrength: Number(obs.get('xr.vignetteStrength') ?? 0.75),
-            turnMode: obs.get('xr.turnMode') === 'snap' ? 'snap' : 'smooth',
+            turnMode: normalizeXrTurnMode(obs.get('xr.turnMode'), 'smooth'),
             moveSpeed: Number(obs.get('xr.moveSpeed') ?? 1.8),
             tilePriority: obs.get('camera.tilePriority') === 'walk' ?
                 'walk' :
@@ -2263,13 +2263,40 @@ export class XrWristMenu {
                     );
                     dy += rowH + gap;
                 } else {
-                    this.drawSegmentedRow(
-                        ctx, 'turn-mode', innerX, dy, innerW, rowH, 'turn',
-                        tr('Поворот', 'Turn Mode', '转向方式'),
-                        tr('Плавный', 'Smooth', '平滑'), tr('Шаг', 'Snap', '分段'), s.turnMode === 'smooth', s.accent,
-                        () => obs.set('xr.turnMode', 'smooth'),
-                        () => obs.set('xr.turnMode', 'snap')
-                    );
+                    // 3-button row: Smooth | Mixed (smooth walk + snap turn) | Snap.
+                    drawRoundedRect(ctx, innerX, dy, innerW, rowH, 12);
+                    ctx.fillStyle = BG_CARD;
+                    ctx.fill();
+                    drawIcon(ctx, 'turn', innerX + 26, dy + rowH * 0.5, 22, TEXT_SECONDARY);
+                    ctx.font = '500 19px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+                    ctx.fillStyle = TEXT_PRIMARY;
+                    ctx.textAlign = 'left';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText(tr('Движение', 'Movement', '移动方式'), innerX + 50, dy + rowH * 0.5);
+
+                    const turnOptions: Array<{ val: XrTurnMode; label: string; w: number }> = [
+                        { val: 'smooth', label: tr('Плавный', 'Smooth', '平滑'), w: 112 },
+                        { val: 'mixed', label: tr('Смешанный', 'Mixed', '混合'), w: 138 },
+                        { val: 'snap', label: tr('Шаг', 'Snap', '分段'), w: 84 }
+                    ];
+                    const turnGap = 6;
+                    const turnBtnH = Math.max(36, rowH - 12);
+                    const turnBtnY = dy + (rowH - turnBtnH) * 0.5;
+                    const totalTurnW = turnOptions.reduce((sum, o) => sum + o.w, 0) + turnGap * (turnOptions.length - 1);
+                    let curTurnX = innerX + innerW - 8 - totalTurnW;
+                    turnOptions.forEach((opt) => {
+                        const id = `turn-mode-${opt.val}`;
+                        this.drawChipButton(ctx, id, curTurnX, turnBtnY, opt.w, turnBtnH, opt.label, s.turnMode === opt.val, s.accent, null, 17);
+                        this.hitboxes.push({
+                            id,
+                            x: curTurnX,
+                            y: turnBtnY,
+                            w: opt.w,
+                            h: turnBtnH,
+                            onClick: () => obs.set('xr.turnMode', opt.val)
+                        });
+                        curTurnX += opt.w + turnGap;
+                    });
                     dy += rowH + gap;
 
                     this.drawStepperRow(

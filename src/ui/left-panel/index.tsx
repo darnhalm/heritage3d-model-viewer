@@ -1228,11 +1228,12 @@ class SettingsPanel extends React.Component <{ observerData: ObserverData, setPr
                         type='string'
                         options={[
                             { v: 'smooth', t: t('Smooth turn', lang) },
+                            { v: 'mixed', t: t('Mixed turn', lang) },
                             { v: 'snap', t: t('Snap turn', lang) }
                         ]}
                         value={xrData.turnMode ?? 'smooth'}
-                        setProperty={(value: string) => props.setProperty('xr.turnMode', value === 'snap' ? 'snap' : 'smooth')} />
-                    {xrData.turnMode === 'snap' ? (
+                        setProperty={(value: string) => props.setProperty('xr.turnMode', value === 'snap' ? 'snap' : (value === 'mixed' ? 'mixed' : 'smooth'))} />
+                    {(xrData.turnMode === 'snap' || xrData.turnMode === 'mixed') ? (
                         <Select
                             label={t('Snap angle', lang)}
                             type='number'

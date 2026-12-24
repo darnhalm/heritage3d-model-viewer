@@ -387,7 +387,7 @@ export interface ObserverData {
     xr: {
         comfortVignette: boolean,
         vignetteStrength: number,
-        turnMode: 'smooth' | 'snap',
+        turnMode: 'smooth' | 'mixed' | 'snap',
         snapAngle: number,
         moveSpeed: number,
         turnSpeed: number,
