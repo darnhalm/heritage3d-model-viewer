@@ -298,13 +298,14 @@ const CACHE_LOW_MEMORY_GB = 4;
 const CACHE_BYTES_MOBILE_MAX = 128 * 1024 * 1024;
 
 /**
- * VR-бюджет кэша (сжатые GLB): на Quest 3 браузер отдаёт `pointer: coarse`, но при 8 ГБ ОЗУ
- * и постоянных поворотах головы на 360° нужен запас, чтобы тайлы за спиной не перекачивались.
+ * VR-бюджет кэша (сжатые GLB): на Quest 3 сжатые GLB распаковываются в 3–4× больший объём
+ * декодированных текстур VRAM. 128 МБ GLB (~350–400 МБ VRAM) и 256 тайлов держат 360°-окружение
+ * горячим без переполнения ОЗУ и запуска Android `kcompactd0`.
  */
-const CACHE_BYTES_VR_MAX = 192 * 1024 * 1024;
+const CACHE_BYTES_VR_MAX = 128 * 1024 * 1024;
 
-/** Потолок числа загруженных тайлов в VR: держит 360°-окружение горячим без лишней выгрузки. */
-const VR_MAX_CACHED_TILES = 448;
+/** Потолок числа загруженных тайлов в VR (2× от мобильного, без давления на память Quest 3). */
+const VR_MAX_CACHED_TILES = 256;
 
 /** Угловая скорость поворота головы (град/с), при которой временно придерживаются мелкие запросы. */
 const VR_FAST_TURN_DEG_PER_SEC = 55;
@@ -1356,13 +1357,14 @@ export class TileManager {
                 }
                 this.xrFrustums.length = xrViews.length;
                 for (let i = 0; i < xrViews.length; i++) {
-                    // Widen stereo culling frustum (~+22° horizontal, ~+8° vertical) symmetrically
-                    // around the optical axis so side tiles preload before the head turns onto them.
+                    // Widen stereo culling frustum (~+12° horizontal, ~+4° vertical) symmetrically
+                    // around the optical axis so side tiles activate before entering the lenses
+                    // without submitting excessive off-screen geometry to the mobile GPU.
                     tmpXrProjMat.copy(xrViews[i].projMat);
-                    tmpXrProjMat.data[0] *= 0.68;
-                    tmpXrProjMat.data[8] *= 0.68;
-                    tmpXrProjMat.data[5] *= 0.84;
-                    tmpXrProjMat.data[9] *= 0.84;
+                    tmpXrProjMat.data[0] *= 0.80;
+                    tmpXrProjMat.data[8] *= 0.80;
+                    tmpXrProjMat.data[5] *= 0.92;
+                    tmpXrProjMat.data[9] *= 0.92;
                     tmpMat.mul2(tmpXrProjMat, xrViews[i].viewOffMat);
                     this.xrFrustums[i].setFromMat4(tmpMat);
                 }
@@ -1564,7 +1566,7 @@ export class TileManager {
             // (including through empty structural wrapper nodes in multi-block tilesets) without
             // issuing any new network requests, so rapid 180° head turns never flash empty voids.
             if (this.xrFrustums.length > 0) {
-                this.selectLoadedRearFallback(tile, selection);
+                this.keepLoadedRearWarm(tile);
             }
             return true;
         }
@@ -1761,13 +1763,12 @@ export class TileManager {
 
     /**
      * Walk only already-loaded out-of-frustum branches in VR to keep a shallow coarse cover
-     * ready behind the head (including multi-block tilesets whose depth 0–3 nodes are empty
-     * wrappers) without issuing new downloads or rendering heavy high-LOD leaves off-screen.
+     * warm in RAM/VRAM (`lastUsedFrame`) behind the head without rendering off-screen meshes
+     * or issuing new downloads, so 180° turns turn meshes on in 0 ms with zero GPU waste.
      *
      * @param tile - Out-of-frustum tile root.
-     * @param selection - Current frame selection list.
      */
-    private selectLoadedRearFallback(tile: Tile, selection: Tile[]) {
+    private keepLoadedRearWarm(tile: Tile) {
         if (tile.depth > 5) return;
         if (tile.state === TILE_READY && tile.contentUris.length > 0) {
             const offDist = tile.obb ? distanceToObb(tile.obb, this.view.cameraPos) : 0;
@@ -1775,13 +1776,12 @@ export class TileManager {
             const offTarget = this.errorTarget(offDist);
             if (tile.depth <= 3 || culledErr <= offTarget * 8) {
                 tile.lastUsedFrame = this.frame;
-                this.selectSelf(tile, selection);
                 return;
             }
         }
         const children = tile.externalRoot ? [tile.externalRoot] : tile.children;
         for (const child of children) {
-            this.selectLoadedRearFallback(child, selection);
+            this.keepLoadedRearWarm(child);
         }
     }
 
