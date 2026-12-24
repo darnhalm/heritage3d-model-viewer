@@ -213,6 +213,7 @@ type SerializedSceneSky = {
     bg?: string;
     bl?: number;
     ex?: number;
+    bc?: [number, number, number];
 };
 
 let lastSavedSkyCookie: string | null = null;
@@ -279,6 +280,17 @@ export const loadXrSceneSkyCookie = (observer: Observer): boolean => {
         if (typeof entry.ex === 'number' && Number.isFinite(entry.ex)) {
             observer.set('skybox.exposure', Number(clamp(entry.ex, -4, 4).toFixed(1)));
         }
+        if (
+            Array.isArray(entry.bc) &&
+            entry.bc.length === 3 &&
+            entry.bc.every(n => typeof n === 'number' && Number.isFinite(n))
+        ) {
+            observer.set('skybox.backgroundColor', {
+                r: clamp(entry.bc[0], 0, 1),
+                g: clamp(entry.bc[1], 0, 1),
+                b: clamp(entry.bc[2], 0, 1)
+            });
+        }
         return true;
     } catch {
         return false;
@@ -298,11 +310,21 @@ export const saveXrSceneSkyCookie = (observer: Observer) => {
         const map = readSkyCookieMap();
         // Re-insert key at the end to keep LRU order.
         delete map[key];
+        const rawBg = observer.get('skybox.backgroundColor') as { r?: number; g?: number; b?: number } | undefined;
+        const bc: [number, number, number] | undefined =
+            rawBg && Number.isFinite(rawBg.r) && Number.isFinite(rawBg.g) && Number.isFinite(rawBg.b) ?
+                [
+                    Number(clamp(Number(rawBg.r), 0, 1).toFixed(3)),
+                    Number(clamp(Number(rawBg.g), 0, 1).toFixed(3)),
+                    Number(clamp(Number(rawBg.b), 0, 1).toFixed(3))
+                ] :
+                undefined;
         map[key] = {
             v: String(observer.get('skybox.value') ?? 'None'),
             bg: String(observer.get('skybox.background') ?? 'Solid Color'),
             bl: Math.round(clamp(Number(observer.get('skybox.blur') ?? 1), 0, 5)),
-            ex: Number(clamp(Number(observer.get('skybox.exposure') ?? 0), -4, 4).toFixed(1))
+            ex: Number(clamp(Number(observer.get('skybox.exposure') ?? 0), -4, 4).toFixed(1)),
+            ...(bc ? { bc } : {})
         };
         const keys = Object.keys(map);
         while (keys.length > XR_SKY_MAX_SCENES) {

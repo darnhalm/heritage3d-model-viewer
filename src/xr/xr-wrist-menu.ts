@@ -121,6 +121,7 @@ type MenuStateSnapshot = {
     skyboxAvailable: boolean;
     skyboxExposure: number;
     skyboxBackground: string;
+    skyboxBackgroundColor: [number, number, number];
     skyboxBlur: number;
     representations: Array<{ id: string; label: string }>;
     selectedRepId: string;
@@ -143,6 +144,22 @@ const BORDER = '#383a42';
 const TEXT_PRIMARY = '#f5f6f8';
 const TEXT_SECONDARY = '#9ca0ab';
 const PCUI_DEFAULT_ACCENT = '#ff3300';
+
+// Basic VR solid-color sky presets: Black, White, Gray, Blue, Sky Blue.
+const XR_BG_COLOR_PRESETS: ReadonlyArray<{
+    id: string;
+    hex: string;
+    rgb: [number, number, number];
+    labelRu: string;
+    labelEn: string;
+    labelZh: string;
+}> = [
+    { id: 'black', hex: '#000000', rgb: [0.0, 0.0, 0.0], labelRu: 'Чёрный', labelEn: 'Black', labelZh: '黑' },
+    { id: 'white', hex: '#f4f5f7', rgb: [0.957, 0.961, 0.969], labelRu: 'Белый', labelEn: 'White', labelZh: '白' },
+    { id: 'gray', hex: '#80848c', rgb: [0.502, 0.518, 0.549], labelRu: 'Серый', labelEn: 'Gray', labelZh: '灰' },
+    { id: 'blue', hex: '#1e3a6e', rgb: [0.118, 0.227, 0.431], labelRu: 'Синий', labelEn: 'Blue', labelZh: '蓝' },
+    { id: 'sky', hex: '#7ec0ee', rgb: [0.494, 0.753, 0.933], labelRu: 'Небесный', labelEn: 'Sky', labelZh: '天蓝' }
+];
 
 // Official Google Material Design 24x24 SVG vector paths (zero external font dependencies).
 const ICONS = {
@@ -1632,6 +1649,14 @@ export class XrWristMenu {
             skyboxAvailable: skyVal !== 'None' && skyVal !== '',
             skyboxExposure: Number(obs.get('skybox.exposure') ?? 0),
             skyboxBackground: String(obs.get('skybox.background') ?? 'Solid Color'),
+            skyboxBackgroundColor: (() => {
+                const rawBg = obs.get('skybox.backgroundColor') as { r?: number; g?: number; b?: number } | undefined;
+                return [
+                    Number.isFinite(rawBg?.r) ? Number(clamp(Number(rawBg!.r), 0, 1).toFixed(3)) : 0.5,
+                    Number.isFinite(rawBg?.g) ? Number(clamp(Number(rawBg!.g), 0, 1).toFixed(3)) : 0.5,
+                    Number.isFinite(rawBg?.b) ? Number(clamp(Number(rawBg!.b), 0, 1).toFixed(3)) : 0.5
+                ] as [number, number, number];
+            })(),
             skyboxBlur: Math.round(Number(obs.get('skybox.blur') ?? 1)),
             representations,
             selectedRepId: String(obs.get('scene.representations.selected') ?? obs.get('representations.selected') ?? ''),
@@ -1686,7 +1711,7 @@ export class XrWristMenu {
             }
             if (activeSec === 'scene') {
                 let n = 0;
-                if (s.mode === 'vr') n += 3; // MSAA + Refresh Rate + Haze
+                if (s.mode === 'vr') n += 2; // MSAA + Refresh Rate
                 if (!s.hasGsplat) n += 1; // Render mode
                 if (!s.unlitScene && !s.hasGsplat) {
                     n += 1; // Light toggle
@@ -1696,6 +1721,8 @@ export class XrWristMenu {
             }
             if (activeSec === 'sky') {
                 let n = 1; // Background HDRI/Color
+                if (!isHdriSky && !isGallery) n += 1; // Solid color swatches
+                if (s.mode === 'vr' && !isGallery) n += 1; // Horizon Haze
                 if (s.skyboxOptions.length > 0) n += 1;
                 if (s.skyboxAvailable && s.mode === 'vr' && s.skyboxBackground === 'Infinite Sphere') n += 1;
                 if (s.skyboxAvailable) n += 1;
@@ -2363,17 +2390,6 @@ export class XrWristMenu {
                     dy += rowH + gap;
                 }
 
-                if (s.mode === 'vr') {
-                    this.drawSegmentedRow(
-                        ctx, 'haze-toggle', innerX, dy, innerW, rowH, 'blur',
-                        tr('Дымка горизонта', 'Horizon Haze', '地平线薄雾'),
-                        tr('Вкл', 'On', '开'), tr('Выкл', 'Off', '关'), s.haze, s.accent,
-                        () => obs.set('xr.haze', true),
-                        () => obs.set('xr.haze', false)
-                    );
-                    dy += rowH + gap;
-                }
-
                 if (!s.unlitScene && !s.hasGsplat) {
                     this.drawSegmentedRow(
                         ctx, 'light-toggle', innerX, dy, innerW, rowH, 'light',
@@ -2421,6 +2437,82 @@ export class XrWristMenu {
                     }
                 );
                 dy += rowH + gap;
+
+                if (!isHdriSky && !isGallery) {
+                    drawRoundedRect(ctx, innerX, dy, innerW, rowH, 12);
+                    ctx.fillStyle = BG_CARD;
+                    ctx.fill();
+                    drawIcon(ctx, 'palette', innerX + 26, dy + rowH * 0.5, 22, TEXT_SECONDARY);
+                    ctx.font = '500 19px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+                    ctx.fillStyle = TEXT_PRIMARY;
+                    ctx.textAlign = 'left';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText(tr('Цвет фона', 'Backdrop', '背景颜色'), innerX + 50, dy + rowH * 0.5);
+
+                    const swatchSize = 38;
+                    const swatchGap = 10;
+                    const totalSwatchesW = XR_BG_COLOR_PRESETS.length * swatchSize + (XR_BG_COLOR_PRESETS.length - 1) * swatchGap;
+                    let sx = innerX + innerW - 10 - totalSwatchesW;
+                    const sy = dy + (rowH - swatchSize) * 0.5;
+                    const [curR, curG, curB] = s.skyboxBackgroundColor;
+
+                    for (const preset of XR_BG_COLOR_PRESETS) {
+                        const id = `sky-color-${preset.id}`;
+                        const hovered = this.hoveredId === id;
+                        const selected =
+                            Math.abs(curR - preset.rgb[0]) < 0.04 &&
+                            Math.abs(curG - preset.rgb[1]) < 0.04 &&
+                            Math.abs(curB - preset.rgb[2]) < 0.04;
+                        const cx = sx + swatchSize * 0.5;
+                        const cy = sy + swatchSize * 0.5;
+
+                        if (selected || hovered) {
+                            ctx.beginPath();
+                            ctx.arc(cx, cy, swatchSize * 0.5 + 2, 0, Math.PI * 2);
+                            ctx.lineWidth = selected ? 3 : 2;
+                            ctx.strokeStyle = selected ? s.accent : '#ffffff';
+                            ctx.stroke();
+                        }
+
+                        ctx.beginPath();
+                        ctx.arc(cx, cy, swatchSize * 0.5 - 3, 0, Math.PI * 2);
+                        ctx.fillStyle = preset.hex;
+                        ctx.fill();
+                        ctx.lineWidth = 1.5;
+                        ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
+                        ctx.stroke();
+
+                        this.hitboxes.push({
+                            id,
+                            x: sx - 3,
+                            y: sy - 3,
+                            w: swatchSize + 6,
+                            h: swatchSize + 6,
+                            onClick: () => {
+                                obs.set('skybox.background', 'Solid Color');
+                                obs.set('skybox.backgroundColor', {
+                                    r: preset.rgb[0],
+                                    g: preset.rgb[1],
+                                    b: preset.rgb[2]
+                                });
+                                this.opts.onSkyBackgroundChanged();
+                            }
+                        });
+                        sx += swatchSize + swatchGap;
+                    }
+                    dy += rowH + gap;
+                }
+
+                if (s.mode === 'vr' && !isGallery) {
+                    this.drawSegmentedRow(
+                        ctx, 'haze-toggle', innerX, dy, innerW, rowH, 'blur',
+                        tr('Дымка горизонта', 'Horizon Haze', '地平线薄雾'),
+                        tr('Вкл', 'On', '开'), tr('Выкл', 'Off', '关'), s.haze, s.accent,
+                        () => obs.set('xr.haze', true),
+                        () => obs.set('xr.haze', false)
+                    );
+                    dy += rowH + gap;
+                }
 
                 if (s.skyboxOptions.length > 0) {
                     const idx = Math.max(0, s.skyboxOptions.findIndex(o => o.v === s.skyboxValue));

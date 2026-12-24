@@ -367,10 +367,29 @@ export class XrSessionController {
                 }
             }
             if (path.startsWith('xr.') && !this.syncingTurnMode) persistPrefs();
-            if (this.active && (path === 'skybox.value' || path === 'skybox.background' || path === 'skybox.blur' || path === 'skybox.exposure')) {
+            if (
+                this.active &&
+                (
+                    path === 'skybox.value' ||
+                    path === 'skybox.background' ||
+                    path === 'skybox.backgroundColor' ||
+                    path.startsWith('skybox.backgroundColor.') ||
+                    path === 'skybox.blur' ||
+                    path === 'skybox.exposure'
+                )
+            ) {
                 saveXrSceneSkyCookie(this.opts.observer);
             }
-            if (path === 'xr.haze' || path === 'skybox.value' || path === 'skybox.background') {
+            if (path === 'skybox.backgroundColor' || path.startsWith('skybox.backgroundColor.')) {
+                this.syncVrSkyClearColor();
+            }
+            if (
+                path === 'xr.haze' ||
+                path === 'skybox.value' ||
+                path === 'skybox.background' ||
+                path === 'skybox.backgroundColor' ||
+                path.startsWith('skybox.backgroundColor.')
+            ) {
                 this.syncVrHaze();
             }
             if (path === 'xr.frameRate') {
