@@ -2416,6 +2416,9 @@ class Viewer {
                     } : undefined;
                     this.poiController?.addPoiAtWorldPoint(point, normal, color, camView, layerType);
                 },
+                onMovePin: (id, point, normal) => {
+                    this.poiController?.movePoiToWorldPoint(id, point, normal);
+                },
                 onCommitShape: (kind, points, normals, color) => {
                     const headPos = this.camera.getPosition();
                     const last = points[Math.floor(points.length * 0.5)] ?? points[0];

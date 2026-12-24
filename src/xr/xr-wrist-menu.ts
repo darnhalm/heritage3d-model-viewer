@@ -2243,9 +2243,9 @@ export class XrWristMenu {
                 } else if (s.markupTool === 'polygon') {
                     primaryHint = tr('Кликайте вершины · Двойной клик / щипок — замкнуть', 'Click vertices · Double-click / pinch to close', '依次点击顶点 · 双击或双捏合闭合');
                 } else if (s.markupTool === 'point') {
-                    primaryHint = tr('Наведите на модель · Курок / щипок — точка в слой', 'Aim at surface · Trigger / pinch to place dot', '瞄准表面 · 扳机或捏合放置图层点');
+                    primaryHint = tr('Курок / щипок — точка · Зажать на точке — перенести', 'Trigger / pinch to place · Hold on dot to drag', '扳机/捏合放置 · 按住已有点可拖动调整');
                 } else {
-                    primaryHint = tr('Наведите на модель · Курок / щипок — точка тура POI', 'Aim at surface · Trigger / pinch to place POI', '瞄准表面 · 扳机或捏合放置导览点');
+                    primaryHint = tr('Курок / щипок — POI · Зажать на точке — перенести', 'Trigger / pinch to place · Hold on POI to drag', '扳机/捏合放置 · 按住已有导览点可拖动调整');
                 }
                 ctx.font = '500 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
                 ctx.fillStyle = TEXT_SECONDARY;

@@ -486,6 +486,10 @@ export class XrPoiTour {
 
     private wasTriggerHeld = false;
 
+    private externalHoveredPinId: string | null = null;
+
+    private dragPreview: { id: string; position: Vec3; normal: Vec3 } | null = null;
+
     private readonly imageCache = new Map<string, CachedImage>();
 
     private imageVersion = 0;
@@ -523,9 +527,93 @@ export class XrPoiTour {
 
     hide() {
         this.hoveredPinId = null;
+        this.externalHoveredPinId = null;
+        this.dragPreview = null;
         this.closeCard();
         if (this.rootEntity) this.rootEntity.enabled = false;
         if (this.tooltipRoot) this.tooltipRoot.enabled = false;
+    }
+
+    /**
+     * External hover highlight & live drag-preview override used by XrMarkupTool when grabbing
+     * and dragging existing Tour POI or Layer Point markers at 90 Hz without rebuilding poi.list.
+     *
+     * @param hoveredId - Currently hovered or dragged pin id, or null.
+     * @param dragPreview - Live dragged world position & normal, or null.
+     */
+    setExternalPinState(
+        hoveredId: string | null,
+        dragPreview: { id: string; position: Vec3; normal: Vec3 } | null
+    ) {
+        this.externalHoveredPinId = hoveredId;
+        this.dragPreview = dragPreview;
+    }
+
+    /**
+     * Raycast against currently visible 3D Tour POI & Layer Point billboards so XrMarkupTool
+     * can hover and grab existing points for drag-adjustment instead of spawning duplicates.
+     *
+     * @param rayOrigin - Ray origin in world space.
+     * @param rayDir - Normalized ray direction in world space.
+     * @param rigScale - Active XR rig scale.
+     * @param probeSurface - Optional surface probe to prevent grabbing pins occluded behind walls.
+     * @returns Closest unoccluded pin hit, or null.
+     */
+    pickPinOnRay(
+        rayOrigin: Vec3,
+        rayDir: Vec3,
+        rigScale: number,
+        probeSurface?: WalkSurfaceProbeFn
+    ): { id: string; worldPos: Vec3; surfacePos: Vec3; normal: Vec3 | null; isVector: boolean } | null {
+        if (this.disposed || !this.initialized || !this.rootEntity?.enabled) return null;
+        const camPos = this.cameraEntity.getPosition();
+        let bestPin: PinVisual | null = null;
+        let bestDist = Infinity;
+        let bestPinSize = 0;
+
+        for (const pin of this.pins) {
+            if (!pin.root.enabled) continue;
+            const pPos = pin.root.getPosition();
+            const distToCam = camPos.distance(pin.poi.position);
+            const clampedDist = Math.max(0.4 * rigScale, distToCam);
+            const isVectorPoint = !!pin.poi.isVectorPoint;
+            const basePinSize = isVectorPoint ?
+                Math.max(0.06 * rigScale, Math.min(0.75 * rigScale, clampedDist * 0.024)) :
+                Math.max(0.12 * rigScale, Math.min(2.0 * rigScale, clampedDist * 0.044));
+
+            tmpVec.set(pPos.x - rayOrigin.x, pPos.y - rayOrigin.y, pPos.z - rayOrigin.z);
+            const proj = tmpVec.dot(rayDir);
+            if (proj > 0.05 * rigScale && proj < bestDist) {
+                const perpSq = tmpVec.lengthSq() - proj * proj;
+                const hitRadius = isVectorPoint ?
+                    Math.max(basePinSize * 1.25, distToCam * 0.03) :
+                    Math.max(basePinSize * 1.2, distToCam * 0.045);
+                if (perpSq <= hitRadius * hitRadius) {
+                    bestDist = proj;
+                    bestPin = pin;
+                    bestPinSize = basePinSize;
+                }
+            }
+        }
+
+        if (bestPin && probeSurface) {
+            const occludeMargin = Math.max(0.22 * rigScale, bestPinSize * 0.65);
+            if (bestDist > occludeMargin) {
+                const blocker = probeSurface(rayOrigin, rayDir, bestDist - occludeMargin);
+                if (blocker) {
+                    bestPin = null;
+                }
+            }
+        }
+
+        if (!bestPin) return null;
+        return {
+            id: bestPin.poi.id,
+            worldPos: bestPin.root.getPosition().clone(),
+            surfacePos: bestPin.poi.position.clone(),
+            normal: bestPin.poi.normal ? bestPin.poi.normal.clone() : null,
+            isVector: !!bestPin.poi.isVectorPoint
+        };
     }
 
     /**
@@ -649,16 +737,17 @@ export class XrPoiTour {
         const vectorMaxPinDist = 60 * rigScale;
         const minPinDist = 0.15 * rigScale;
         for (const pin of this.pins) {
-            const worldPos = pin.poi.position;
+            const isDragged = this.dragPreview?.id === pin.poi.id;
+            const worldPos = isDragged ? this.dragPreview!.position : pin.poi.position;
             const distToCam = camPos.distance(worldPos);
             const isOpen = this.openPoiId === pin.poi.id;
             const maxPinDist = pin.poi.isVectorPoint ? vectorMaxPinDist : tourMaxPinDist;
-            if (!isOpen && (distToCam > maxPinDist || distToCam < minPinDist)) {
+            if (!isOpen && !isDragged && (distToCam > maxPinDist || distToCam < minPinDist)) {
                 pin.root.enabled = false;
                 continue;
             }
 
-            const normal = pin.poi.normal;
+            const normal = isDragged ? this.dragPreview!.normal : pin.poi.normal;
             tmpToCam.sub2(camPos, worldPos);
             const toCamLen = tmpToCam.length();
             if (toCamLen > 1e-4) tmpToCam.mulScalar(1 / toCamLen);
@@ -666,7 +755,7 @@ export class XrPoiTour {
 
             // Hide manually placed surface pins when viewed from the back side of the surface
             // so wall/column/statue markup never bleeds through thin geometry or tile seams.
-            if (!isOpen && normal && normal.dot(tmpToCam) < -0.15) {
+            if (!isOpen && !isDragged && normal && normal.dot(tmpToCam) < -0.15) {
                 pin.root.enabled = false;
                 continue;
             }
@@ -717,7 +806,9 @@ export class XrPoiTour {
                 }
             }
 
-            const isHovered = interactive && this.hoveredPinId === pin.poi.id;
+            const isHovered = (interactive && this.hoveredPinId === pin.poi.id) ||
+                this.externalHoveredPinId === pin.poi.id ||
+                isDragged;
             const finalSize = basePinSize * (isHovered || isOpen ? 1.24 : 1.0);
             pin.quad.setLocalScale(finalSize, 1, finalSize);
 

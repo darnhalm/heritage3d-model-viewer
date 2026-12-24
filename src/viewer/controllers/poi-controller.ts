@@ -800,15 +800,42 @@ class PoiController {
     private async movePoiTo(id: string, x: number, y: number) {
         const placement = await this.pickPoiPlacement(x, y);
         if (!placement) return false;
+        return this.movePoiToWorldPoint(id, placement.point, placement.normal);
+    }
 
-        const updated = this.getPoiList().map((poi) => {
+    /**
+     * Relocate an existing Tour POI or Layer Point to a new world surface coordinate & normal.
+     *
+     * @param id - Target POI entry id.
+     * @param point - New world surface position.
+     * @param normal - New outward surface normal.
+     * @returns True if a matching entry was updated.
+     */
+    movePoiToWorldPoint(id: string, point: Vec3, normal: Vec3): boolean {
+        const list = this.getPoiList();
+        let found = false;
+        const nextPos: [number, number, number] = [
+            Number(point.x.toFixed(5)),
+            Number(point.y.toFixed(5)),
+            Number(point.z.toFixed(5))
+        ];
+        const nextNorm: [number, number, number] = [
+            Number(normal.x.toFixed(4)),
+            Number(normal.y.toFixed(4)),
+            Number(normal.z.toFixed(4))
+        ];
+        const updated = list.map((poi) => {
             if (poi.id !== id) return poi;
+            found = true;
             return {
                 ...poi,
-                position: [placement.point.x, placement.point.y, placement.point.z] as [number, number, number],
-                normal: [placement.normal.x, placement.normal.y, placement.normal.z] as [number, number, number]
+                position: nextPos,
+                normal: nextNorm,
+                ...(poi.camera ? { camera: { ...poi.camera, focus: nextPos } } : {})
             };
         });
+        if (!found) return false;
+        this.setActivePoi(id);
         this.setPoiList(updated);
         return true;
     }

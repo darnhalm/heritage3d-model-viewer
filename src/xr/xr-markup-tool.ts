@@ -17,11 +17,30 @@ import { getHandPalmDotUp, getScaledRayOrigin } from './xr-ray-utils';
 import type { WalkSurfaceProbeFn } from './xr-teleport';
 import type { LiveShapeDraft } from '../viewer/poi-shape-renderer';
 
+export type XrExistingPinHit = {
+    id: string;
+    worldPos: Vec3;
+    surfacePos: Vec3;
+    normal: Vec3 | null;
+    isVector: boolean;
+};
+
 export type XrMarkupCallbacks = {
     onDraftChange: (draft: LiveShapeDraft | null) => void;
     onAddPin: (point: Vec3, normal: Vec3, color: string, layerType?: 'tour' | 'vector') => void;
+    onMovePin?: (id: string, point: Vec3, normal: Vec3) => void;
     onCommitShape: (kind: 'stroke' | 'polygon', points: Vec3[], normals: Vec3[], color: string) => void;
     onUndoLast: () => void;
+    pickExistingPin?: (
+        rayOrigin: Vec3,
+        rayDir: Vec3,
+        rigScale: number,
+        probeSurface: WalkSurfaceProbeFn
+    ) => XrExistingPinHit | null;
+    onExternalPinState?: (
+        hoveredId: string | null,
+        dragPreview: { id: string; position: Vec3; normal: Vec3 } | null
+    ) => void;
 };
 
 const tmpRayOrigin = new Vec3();
@@ -63,6 +82,14 @@ export class XrMarkupTool {
     private draft: LiveShapeDraft | null = null;
 
     private drawingStroke = false;
+
+    private draggingPinId: string | null = null;
+
+    private draggingPinPoint = new Vec3();
+
+    private draggingPinNormal = new Vec3(0, 1, 0);
+
+    private draggingPinMoved = false;
 
     private wasTriggerHeld = false;
 
@@ -136,6 +163,7 @@ export class XrMarkupTool {
             }
         } else {
             this.cancelDraft();
+            this.clearPinDrag();
             this.cursorMarker.enabled = false;
             this.wasTriggerHeld = false;
             this.wasGripHeld = false;
@@ -143,8 +171,15 @@ export class XrMarkupTool {
         }
     }
 
+    private clearPinDrag() {
+        this.draggingPinId = null;
+        this.draggingPinMoved = false;
+        this.callbacks.onExternalPinState?.(null, null);
+    }
+
     setTool(tool: PoiDrawTool) {
         this.cancelDraft();
+        this.clearPinDrag();
         this.observer.set('poi.drawTool', tool);
     }
 
@@ -272,6 +307,14 @@ export class XrMarkupTool {
 
         if (pointingAtUi || !dominantSource) {
             this.cursorMarker.enabled = false;
+            if (this.draggingPinId) {
+                if (this.draggingPinMoved) {
+                    this.callbacks.onMovePin?.(this.draggingPinId, this.draggingPinPoint.clone(), this.draggingPinNormal.clone());
+                }
+                this.clearPinDrag();
+            } else {
+                this.callbacks.onExternalPinState?.(null, null);
+            }
             if (this.drawingStroke) {
                 this.finishDraft();
             } else if (this.draft?.previewPoint) {
@@ -285,13 +328,21 @@ export class XrMarkupTool {
             return false;
         }
 
-        // If tool changed externally (e.g. from desktop UI), discard incompatible draft.
+        // If tool changed externally (e.g. from desktop UI), discard incompatible draft / drag.
         if (this.draft && this.draft.kind !== activeTool) {
             this.cancelDraft();
+        }
+        if (this.draggingPinId && activeTool !== 'pin' && activeTool !== 'point') {
+            this.clearPinDrag();
         }
 
         getScaledRayOrigin(dominantSource, this.cameraEntity, tmpRayOrigin);
         tmpRayDir.copy(dominantSource.getDirection()).normalize();
+
+        const isPointTool = activeTool === 'pin' || activeTool === 'point';
+        const hoveredExistingPin = (isPointTool && !this.draggingPinId) ?
+            (this.callbacks.pickExistingPin?.(tmpRayOrigin, tmpRayDir, rigScale, probeSurface) ?? null) :
+            null;
 
         const hit = probeSurface(tmpRayOrigin, tmpRayDir, maxDistance);
         let snappingToStart = false;
@@ -306,26 +357,13 @@ export class XrMarkupTool {
             snappingToStart = this.draft.points[0].distance(hit.point) <= snapDist;
         }
 
-        if (colorHex !== this.lastColorHex || snappingToStart !== this.cursorHighlighted) {
+        const highlightWhite = snappingToStart || !!hoveredExistingPin || !!this.draggingPinId;
+        if (colorHex !== this.lastColorHex || highlightWhite !== this.cursorHighlighted) {
             this.lastColorHex = colorHex;
-            this.cursorHighlighted = snappingToStart;
-            const matCol = snappingToStart ? tmpSnapColor : tmpColor;
+            this.cursorHighlighted = highlightWhite;
+            const matCol = highlightWhite ? tmpSnapColor : tmpColor;
             this.cursorMat.emissive.copy(matCol);
             this.cursorMat.setParameter('material_emissive', [matCol.r, matCol.g, matCol.b]);
-        }
-
-        if (hit) {
-            const displayPoint = snappingToStart && this.draft ? this.draft.points[0] : hit.point;
-            this.app.drawLine(tmpRayOrigin, displayPoint, snappingToStart ? tmpSnapColor : tmpColor);
-            this.cursorMarker.enabled = true;
-            this.cursorMarker.setPosition(displayPoint);
-            const baseDot = Math.min(0.06 * rigScale, Math.max(0.015 * rigScale, hit.distance * 0.008));
-            const dotSize = snappingToStart ? baseDot * 1.55 : baseDot;
-            this.cursorMarker.setLocalScale(dotSize, dotSize, dotSize);
-        } else {
-            this.cursorMarker.enabled = false;
-            tmpRayEnd.copy(tmpRayOrigin).addScaled(tmpRayDir, 3.0 * rigScale);
-            this.app.drawLine(tmpRayOrigin, tmpRayEnd, tmpColor);
         }
 
         const palmDotUp = dominantSource.hand ? getHandPalmDotUp(dominantSource, this.cameraEntity) : null;
@@ -336,16 +374,97 @@ export class XrMarkupTool {
         const triggerJustReleased = !triggerHeld && this.wasTriggerHeld;
         const gripJustPressed = gripHeld && !this.wasGripHeld;
 
-        if (activeTool === 'pin' || activeTool === 'point') {
-            if (triggerJustPressed && hit) {
-                this.callbacks.onAddPin(
-                    hit.point.clone(),
-                    hit.normal.clone(),
-                    colorHex,
-                    activeTool === 'point' ? 'vector' : 'tour'
-                );
+        if (isPointTool) {
+            if (this.draggingPinId) {
+                if (hit) {
+                    this.draggingPinPoint.copy(hit.point);
+                    this.draggingPinNormal.copy(hit.normal);
+                    this.draggingPinMoved = true;
+                }
+                this.callbacks.onExternalPinState?.(this.draggingPinId, {
+                    id: this.draggingPinId,
+                    position: this.draggingPinPoint,
+                    normal: this.draggingPinNormal
+                });
+
+                const dragDist = tmpRayOrigin.distance(this.draggingPinPoint);
+                this.app.drawLine(tmpRayOrigin, this.draggingPinPoint, tmpSnapColor);
+                this.cursorMarker.enabled = true;
+                this.cursorMarker.setPosition(this.draggingPinPoint);
+                const dotSize = Math.min(0.06 * rigScale, Math.max(0.015 * rigScale, dragDist * 0.008)) * 1.45;
+                this.cursorMarker.setLocalScale(dotSize, dotSize, dotSize);
+
+                if (triggerJustReleased || !triggerHeld) {
+                    if (this.draggingPinMoved) {
+                        this.callbacks.onMovePin?.(
+                            this.draggingPinId,
+                            this.draggingPinPoint.clone(),
+                            this.draggingPinNormal.clone()
+                        );
+                    }
+                    this.clearPinDrag();
+                }
+            } else if (hoveredExistingPin) {
+                this.callbacks.onExternalPinState?.(hoveredExistingPin.id, null);
+                this.app.drawLine(tmpRayOrigin, hoveredExistingPin.worldPos, tmpSnapColor);
+                this.cursorMarker.enabled = true;
+                this.cursorMarker.setPosition(hoveredExistingPin.surfacePos);
+                const pinDist = tmpRayOrigin.distance(hoveredExistingPin.worldPos);
+                const dotSize = Math.min(0.06 * rigScale, Math.max(0.015 * rigScale, pinDist * 0.008)) * 1.35;
+                this.cursorMarker.setLocalScale(dotSize, dotSize, dotSize);
+
+                if (triggerJustPressed) {
+                    this.draggingPinId = hoveredExistingPin.id;
+                    this.draggingPinPoint.copy(hoveredExistingPin.surfacePos);
+                    this.draggingPinNormal.copy(hoveredExistingPin.normal ?? Vec3.UP);
+                    this.draggingPinMoved = false;
+                    this.callbacks.onExternalPinState?.(this.draggingPinId, {
+                        id: this.draggingPinId,
+                        position: this.draggingPinPoint,
+                        normal: this.draggingPinNormal
+                    });
+                }
+            } else {
+                this.callbacks.onExternalPinState?.(null, null);
+                if (hit) {
+                    this.app.drawLine(tmpRayOrigin, hit.point, tmpColor);
+                    this.cursorMarker.enabled = true;
+                    this.cursorMarker.setPosition(hit.point);
+                    const dotSize = Math.min(0.06 * rigScale, Math.max(0.015 * rigScale, hit.distance * 0.008));
+                    this.cursorMarker.setLocalScale(dotSize, dotSize, dotSize);
+                } else {
+                    this.cursorMarker.enabled = false;
+                    tmpRayEnd.copy(tmpRayOrigin).addScaled(tmpRayDir, 3.0 * rigScale);
+                    this.app.drawLine(tmpRayOrigin, tmpRayEnd, tmpColor);
+                }
+
+                if (triggerJustPressed && hit) {
+                    this.callbacks.onAddPin(
+                        hit.point.clone(),
+                        hit.normal.clone(),
+                        colorHex,
+                        activeTool === 'point' ? 'vector' : 'tour'
+                    );
+                }
             }
-        } else if (activeTool === 'stroke') {
+        } else {
+            this.callbacks.onExternalPinState?.(null, null);
+            if (hit) {
+                const displayPoint = snappingToStart && this.draft ? this.draft.points[0] : hit.point;
+                this.app.drawLine(tmpRayOrigin, displayPoint, snappingToStart ? tmpSnapColor : tmpColor);
+                this.cursorMarker.enabled = true;
+                this.cursorMarker.setPosition(displayPoint);
+                const baseDot = Math.min(0.06 * rigScale, Math.max(0.015 * rigScale, hit.distance * 0.008));
+                const dotSize = snappingToStart ? baseDot * 1.55 : baseDot;
+                this.cursorMarker.setLocalScale(dotSize, dotSize, dotSize);
+            } else {
+                this.cursorMarker.enabled = false;
+                tmpRayEnd.copy(tmpRayOrigin).addScaled(tmpRayDir, 3.0 * rigScale);
+                this.app.drawLine(tmpRayOrigin, tmpRayEnd, tmpColor);
+            }
+        }
+
+        if (activeTool === 'stroke') {
             if (triggerJustPressed && hit) {
                 this.draft = {
                     kind: 'stroke',

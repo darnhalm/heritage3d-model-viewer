@@ -322,11 +322,15 @@ export class XrSessionController {
             opts.app,
             opts.observer,
             opts.camera,
-            opts.markupCallbacks ?? {
-                onDraftChange: () => {},
-                onAddPin: () => {},
-                onCommitShape: () => {},
-                onUndoLast: () => {}
+            {
+                ...(opts.markupCallbacks ?? {
+                    onDraftChange: () => {},
+                    onAddPin: () => {},
+                    onCommitShape: () => {},
+                    onUndoLast: () => {}
+                }),
+                pickExistingPin: (origin, dir, scale, probe) => this.poiTour.pickPinOnRay(origin, dir, scale, probe),
+                onExternalPinState: (hoveredId, dragPreview) => this.poiTour.setExternalPinState(hoveredId, dragPreview)
             }
         );
         const persistPrefs = () => {
