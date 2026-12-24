@@ -59,18 +59,63 @@ type PhalanxHud = {
     lastKey: string;
 };
 
+type ControllerTransformResponse = {
+    property: 'button' | 'xAxis' | 'yAxis';
+    valueNode: Entity;
+    minPos: Vec3;
+    maxPos: Vec3;
+    minRot: Quat;
+    maxRot: Quat;
+    lastT: number;
+};
+
+type ControllerComponentBinding = {
+    type: string;
+    buttonIndex: number | null;
+    xAxisIndex: number | null;
+    yAxisIndex: number | null;
+    responses: ControllerTransformResponse[];
+    meshes: MeshInstance[];
+    lastGlowKey: string;
+};
+
 type ControllerVisual = {
     entity: Entity;
     jointMap: Map<XrJoint, Entity>;
     handInstances: MeshInstance[];
+    componentBindings: ControllerComponentBinding[];
     asset: Asset | null;
     isFallback: boolean;
     phalanxHud: PhalanxHud | null;
 };
 
+type WebXrProfileVisualResponse = {
+    componentProperty?: 'button' | 'xAxis' | 'yAxis' | 'state';
+    valueNodeProperty?: 'transform' | 'visibility';
+    valueNodeName?: string;
+    minNodeName?: string;
+    maxNodeName?: string;
+};
+
+type WebXrProfileComponent = {
+    type?: string;
+    gamepadIndices?: {
+        button?: number;
+        xAxis?: number;
+        yAxis?: number;
+    };
+    rootNodeName?: string;
+    visualResponses?: Record<string, WebXrProfileVisualResponse>;
+};
+
+type WebXrProfileLayout = {
+    assetPath?: string;
+    components?: Record<string, WebXrProfileComponent>;
+};
+
 type WebXrProfileJson = {
     profileId?: string;
-    layouts?: Record<string, { assetPath?: string }>;
+    layouts?: Record<string, WebXrProfileLayout>;
 };
 
 type PulseState = {
@@ -90,7 +135,28 @@ const tmpRigUp = new Vec3();
 const tmpPalmNormal = new Vec3();
 const tmpMat = new Mat4();
 const tmpRot = new Quat();
+const tmpAnimPos = new Vec3();
+const tmpAnimRot = new Quat();
 const tmpPointerColor = new Color(0.95, 0.95, 0.95, 0.72);
+
+const parseCssToLinearRgb = (css: string): [number, number, number] => {
+    const srgb = (v: number) => {
+        const c = Math.max(0, Math.min(1, v));
+        return c * c;
+    };
+    const rgbMatch = css.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+    if (rgbMatch) {
+        return [srgb(Number(rgbMatch[1]) / 255), srgb(Number(rgbMatch[2]) / 255), srgb(Number(rgbMatch[3]) / 255)];
+    }
+    const hex = css.trim().replace('#', '');
+    if (hex.length === 6) {
+        const n = parseInt(hex, 16);
+        if (Number.isFinite(n)) {
+            return [srgb(((n >> 16) & 255) / 255), srgb(((n >> 8) & 255) / 255), srgb((n & 255) / 255)];
+        }
+    }
+    return [1.0, 0.04, 0.0];
+};
 
 // Single-pass translucent Meta-style contour shader on PlayCanvas StandardMaterial:
 // - Keeps 100% stock PlayCanvas GPU bone skinning (ZERO vertex shader overrides, ZERO shared skinInstances).
@@ -444,6 +510,9 @@ export class XrHandsVisuals {
                     visual.entity.setPosition(pos);
                     visual.entity.setRotation(rot);
                     visual.entity.setLocalScale(rigScale, rigScale, rigScale);
+                    if (visual.componentBindings.length > 0) {
+                        this.updateControllerBindings(source, visual.componentBindings, accentCss);
+                    }
 
                     if (!suppressDominantRay && source.handedness === aimHand) {
                         getScaledRayOrigin(source, this.cameraEntity, tmpRayOrigin);
@@ -770,15 +839,174 @@ export class XrHandsVisuals {
                 }
             }
         }
+        const componentBindings = source.hand ? [] : this.buildControllerBindings(entity, loaded.layout);
 
         this.controllers.set(source, {
             entity,
             jointMap,
             handInstances,
+            componentBindings,
             asset: loaded.asset,
             isFallback: false,
             phalanxHud: source.hand ? this.createPhalanxHud(source.handedness || 'hand') : null
         });
+    }
+
+    /**
+     * Build live WebXR Input Profiles animation & emissive highlight bindings from the loaded
+     * controller GLB hierarchy and `profile.json` layout (0 extra draw calls / 0 extra VRAM).
+     *
+     * @param root - Instantiated controller GLB entity.
+     * @param layout - Handedness layout section from `profile.json`.
+     * @returns List of bound interactive components (triggers, grips, thumbsticks, face buttons).
+     */
+    private buildControllerBindings(root: Entity, layout?: WebXrProfileLayout): ControllerComponentBinding[] {
+        const components = layout?.components;
+        if (!components) return [];
+        const bindings: ControllerComponentBinding[] = [];
+
+        for (const comp of Object.values(components)) {
+            if (!comp) continue;
+            const indices = comp.gamepadIndices;
+            const buttonIndex = typeof indices?.button === 'number' ? indices.button : null;
+            const xAxisIndex = typeof indices?.xAxis === 'number' ? indices.xAxis : null;
+            const yAxisIndex = typeof indices?.yAxis === 'number' ? indices.yAxis : null;
+            if (buttonIndex === null && xAxisIndex === null && yAxisIndex === null) continue;
+
+            const responses: ControllerTransformResponse[] = [];
+            let fallbackMeshNode: Entity | null = null;
+            for (const vr of Object.values(comp.visualResponses ?? {})) {
+                if (
+                    vr?.valueNodeProperty !== 'transform' ||
+                    (vr.componentProperty !== 'button' && vr.componentProperty !== 'xAxis' && vr.componentProperty !== 'yAxis') ||
+                    !vr.valueNodeName ||
+                    !vr.minNodeName ||
+                    !vr.maxNodeName
+                ) {
+                    continue;
+                }
+                const valueNode = root.findByName(vr.valueNodeName) as Entity | null;
+                const minNode = root.findByName(vr.minNodeName) as Entity | null;
+                const maxNode = root.findByName(vr.maxNodeName) as Entity | null;
+                if (!valueNode || !minNode || !maxNode) continue;
+                if (!fallbackMeshNode) fallbackMeshNode = valueNode;
+                responses.push({
+                    property: vr.componentProperty,
+                    valueNode,
+                    minPos: minNode.getLocalPosition().clone(),
+                    maxPos: maxNode.getLocalPosition().clone(),
+                    minRot: minNode.getLocalRotation().clone(),
+                    maxRot: maxNode.getLocalRotation().clone(),
+                    lastT: Number.NaN
+                });
+            }
+
+            const meshRoot = (comp.rootNodeName ? root.findByName(comp.rootNodeName) as Entity | null : null) ?? fallbackMeshNode;
+            const meshes: MeshInstance[] = [];
+            if (meshRoot) {
+                const renders = meshRoot.findComponents('render') as unknown as Array<{ meshInstances?: MeshInstance[] }>;
+                for (const r of renders) {
+                    if (!r.meshInstances?.length) continue;
+                    for (const mi of r.meshInstances) {
+                        meshes.push(mi);
+                    }
+                }
+            }
+
+            if (responses.length > 0 || meshes.length > 0) {
+                bindings.push({
+                    type: comp.type || 'button',
+                    buttonIndex,
+                    xAxisIndex,
+                    yAxisIndex,
+                    responses,
+                    meshes,
+                    lastGlowKey: ''
+                });
+            }
+        }
+
+        return bindings;
+    }
+
+    /**
+     * Animate physical button/trigger/thumbstick travel and drive subtle capacitive-touch
+     * + vivid accent-color press emissive glow on the controller mesh instances.
+     *
+     * @param source - Active WebXR controller input source.
+     * @param bindings - Pre-resolved component bindings for this controller.
+     * @param accentCss - Active theme accent CSS color.
+     */
+    private updateControllerBindings(
+        source: XrInputSource,
+        bindings: ControllerComponentBinding[],
+        accentCss: string
+    ) {
+        const gp = source.gamepad;
+        if (!gp) return;
+        const buttons = gp.buttons ?? [];
+        const axes = gp.axes ?? [];
+        const [accR, accG, accB] = parseCssToLinearRgb(accentCss);
+
+        for (const b of bindings) {
+            const btn = b.buttonIndex !== null ? buttons[b.buttonIndex] : undefined;
+            const btnVal = btn ? Math.max(0, Math.min(1, btn.value || (btn.pressed ? 1 : 0))) : 0;
+            const rawX = b.xAxisIndex !== null && Number.isFinite(axes[b.xAxisIndex]) ? axes[b.xAxisIndex] : 0;
+            const rawY = b.yAxisIndex !== null && Number.isFinite(axes[b.yAxisIndex]) ? axes[b.yAxisIndex] : 0;
+            const xAxis = Math.max(-1, Math.min(1, rawX));
+            const yAxis = Math.max(-1, Math.min(1, rawY));
+
+            for (const resp of b.responses) {
+                let t = 0;
+                if (resp.property === 'button') {
+                    t = btnVal;
+                } else if (resp.property === 'xAxis') {
+                    t = (xAxis + 1) * 0.5;
+                } else {
+                    t = (yAxis + 1) * 0.5;
+                }
+                if (Math.abs(t - resp.lastT) > 0.002) {
+                    resp.lastT = t;
+                    tmpAnimPos.lerp(resp.minPos, resp.maxPos, t);
+                    tmpAnimRot.slerp(resp.minRot, resp.maxRot, t);
+                    resp.valueNode.setLocalPosition(tmpAnimPos);
+                    resp.valueNode.setLocalRotation(tmpAnimRot);
+                }
+            }
+
+            if (b.meshes.length === 0) continue;
+
+            const axisMag = (b.xAxisIndex !== null || b.yAxisIndex !== null) ? Math.hypot(xAxis, yAxis) : 0;
+            const axisStrength = axisMag > 0.14 ? Math.min(1, (axisMag - 0.14) / 0.86) : 0;
+            const pressStrength = Math.max(btn?.pressed ? 1 : (btnVal > 0.06 ? btnVal : 0), axisStrength);
+            const touched = !!btn?.touched;
+
+            let er = 0;
+            let eg = 0;
+            let eb = 0;
+            let glowKey = '0';
+            if (pressStrength > 0.02) {
+                const intensity = 0.45 + 0.95 * pressStrength;
+                er = accR * intensity;
+                eg = accG * intensity;
+                eb = accB * intensity;
+                glowKey = `p:${Math.round(pressStrength * 20)}:${accentCss}`;
+            } else if (touched) {
+                er = 0.14;
+                eg = 0.17;
+                eb = 0.22;
+                glowKey = 't';
+            }
+
+            if (glowKey !== b.lastGlowKey) {
+                b.lastGlowKey = glowKey;
+                const emissiveArr = [er, eg, eb];
+                for (const mi of b.meshes) {
+                    mi.setParameter('material_emissive', emissiveArr);
+                    mi.setParameter('material_emissiveIntensity', 1);
+                }
+            }
+        }
     }
 
     private attachFallbackVisual(source: XrInputSource) {
@@ -836,6 +1064,7 @@ export class XrHandsVisuals {
             entity: root,
             jointMap,
             handInstances: [],
+            componentBindings: [],
             asset: null,
             isFallback: true,
             phalanxHud: source.hand ? this.createPhalanxHud(source.handedness || 'hand') : null
@@ -860,7 +1089,7 @@ export class XrHandsVisuals {
         source: XrInputSource,
         profiles: string[],
         index = 0
-    ): Promise<{ profileId: string; asset: Asset } | null> {
+    ): Promise<{ profileId: string; asset: Asset; layout?: WebXrProfileLayout } | null> {
         if (index >= profiles.length || this.disposed || !this.pending.has(source)) {
             return null;
         }
@@ -872,7 +1101,7 @@ export class XrHandsVisuals {
     private async loadProfile(
         source: XrInputSource,
         profileId: string
-    ): Promise<{ profileId: string; asset: Asset } | null> {
+    ): Promise<{ profileId: string; asset: Asset; layout?: WebXrProfileLayout } | null> {
         const profileUrl = `${PROFILES_BASE_URL}/${profileId}/profile.json`;
         try {
             const response = await fetch(profileUrl);
@@ -880,7 +1109,8 @@ export class XrHandsVisuals {
 
             const profile = (await response.json()) as WebXrProfileJson;
             const handedness = source.handedness || 'none';
-            const layoutPath = profile.layouts?.[handedness]?.assetPath || '';
+            const layout = profile.layouts?.[handedness];
+            const layoutPath = layout?.assetPath || '';
             if (!layoutPath) return null;
 
             const resolvedProfileId = profile.profileId || profileId;
@@ -896,7 +1126,7 @@ export class XrHandsVisuals {
                 });
             });
 
-            return { profileId: resolvedProfileId, asset };
+            return { profileId: resolvedProfileId, asset, layout };
         } catch {
             return null;
         }
