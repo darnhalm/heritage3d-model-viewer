@@ -342,6 +342,9 @@ export class XrSessionController {
             if (path === 'xr.haze' || path === 'skybox.value' || path === 'skybox.background') {
                 this.syncVrHaze();
             }
+            if (path === 'xr.frameRate') {
+                this.syncVrFrameRate();
+            }
         });
         // Create wrist menu before vignette so the menu layer renders above scene walls
         // while the comfort vignette still overlays everything during turns.
@@ -468,18 +471,15 @@ export class XrSessionController {
 
             // Thermal & GPU optimization for standalone Quest 3:
             // 1) Moderate Fixed Foveated Rendering (0.5) trims ~25-30% fragment shading on lens edges.
-            // 2) Cap WebXR target frame rate to 72 Hz instead of 90/120 Hz on heavy 3D scenes.
+            // 2) Apply user's preferred WebXR refresh rate (72 Hz eco default or 90 Hz high-refresh).
             try {
                 if (xr.fixedFoveation !== null) {
                     xr.fixedFoveation = 0.5;
                 }
-                const supported = xr.supportedFrameRates;
-                if (supported && supported.includes(72) && xr.frameRate !== 72) {
-                    xr.updateTargetFrameRate(72);
-                }
             } catch {
                 // Ignore unsupported browser extensions.
             }
+            this.syncVrFrameRate();
 
             if (mode === 'vr' && !galleryInfo) {
                 loadXrSceneSkyCookie(this.opts.observer);
@@ -739,6 +739,25 @@ export class XrSessionController {
 
         this.syncVrHaze();
         this.syncXrClipPlanes();
+    }
+
+    private syncVrFrameRate() {
+        if (!this.active) return;
+        const xr = this.opts.app.xr;
+        if (!xr) return;
+        try {
+            const supported = xr.supportedFrameRates;
+            if (!supported || supported.length === 0) return;
+            const desired = Number(this.opts.observer.get('xr.frameRate')) === 90 ? 90 : 72;
+            const target = supported.includes(desired) ?
+                desired :
+                (supported.includes(72) ? 72 : supported[0]);
+            if (xr.frameRate !== target) {
+                xr.updateTargetFrameRate(target);
+            }
+        } catch {
+            // Ignore unsupported browser extensions.
+        }
     }
 
     private syncVrHaze() {

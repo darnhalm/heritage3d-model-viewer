@@ -101,6 +101,7 @@ type MenuStateSnapshot = {
     dominantHand: XrDominantHand;
     haze: boolean;
     antiAliasing: 'standard' | 'high';
+    frameRate: 72 | 90;
     handGestures: boolean;
     comfortVignette: boolean;
     vignetteStrength: number;
@@ -1438,6 +1439,7 @@ export class XrWristMenu {
             dominantHand: obs.get('xr.dominantHand') === 'left' ? 'left' : 'right',
             haze: obs.get('xr.haze') !== false,
             antiAliasing: obs.get('xr.antiAliasing') === 'high' ? 'high' : 'standard',
+            frameRate: Number(obs.get('xr.frameRate')) === 90 ? 90 : 72,
             handGestures: obs.get('xr.handGestures') !== false,
             comfortVignette: obs.get('xr.comfortVignette') !== false,
             vignetteStrength: Number(obs.get('xr.vignetteStrength') ?? 0.75),
@@ -1510,7 +1512,7 @@ export class XrWristMenu {
             }
             if (activeSec === 'scene') {
                 let n = 0;
-                if (s.mode === 'vr') n += 2; // MSAA + Haze
+                if (s.mode === 'vr') n += 3; // MSAA + Refresh Rate + Haze
                 if (!s.hasGsplat) n += 1; // Render mode
                 if (!s.unlitScene && !s.hasGsplat) {
                     n += 1; // Light toggle
@@ -2126,6 +2128,15 @@ export class XrWristMenu {
                         '1.0×', '1.25×', s.antiAliasing !== 'high', s.accent,
                         () => obs.set('xr.antiAliasing', 'standard'),
                         () => obs.set('xr.antiAliasing', 'high')
+                    );
+                    dy += rowH + gap;
+
+                    this.drawSegmentedRow(
+                        ctx, 'vr-hz', innerX, dy, innerW, rowH, 'turn',
+                        tr('Частота (Гц)', 'Refresh Rate', '刷新率'),
+                        tr('72 Гц', '72 Hz', '72 Hz'), tr('90 Гц', '90 Hz', '90 Hz'), s.frameRate !== 90, s.accent,
+                        () => obs.set('xr.frameRate', 72),
+                        () => obs.set('xr.frameRate', 90)
                     );
                     dy += rowH + gap;
                 }
