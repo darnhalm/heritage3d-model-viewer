@@ -965,7 +965,7 @@ export class XrHandsVisuals {
                 } else {
                     t = (yAxis + 1) * 0.5;
                 }
-                if (Math.abs(t - resp.lastT) > 0.002) {
+                if (Number.isNaN(resp.lastT) || Math.abs(t - resp.lastT) > 0.002) {
                     resp.lastT = t;
                     tmpAnimPos.lerp(resp.minPos, resp.maxPos, t);
                     tmpAnimRot.slerp(resp.minRot, resp.maxRot, t);
