@@ -38,25 +38,31 @@ export type XrMapOverviewState = {
     bounds?: BoundingBox | null;
 };
 
-const MAP_CANVAS_SIZE = 640;
+const MAP_CANVAS_W = 640;
+const MAP_CANVAS_H = 700;
 const PHOTO_RES = 1024;
-const MAP_WORLD_WIDTH_M = 0.46;
+const MAP_WORLD_WIDTH_M = 0.48;
+const MAP_ASPECT = MAP_CANVAS_H / MAP_CANVAS_W;
 const MAP_PLOT_INNER = 540;
-const MAP_PLOT_LEFT = (MAP_CANVAS_SIZE - MAP_PLOT_INNER) * 0.5;
-const MAP_PLOT_TOP = 68;
+const MAP_PLOT_LEFT = (MAP_CANVAS_W - MAP_PLOT_INNER) * 0.5;
+const MAP_PLOT_TOP = 64;
+const MAP_ZOOM_LEVELS = [1, 2, 4, 8] as const;
+const SCALE_BAR_STEPS_M = [0.25, 0.5, 1, 2, 5, 10, 20, 25, 50, 100, 200, 500, 1000, 2000, 5000] as const;
 
 // Head pitch thresholds (camera.forward.y): ~-0.75 ≈ looking down ~50°+.
 const LOOK_DOWN_SHOW_Y = -0.75;
 const LOOK_DOWN_HIDE_Y = -0.58;
 const MAX_TRAIL_POINTS = 180;
 const POI_HIT_RADIUS_PX = 24;
-const POKE_HOVER_MAX_Z = 0.085;
-const POKE_PRESS_Z = 0.014;
-const POKE_RELEASE_Z = 0.032;
-const POKE_MIN_Z = -0.045;
+const POKE_HOVER_MAX_Z = 0.11;
+const POKE_PRESS_Z = 0.018;
+const POKE_RELEASE_Z = 0.038;
+const POKE_MIN_Z = -0.05;
 
 const PCUI_BG_DARKEST = '#202020';
 const PCUI_BG_DARK = '#282828';
+const PCUI_BG_BTN = '#30323a';
+const PCUI_BG_HOVER = '#3e414d';
 const PCUI_BORDER = '#3c3c3c';
 const PCUI_TEXT_PRIMARY = '#ffffff';
 const PCUI_TEXT_SECONDARY = '#aaaaaa';
@@ -72,6 +78,9 @@ const tmpUp = new Vec3();
 const tmpMat = new Mat4();
 const tmpRot = new Quat();
 const tmpInvMat = new Mat4();
+const tmpParentInvMat = new Mat4();
+const tmpParentInvRot = new Quat();
+const tmpRayOrigin = new Vec3();
 const tmpRayOriginLocal = new Vec3();
 const tmpRayDirLocal = new Vec3();
 const tmpTipLocal = new Vec3();
@@ -85,6 +94,22 @@ type MapPoiHitbox = {
     color: string;
     numberText: string;
     title: string;
+};
+
+type MapButtonHitbox = {
+    id: string;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    onClick: () => void;
+};
+
+type MapViewport = {
+    zoom: number;
+    viewSize: number;
+    uMin: number;
+    vMin: number;
 };
 
 const parseVec3Like = (raw: unknown): Vec3 | null => {
@@ -182,6 +207,8 @@ export class XrLookDownMap {
 
     private readonly onJumpToPoi?: (poi: XrPoiTarget) => void;
 
+    private readonly onAutoShowChanged?: (enabled: boolean) => void;
+
     private initialized = false;
 
     private photoLayer: Layer | null = null;
@@ -214,7 +241,27 @@ export class XrLookDownMap {
 
     private enabled = true;
 
+    private pinnedOpen = false;
+
+    private pinnedLocalPos = new Vec3();
+
+    private pinnedLocalRot = new Quat();
+
+    private pinnedHasParent = false;
+
     private shown = false;
+
+    private zoomIndex = 0;
+
+    private followPlayer = false;
+
+    private lastUvTileX = Number.NaN;
+
+    private lastUvTileY = Number.NaN;
+
+    private lastUvOffX = Number.NaN;
+
+    private lastUvOffY = Number.NaN;
 
     private mapMinX = -10;
 
@@ -246,7 +293,11 @@ export class XrLookDownMap {
 
     private poiHitboxes: MapPoiHitbox[] = [];
 
+    private buttonHitboxes: MapButtonHitbox[] = [];
+
     private hoveredPoiId: string | null = null;
+
+    private hoveredButtonId: string | null = null;
 
     private cursorX = -1;
 
@@ -258,6 +309,10 @@ export class XrLookDownMap {
 
     private lastDrawTime = 0;
 
+    private forceRedraw = false;
+
+    private pokeAudioCtx: AudioContext | null = null;
+
     private disposed = false;
 
     constructor(
@@ -265,13 +320,15 @@ export class XrLookDownMap {
         observer: Observer,
         cameraEntity: Entity,
         getOverviewState?: () => XrMapOverviewState | null,
-        onJumpToPoi?: (poi: XrPoiTarget) => void
+        onJumpToPoi?: (poi: XrPoiTarget) => void,
+        onAutoShowChanged?: (enabled: boolean) => void
     ) {
         this.app = app;
         this.observer = observer;
         this.cameraEntity = cameraEntity;
         this.getOverviewState = getOverviewState;
         this.onJumpToPoi = onJumpToPoi;
+        this.onAutoShowChanged = onAutoShowChanged;
     }
 
     private ensureInitialized() {
@@ -364,14 +421,14 @@ export class XrLookDownMap {
         this.photoMaterial.update();
 
         this.canvas = document.createElement('canvas');
-        this.canvas.width = MAP_CANVAS_SIZE;
-        this.canvas.height = MAP_CANVAS_SIZE;
+        this.canvas.width = MAP_CANVAS_W;
+        this.canvas.height = MAP_CANVAS_H;
         this.ctx = this.canvas.getContext('2d');
 
         this.hudTexture = new Texture(this.app.graphicsDevice, {
             name: 'XrLookDownMapHudTexture',
-            width: MAP_CANVAS_SIZE,
-            height: MAP_CANVAS_SIZE,
+            width: MAP_CANVAS_W,
+            height: MAP_CANVAS_H,
             format: PIXELFORMAT_RGBA8,
             mipmaps: false,
             flipY: false,
@@ -437,12 +494,95 @@ export class XrLookDownMap {
         return this.enabled;
     }
 
+    get isOpenInFront(): boolean {
+        return this.pinnedOpen;
+    }
+
     setActive(value: boolean) {
         this.enabled = value;
-        if (!value) {
+        if (!value && !this.pinnedOpen) {
             this.shown = false;
             if (this.rootEntity) this.rootEntity.enabled = false;
         }
+        this.forceRedraw = true;
+    }
+
+    /**
+     * Open or close the map immediately in front of the user (Variant 1 UX).
+     * While open, the map travels smoothly in vrOrigin-local space so walking and turning
+     * work seamlessly like a GTA minimap, and closing it keeps look-down auto-show intact.
+     *
+     * @param rigScale - Active XR rig scale.
+     * @returns True if the map is now open in front of the user.
+     */
+    toggleOpenInFront(rigScale: number): boolean {
+        if (this.pinnedOpen) {
+            this.closeFront();
+            return false;
+        }
+        this.openInFront(rigScale);
+        return true;
+    }
+
+    openInFront(rigScale: number) {
+        this.ensureInitialized();
+        tmpHeadPos.copy(this.cameraEntity.getPosition());
+        tmpForward.copy(this.cameraEntity.forward);
+        tmpFlatFwd.set(tmpForward.x, 0, tmpForward.z);
+        if (tmpFlatFwd.lengthSq() < 1e-5) {
+            tmpFlatFwd.set(0, 0, -1);
+        } else {
+            tmpFlatFwd.normalize();
+        }
+
+        tmpMapPos.copy(tmpHeadPos).addScaled(tmpFlatFwd, 0.66 * rigScale);
+        tmpMapPos.y -= 0.12 * rigScale;
+
+        tmpToHead.sub2(tmpHeadPos, tmpMapPos).normalize();
+        tmpRight.cross(Vec3.UP, tmpToHead);
+        if (tmpRight.lengthSq() < 1e-5) {
+            tmpRight.set(1, 0, 0);
+        } else {
+            tmpRight.normalize();
+        }
+        tmpUp.cross(tmpToHead, tmpRight).normalize();
+
+        tmpMat.set([
+            tmpRight.x, tmpRight.y, tmpRight.z, 0,
+            tmpUp.x, tmpUp.y, tmpUp.z, 0,
+            tmpToHead.x, tmpToHead.y, tmpToHead.z, 0,
+            0, 0, 0, 1
+        ]);
+        tmpRot.setFromMat4(tmpMat);
+
+        const parent = this.cameraEntity.parent;
+        if (parent) {
+            tmpParentInvMat.copy(parent.getWorldTransform()).invert();
+            tmpParentInvMat.transformPoint(tmpMapPos, this.pinnedLocalPos);
+            tmpParentInvRot.copy(parent.getRotation()).invert();
+            this.pinnedLocalRot.copy(tmpParentInvRot).mul(tmpRot);
+            this.pinnedHasParent = true;
+        } else {
+            this.pinnedLocalPos.copy(tmpMapPos);
+            this.pinnedLocalRot.copy(tmpRot);
+            this.pinnedHasParent = false;
+        }
+
+        this.pinnedOpen = true;
+        this.shown = true;
+        this.forceRedraw = true;
+        if (this.rootEntity) {
+            this.rootEntity.setPosition(tmpMapPos);
+            this.rootEntity.setRotation(tmpRot);
+            this.rootEntity.enabled = true;
+        }
+    }
+
+    closeFront() {
+        this.pinnedOpen = false;
+        this.shown = false;
+        this.forceRedraw = true;
+        if (this.rootEntity) this.rootEntity.enabled = false;
     }
 
     private applyMapBounds(bounds: BoundingBox) {
@@ -501,12 +641,18 @@ export class XrLookDownMap {
         this.pendingCaptureEntities = [];
         this.trail = [];
         this.shown = false;
+        this.pinnedOpen = false;
+        this.zoomIndex = 0;
+        this.followPlayer = false;
+        this.lastUvTileX = Number.NaN;
+        this.forceRedraw = true;
     }
 
     reset() {
         this.unbindCaptureHooks();
         this.restoreTempTileVisibility();
         this.shown = false;
+        this.pinnedOpen = false;
         if (this.rootEntity) this.rootEntity.enabled = false;
         if (this.orthoCamEntity) this.orthoCamEntity.enabled = false;
         if (this.photoQuad) this.photoQuad.enabled = false;
@@ -516,11 +662,14 @@ export class XrLookDownMap {
         this.pendingCaptureEntities = [];
         this.trail = [];
         this.poiHitboxes = [];
+        this.buttonHitboxes = [];
         this.hoveredPoiId = null;
+        this.hoveredButtonId = null;
         this.cursorX = -1;
         this.cursorY = -1;
         this.wasTriggerHeld = false;
         this.wasFingerPoking = false;
+        this.lastUvTileX = Number.NaN;
     }
 
     private readonly onCapturePreRender = () => {
@@ -572,10 +721,12 @@ export class XrLookDownMap {
 
     /**
      * Trigger the 1-frame orthographic capture (with full coarse tileset coverage),
-     * record walked trail, display map on look-down, and handle POI teleport clicks/pokes.
+     * record walked trail, display map on look-down or front-open mode, and handle
+     * zoom / GTA follow / scale bar / POI teleport clicks and pokes.
      *
-     * @param allowDisplay - True in VR mode when menu is not blocking the view.
-     * @param rightSource - Right controller or tracked hand for pointing/poking POIs.
+     * @param allowDisplay - True in VR mode (outside gallery wall).
+     * @param interactive - True when no higher-priority UI panel is capturing the pointer.
+     * @param rightSource - Right controller or tracked hand for pointing/poking buttons & POIs.
      * @param metersPerSceneUnit - Scene unit scale (`measure.unitScale`).
      * @param rigScale - Active XR rig scale (scene units per physical meter).
      * @param _probeSurface - Unused (kept for controller interface compatibility).
@@ -583,6 +734,7 @@ export class XrLookDownMap {
      */
     update(
         allowDisplay: boolean,
+        interactive: boolean,
         rightSource: XrInputSource | null,
         metersPerSceneUnit: number,
         rigScale: number,
@@ -591,9 +743,8 @@ export class XrLookDownMap {
         if (this.disposed || !this.initialized || !this.rootEntity || !this.photoQuad || !this.hudQuad) return false;
 
         // On-demand top-down map builder: begins streaming the complete uniform cover the first
-        // time the user looks down (or continues finishing in background if started), showing a
-        // clear animated preloader until 100% of blocks are ready, then freezes permanently.
-        if (this.captureState === 'idle' && this.shown && this.orthoCamEntity) {
+        // time the user opens or looks down at the map, showing an animated preloader until ready.
+        if (this.captureState === 'idle' && (this.shown || this.pinnedOpen) && this.orthoCamEntity) {
             this.captureState = 'building';
             this.lastOverviewCheckAt = 0;
             this.lastProgressAt = performance.now();
@@ -643,10 +794,11 @@ export class XrLookDownMap {
             }
         }
 
-        if (!this.enabled || !allowDisplay) {
+        if (!allowDisplay || (!this.enabled && !this.pinnedOpen)) {
             this.shown = false;
             this.rootEntity.enabled = false;
             this.hoveredPoiId = null;
+            this.hoveredButtonId = null;
             this.cursorX = -1;
             this.cursorY = -1;
             this.wasTriggerHeld = false;
@@ -655,15 +807,22 @@ export class XrLookDownMap {
         }
 
         tmpForward.copy(this.cameraEntity.forward);
-        if (!this.shown && tmpForward.y <= LOOK_DOWN_SHOW_Y) {
+        if (this.pinnedOpen) {
             this.shown = true;
-        } else if (this.shown && tmpForward.y >= LOOK_DOWN_HIDE_Y) {
+        } else if (this.enabled) {
+            if (!this.shown && tmpForward.y <= LOOK_DOWN_SHOW_Y) {
+                this.shown = true;
+            } else if (this.shown && tmpForward.y >= LOOK_DOWN_HIDE_Y) {
+                this.shown = false;
+            }
+        } else {
             this.shown = false;
         }
 
         this.rootEntity.enabled = this.shown;
         if (!this.shown) {
             this.hoveredPoiId = null;
+            this.hoveredButtonId = null;
             this.cursorX = -1;
             this.cursorY = -1;
             this.wasTriggerHeld = false;
@@ -671,7 +830,6 @@ export class XrLookDownMap {
             return false;
         }
 
-        // Place map comfortably below the user's chin/gaze, angled toward the face.
         tmpFlatFwd.set(tmpForward.x, 0, tmpForward.z);
         if (tmpFlatFwd.lengthSq() < 1e-5) {
             tmpFlatFwd.set(0, 0, -1);
@@ -679,98 +837,234 @@ export class XrLookDownMap {
             tmpFlatFwd.normalize();
         }
 
-        tmpMapPos.copy(tmpHeadPos)
-        .add(tmpFlatFwd.clone().mulScalar(0.32 * rigScale));
-        tmpMapPos.y -= 0.48 * rigScale;
+        if (this.pinnedOpen) {
+            // Ride rigidly in vrOrigin-local space so walking and snap-turns keep the map
+            // steady like a GTA minimap tablet (zero ping-pong lag), while head rotation
+            // lets the user look around the monument freely.
+            const parent = this.cameraEntity.parent;
+            if (parent && this.pinnedHasParent) {
+                parent.getWorldTransform().transformPoint(this.pinnedLocalPos, tmpMapPos);
+                tmpRot.copy(parent.getRotation()).mul(this.pinnedLocalRot);
+                this.rootEntity.setPosition(tmpMapPos);
+                this.rootEntity.setRotation(tmpRot);
+            } else {
+                this.rootEntity.setPosition(this.pinnedLocalPos);
+                this.rootEntity.setRotation(this.pinnedLocalRot);
+            }
+        } else {
+            // Look-down Indiana Jones field map: comfortably below the chin, angled toward eyes.
+            tmpMapPos.copy(tmpHeadPos).addScaled(tmpFlatFwd, 0.32 * rigScale);
+            tmpMapPos.y -= 0.48 * rigScale;
 
-        tmpToHead.sub2(tmpHeadPos, tmpMapPos).normalize();
-        tmpRight.cross(Vec3.UP, tmpToHead);
-        if (tmpRight.lengthSq() < 1e-5) {
-            tmpRight.cross(tmpFlatFwd, tmpToHead);
+            tmpToHead.sub2(tmpHeadPos, tmpMapPos).normalize();
+            tmpRight.cross(Vec3.UP, tmpToHead);
+            if (tmpRight.lengthSq() < 1e-5) {
+                tmpRight.cross(tmpFlatFwd, tmpToHead);
+            }
+            tmpRight.normalize();
+            tmpUp.cross(tmpToHead, tmpRight).normalize();
+
+            tmpMat.set([
+                tmpRight.x, tmpRight.y, tmpRight.z, 0,
+                tmpUp.x, tmpUp.y, tmpUp.z, 0,
+                tmpToHead.x, tmpToHead.y, tmpToHead.z, 0,
+                0, 0, 0, 1
+            ]);
+            tmpRot.setFromMat4(tmpMat);
+
+            this.rootEntity.setPosition(tmpMapPos);
+            this.rootEntity.setRotation(tmpRot);
         }
-        tmpRight.normalize();
-        tmpUp.cross(tmpToHead, tmpRight).normalize();
-
-        tmpMat.set([
-            tmpRight.x, tmpRight.y, tmpRight.z, 0,
-            tmpUp.x, tmpUp.y, tmpUp.z, 0,
-            tmpToHead.x, tmpToHead.y, tmpToHead.z, 0,
-            0, 0, 0, 1
-        ]);
-        tmpRot.setFromMat4(tmpMat);
-
-        this.rootEntity.setPosition(tmpMapPos);
-        this.rootEntity.setRotation(tmpRot);
 
         const w = MAP_WORLD_WIDTH_M * rigScale;
+        const h = w * MAP_ASPECT;
         this.hudQuad.setLocalPosition(0, 0, 0.001 * rigScale);
-        this.hudQuad.setLocalScale(w, 1, w);
+        this.hudQuad.setLocalScale(w, 1, h);
 
-        const plotSize = (MAP_PLOT_INNER / MAP_CANVAS_SIZE) * w;
+        const plotSize = (MAP_PLOT_INNER / MAP_CANVAS_W) * w;
         const plotCenterCanvasY = MAP_PLOT_TOP + MAP_PLOT_INNER * 0.5;
-        const plotOffsetY = (0.5 - plotCenterCanvasY / MAP_CANVAS_SIZE) * w;
+        const plotOffsetY = (0.5 - plotCenterCanvasY / MAP_CANVAS_H) * h;
         this.photoQuad.setLocalPosition(0, plotOffsetY, 0);
         this.photoQuad.setLocalScale(plotSize, 1, plotSize);
 
-        // Interactive POI teleport on the map via direct finger poke OR right controller ray + trigger/pinch.
+        const viewport = this.computeViewport(tmpHeadPos);
+        this.syncPhotoUvTransform(viewport);
+
+        // Interactive map buttons & POI teleport via direct finger poke OR ray + trigger/pinch.
         let pointingAtMap = false;
         let pokedNow = false;
         const prevHoveredPoiId = this.hoveredPoiId;
+        const prevHoveredButtonId = this.hoveredButtonId;
         this.hoveredPoiId = null;
+        this.hoveredButtonId = null;
         this.cursorX = -1;
         this.cursorY = -1;
 
-        const poke = this.checkFingerPoke(rightSource, w, rigScale);
-        if (poke) {
-            pointingAtMap = true;
-            this.cursorX = poke.canvasX;
-            this.cursorY = poke.canvasY;
-            const hitPoi = this.findPoiAt(poke.canvasX, poke.canvasY);
-            this.hoveredPoiId = hitPoi?.poi.id ?? null;
+        if (interactive) {
+            const poke = this.checkFingerPoke(rightSource, w, h, rigScale);
+            if (poke) {
+                pointingAtMap = true;
+                this.cursorX = poke.canvasX;
+                this.cursorY = poke.canvasY;
+                const hitBtn = this.findButtonAt(poke.canvasX, poke.canvasY);
+                const hitPoi = hitBtn ? null : this.findPoiAt(poke.canvasX, poke.canvasY);
+                this.hoveredButtonId = hitBtn?.id ?? null;
+                this.hoveredPoiId = hitPoi?.poi.id ?? null;
 
-            if (poke.pressed && !this.wasFingerPoking && hitPoi) {
-                pokedNow = true;
-                this.wasFingerPoking = true;
-                this.triggerPoiTeleport(hitPoi.poi);
-            } else if (poke.released) {
+                if (poke.pressed && !this.wasFingerPoking && (hitBtn || hitPoi)) {
+                    pokedNow = true;
+                    this.wasFingerPoking = true;
+                    this.playPokeClick();
+                    if (hitBtn) hitBtn.onClick();
+                    else if (hitPoi) this.triggerPoiTeleport(hitPoi.poi);
+                } else if (poke.released) {
+                    this.wasFingerPoking = false;
+                }
+            } else {
                 this.wasFingerPoking = false;
             }
+
+            if (!poke && rightSource) {
+                const rayOrigin = getScaledRayOrigin(rightSource, this.cameraEntity, tmpRayOrigin);
+                const hit = this.intersectMapPlane(rayOrigin, rightSource.getDirection(), w, h);
+                if (hit) {
+                    pointingAtMap = true;
+                    this.cursorX = hit.canvasX;
+                    this.cursorY = hit.canvasY;
+                    const hitBtn = this.findButtonAt(hit.canvasX, hit.canvasY);
+                    const hitPoi = hitBtn ? null : this.findPoiAt(hit.canvasX, hit.canvasY);
+                    this.hoveredButtonId = hitBtn?.id ?? null;
+                    this.hoveredPoiId = hitPoi?.poi.id ?? null;
+                    parseCssToColor(parseAccent(this.observer.get('theme.primaryColor')), tmpLaserColor);
+                    this.app.drawLine(rayOrigin, hit.worldPoint, tmpLaserColor, false, this.layer ?? undefined);
+                }
+            }
+
+            const triggerBtn = rightSource?.gamepad?.buttons?.[0];
+            const triggerHeld = !!rightSource?.selecting || (!!triggerBtn && (triggerBtn.pressed || triggerBtn.value > 0.5));
+            if (!pokedNow && !poke && pointingAtMap && triggerHeld && !this.wasTriggerHeld) {
+                if (this.hoveredButtonId) {
+                    const hitBtn = this.buttonHitboxes.find(b => b.id === this.hoveredButtonId);
+                    if (hitBtn) hitBtn.onClick();
+                } else if (this.hoveredPoiId) {
+                    const hitPoi = this.poiHitboxes.find(p => p.poi.id === this.hoveredPoiId);
+                    if (hitPoi) this.triggerPoiTeleport(hitPoi.poi);
+                }
+            }
+            this.wasTriggerHeld = triggerHeld;
         } else {
+            this.wasTriggerHeld = false;
             this.wasFingerPoking = false;
         }
 
-        if (!poke && rightSource) {
-            const rayOrigin = getScaledRayOrigin(rightSource, this.cameraEntity, new Vec3());
-            const hit = this.intersectMapPlane(rayOrigin, rightSource.getDirection(), w);
-            if (hit) {
-                pointingAtMap = true;
-                this.cursorX = hit.canvasX;
-                this.cursorY = hit.canvasY;
-                const hitPoi = this.findPoiAt(hit.canvasX, hit.canvasY);
-                this.hoveredPoiId = hitPoi?.poi.id ?? null;
-                parseCssToColor(parseAccent(this.observer.get('theme.primaryColor')), tmpLaserColor);
-                this.app.drawLine(rayOrigin, hit.worldPoint, tmpLaserColor, false, this.layer ?? undefined);
-            }
-        }
-
-        const triggerBtn = rightSource?.gamepad?.buttons?.[0];
-        const triggerHeld = !!rightSource?.selecting || (!!triggerBtn && (triggerBtn.pressed || triggerBtn.value > 0.5));
-        if (!pokedNow && !poke && pointingAtMap && triggerHeld && !this.wasTriggerHeld && this.hoveredPoiId) {
-            const hitPoi = this.poiHitboxes.find(h => h.poi.id === this.hoveredPoiId);
-            if (hitPoi) this.triggerPoiTeleport(hitPoi.poi);
-        }
-        this.wasTriggerHeld = triggerHeld;
-
         const now = performance.now();
-        const hoverChanged = prevHoveredPoiId !== this.hoveredPoiId;
-        const intervalMs = this.captureState === 'building' ? 50 : (pointingAtMap ? 33 : 66);
-        if ((hoverChanged || now - this.lastDrawTime >= intervalMs) && this.ctx && this.hudTexture) {
+        const hoverChanged = prevHoveredPoiId !== this.hoveredPoiId || prevHoveredButtonId !== this.hoveredButtonId;
+        const intervalMs = this.captureState === 'building' ? 50 : ((pointingAtMap || this.followPlayer) ? 33 : 66);
+        if ((this.forceRedraw || hoverChanged || now - this.lastDrawTime >= intervalMs) && this.ctx && this.hudTexture) {
+            this.forceRedraw = false;
             this.lastDrawTime = now;
-            this.renderHud(this.ctx, tmpHeadPos, tmpFlatFwd, metersPerSceneUnit);
+            const liveViewport = this.computeViewport(tmpHeadPos);
+            this.syncPhotoUvTransform(liveViewport);
+            this.renderHud(this.ctx, tmpHeadPos, tmpFlatFwd, metersPerSceneUnit, liveViewport);
             this.hudTexture.upload();
         }
 
         return pointingAtMap;
+    }
+
+    private computeViewport(headPos: Vec3): MapViewport {
+        const zoom = MAP_ZOOM_LEVELS[this.zoomIndex] ?? 1;
+        const viewSize = 1 / zoom;
+        if (this.followPlayer) {
+            const spanX = Math.max(1e-5, this.mapMaxX - this.mapMinX);
+            const spanZ = Math.max(1e-5, this.mapMaxZ - this.mapMinZ);
+            const playerU = (headPos.x - this.mapMinX) / spanX;
+            const playerV = (headPos.z - this.mapMinZ) / spanZ;
+            return {
+                zoom,
+                viewSize,
+                uMin: playerU - viewSize * 0.5,
+                vMin: playerV - viewSize * 0.5
+            };
+        }
+        return {
+            zoom,
+            viewSize,
+            uMin: 0.5 - viewSize * 0.5,
+            vMin: 0.5 - viewSize * 0.5
+        };
+    }
+
+    /**
+     * Sync GPU emissiveMapTiling / Offset on the frozen top-down photo quad so zooming and
+     * GTA player-centered scrolling run at full sharpness with zero extra render passes.
+     * Accounts for PlayCanvas StandardMaterial's `uniform1[2] = 1 - tiling.y - offset.y`.
+     *
+     * @param vp - Active normalized map viewport.
+     */
+    private syncPhotoUvTransform(vp: MapViewport) {
+        if (!this.photoMaterial) return;
+        const isWebGPU = this.app.graphicsDevice.isWebGPU;
+        const tileX = vp.viewSize;
+        const offX = vp.uMin;
+        const tileY = isWebGPU ? vp.viewSize : -vp.viewSize;
+        const offY = isWebGPU ? (1 - vp.viewSize - vp.vMin) : (vp.viewSize + vp.vMin);
+
+        if (
+            Math.abs(tileX - this.lastUvTileX) < 1e-4 &&
+            Math.abs(tileY - this.lastUvTileY) < 1e-4 &&
+            Math.abs(offX - this.lastUvOffX) < 1e-4 &&
+            Math.abs(offY - this.lastUvOffY) < 1e-4
+        ) {
+            return;
+        }
+        this.lastUvTileX = tileX;
+        this.lastUvTileY = tileY;
+        this.lastUvOffX = offX;
+        this.lastUvOffY = offY;
+
+        this.photoMaterial.emissiveMapTiling.set(tileX, tileY);
+        this.photoMaterial.emissiveMapOffset.set(offX, offY);
+        this.photoMaterial.update();
+    }
+
+    private playPokeClick() {
+        try {
+            const AudioCtor = window.AudioContext ||
+                (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+            if (!AudioCtor) return;
+            if (!this.pokeAudioCtx) {
+                this.pokeAudioCtx = new AudioCtor();
+            }
+            const ctx = this.pokeAudioCtx;
+            if (ctx.state === 'suspended') {
+                ctx.resume().catch(() => {});
+            }
+            const now = ctx.currentTime;
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'triangle';
+            osc.frequency.setValueAtTime(920, now);
+            osc.frequency.exponentialRampToValueAtTime(420, now + 0.018);
+            gain.gain.setValueAtTime(0.065, now);
+            gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.022);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(now);
+            osc.stop(now + 0.024);
+        } catch {
+            // Ignore when Web Audio is unavailable.
+        }
+    }
+
+    private findButtonAt(canvasX: number, canvasY: number): MapButtonHitbox | null {
+        for (let i = this.buttonHitboxes.length - 1; i >= 0; i--) {
+            const b = this.buttonHitboxes[i];
+            if (canvasX >= b.x && canvasX <= b.x + b.w && canvasY >= b.y && canvasY <= b.y + b.h) {
+                return b;
+            }
+        }
+        return null;
     }
 
     private triggerPoiTeleport(poi: XrPoiTarget) {
@@ -779,6 +1073,14 @@ export class XrLookDownMap {
     }
 
     private findPoiAt(canvasX: number, canvasY: number): MapPoiHitbox | null {
+        if (
+            canvasX < MAP_PLOT_LEFT ||
+            canvasX > MAP_PLOT_LEFT + MAP_PLOT_INNER ||
+            canvasY < MAP_PLOT_TOP ||
+            canvasY > MAP_PLOT_TOP + MAP_PLOT_INNER
+        ) {
+            return null;
+        }
         let best: MapPoiHitbox | null = null;
         let bestDist = POI_HIT_RADIUS_PX;
         for (const item of this.poiHitboxes) {
@@ -794,6 +1096,7 @@ export class XrLookDownMap {
     private checkFingerPoke(
         rightSource: XrInputSource | null,
         widthUnits: number,
+        heightUnits: number,
         rigScale: number
     ): { canvasX: number; canvasY: number; pressed: boolean; released: boolean } | null {
         if (!rightSource?.hand || !rightSource.hand.tracking || !this.rootEntity) return null;
@@ -805,15 +1108,16 @@ export class XrLookDownMap {
         tmpInvMat.copy(this.rootEntity.getWorldTransform()).invert();
         tmpInvMat.transformPoint(tipPos, tmpTipLocal);
 
-        const half = widthUnits * 0.5;
-        if (Math.abs(tmpTipLocal.x) > half || Math.abs(tmpTipLocal.y) > half) return null;
+        const halfW = widthUnits * 0.5;
+        const halfH = heightUnits * 0.5;
+        if (Math.abs(tmpTipLocal.x) > halfW || Math.abs(tmpTipLocal.y) > halfH) return null;
 
         const zMeters = tmpTipLocal.z / Math.max(1e-4, rigScale);
         if (zMeters > POKE_HOVER_MAX_Z || zMeters < POKE_MIN_Z) return null;
 
         return {
-            canvasX: ((tmpTipLocal.x / widthUnits) + 0.5) * MAP_CANVAS_SIZE,
-            canvasY: (0.5 - (tmpTipLocal.y / widthUnits)) * MAP_CANVAS_SIZE,
+            canvasX: ((tmpTipLocal.x / widthUnits) + 0.5) * MAP_CANVAS_W,
+            canvasY: (0.5 - (tmpTipLocal.y / heightUnits)) * MAP_CANVAS_H,
             pressed: zMeters <= POKE_PRESS_Z,
             released: zMeters >= POKE_RELEASE_Z
         };
@@ -822,7 +1126,8 @@ export class XrLookDownMap {
     private intersectMapPlane(
         rayOrigin: Vec3,
         rayDir: Vec3,
-        widthUnits: number
+        widthUnits: number,
+        heightUnits: number
     ): { canvasX: number; canvasY: number; worldPoint: Vec3 } | null {
         if (!this.rootEntity) return null;
         tmpInvMat.copy(this.rootEntity.getWorldTransform()).invert();
@@ -836,81 +1141,193 @@ export class XrLookDownMap {
 
         const localX = tmpRayOriginLocal.x + tmpRayDirLocal.x * t;
         const localY = tmpRayOriginLocal.y + tmpRayDirLocal.y * t;
-        const half = widthUnits * 0.5;
-        if (Math.abs(localX) > half || Math.abs(localY) > half) return null;
+        const halfW = widthUnits * 0.5;
+        const halfH = heightUnits * 0.5;
+        if (Math.abs(localX) > halfW || Math.abs(localY) > halfH) return null;
 
         tmpHitWorld.copy(rayOrigin).add(rayDir.clone().mulScalar(t));
         return {
-            canvasX: ((localX / widthUnits) + 0.5) * MAP_CANVAS_SIZE,
-            canvasY: (0.5 - (localY / widthUnits)) * MAP_CANVAS_SIZE,
+            canvasX: ((localX / widthUnits) + 0.5) * MAP_CANVAS_W,
+            canvasY: (0.5 - (localY / heightUnits)) * MAP_CANVAS_H,
             worldPoint: tmpHitWorld
         };
     }
 
-    private worldToMap(wx: number, wz: number): { x: number; y: number } {
+    private worldToMap(wx: number, wz: number, vp: MapViewport): { x: number; y: number } {
         const u = (wx - this.mapMinX) / Math.max(1e-5, this.mapMaxX - this.mapMinX);
         const v = (wz - this.mapMinZ) / Math.max(1e-5, this.mapMaxZ - this.mapMinZ);
         return {
-            x: MAP_PLOT_LEFT + Math.max(0, Math.min(1, u)) * MAP_PLOT_INNER,
-            y: MAP_PLOT_TOP + Math.max(0, Math.min(1, v)) * MAP_PLOT_INNER
+            x: MAP_PLOT_LEFT + ((u - vp.uMin) / vp.viewSize) * MAP_PLOT_INNER,
+            y: MAP_PLOT_TOP + ((v - vp.vMin) / vp.viewSize) * MAP_PLOT_INNER
         };
+    }
+
+    private pickScaleBarStepMeters(visibleSpanMeters: number): number {
+        const target = visibleSpanMeters * 0.22;
+        let best: number = SCALE_BAR_STEPS_M[0];
+        for (const step of SCALE_BAR_STEPS_M) {
+            best = step;
+            if (step >= target) break;
+        }
+        return best;
+    }
+
+    private drawMapButton(
+        ctx: CanvasRenderingContext2D,
+        id: string,
+        x: number,
+        y: number,
+        w: number,
+        h: number,
+        label: string,
+        active: boolean,
+        accent: string,
+        fontSize: number,
+        onClick: () => void,
+        disabled = false
+    ) {
+        const hovered = !disabled && this.hoveredButtonId === id;
+        drawRoundedRect(ctx, x, y, w, h, 10);
+        if (disabled) {
+            ctx.fillStyle = '#24252b';
+        } else if (active) {
+            ctx.fillStyle = accent;
+        } else {
+            ctx.fillStyle = hovered ? PCUI_BG_HOVER : PCUI_BG_BTN;
+        }
+        ctx.fill();
+        ctx.lineWidth = hovered ? 2.5 : 1.5;
+        ctx.strokeStyle = hovered ? (active ? '#ffffff' : accent) : (active ? accent : PCUI_BORDER);
+        ctx.stroke();
+
+        ctx.font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+        ctx.fillStyle = disabled ? '#5d606c' : PCUI_TEXT_PRIMARY;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, x + w * 0.5, y + h * 0.5 + 1);
+
+        if (!disabled) {
+            this.buttonHitboxes.push({ id, x, y, w, h, onClick });
+        }
     }
 
     private renderHud(
         ctx: CanvasRenderingContext2D,
         headPos: Vec3,
         flatFwd: Vec3,
-        metersPerSceneUnit: number
+        metersPerSceneUnit: number,
+        vp: MapViewport
     ) {
         const lang = normalizeXrLang(this.observer.get('ui.language'));
         const accent = parseAccent(this.observer.get('theme.primaryColor'));
         const hasPhoto = this.captureState === 'done';
+        const meterUnit = xrText(lang, 'м', 'm', '米');
 
-        ctx.clearRect(0, 0, MAP_CANVAS_SIZE, MAP_CANVAS_SIZE);
+        this.buttonHitboxes = [];
+        ctx.clearRect(0, 0, MAP_CANVAS_W, MAP_CANVAS_H);
 
-        drawRoundedRect(ctx, 6, 6, MAP_CANVAS_SIZE - 12, MAP_CANVAS_SIZE - 12, 18);
+        drawRoundedRect(ctx, 6, 6, MAP_CANVAS_W - 12, MAP_CANVAS_H - 12, 18);
         ctx.fillStyle = PCUI_BG_DARKEST;
         ctx.fill();
         ctx.lineWidth = 3;
         ctx.strokeStyle = PCUI_BORDER;
         ctx.stroke();
 
+        // Top header bar.
         ctx.fillStyle = PCUI_BG_DARK;
-        ctx.fillRect(10, 10, MAP_CANVAS_SIZE - 20, 48);
+        ctx.fillRect(10, 10, MAP_CANVAS_W - 20, 46);
         ctx.fillStyle = accent;
-        ctx.fillRect(22, 22, 6, 24);
+        ctx.fillRect(22, 21, 6, 24);
 
-        ctx.font = '700 20px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.font = '700 19px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
         ctx.fillStyle = PCUI_TEXT_PRIMARY;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
-        ctx.fillText(xrText(lang, 'КАРТА МЕСТНОСТИ', 'FIELD MAP', '地形地图'), 38, 34);
+        ctx.fillText(xrText(lang, 'КАРТА МЕСТНОСТИ', 'FIELD MAP', '地形地图'), 38, 33);
 
-        const spanMeters = (this.mapMaxX - this.mapMinX) * metersPerSceneUnit;
-        ctx.font = '600 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        const totalSpanMeters = (this.mapMaxX - this.mapMinX) * metersPerSceneUnit;
+        const visibleSpanMeters = totalSpanMeters * vp.viewSize;
+        const spanText = visibleSpanMeters >= 10 ?
+            `${Math.round(visibleSpanMeters)} ${meterUnit}` :
+            `${visibleSpanMeters.toFixed(1)} ${meterUnit}`;
+        const headerInfoRight = this.pinnedOpen ? MAP_CANVAS_W - 70 : MAP_CANVAS_W - 22;
+        ctx.font = '600 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
         ctx.fillStyle = PCUI_TEXT_SECONDARY;
         ctx.textAlign = 'right';
-        ctx.fillText(`${spanMeters.toFixed(0)} ${xrText(lang, 'м', 'm', '米')}`, MAP_CANVAS_SIZE - 24, 34);
+        ctx.fillText(`${vp.zoom}× · ${spanText}`, headerInfoRight, 33);
 
-        if (hasPhoto) {
-            ctx.clearRect(MAP_PLOT_LEFT, MAP_PLOT_TOP, MAP_PLOT_INNER, MAP_PLOT_INNER);
-            ctx.fillStyle = 'rgba(16, 16, 18, 0.18)';
-            ctx.fillRect(MAP_PLOT_LEFT, MAP_PLOT_TOP, MAP_PLOT_INNER, MAP_PLOT_INNER);
-        } else {
-            ctx.fillStyle = '#181818';
-            ctx.fillRect(MAP_PLOT_LEFT, MAP_PLOT_TOP, MAP_PLOT_INNER, MAP_PLOT_INNER);
+        if (this.pinnedOpen) {
+            this.drawMapButton(
+                ctx,
+                'close',
+                MAP_CANVAS_W - 58,
+                15,
+                40,
+                36,
+                '✕',
+                false,
+                accent,
+                18,
+                () => this.closeFront()
+            );
         }
 
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
-        ctx.lineWidth = 1;
-        for (let i = 1; i < 6; i++) {
-            const p = (i / 6) * MAP_PLOT_INNER;
-            ctx.beginPath();
-            ctx.moveTo(MAP_PLOT_LEFT + p, MAP_PLOT_TOP);
-            ctx.lineTo(MAP_PLOT_LEFT + p, MAP_PLOT_TOP + MAP_PLOT_INNER);
-            ctx.moveTo(MAP_PLOT_LEFT, MAP_PLOT_TOP + p);
-            ctx.lineTo(MAP_PLOT_LEFT + MAP_PLOT_INNER, MAP_PLOT_TOP + p);
-            ctx.stroke();
+        // Map plot window: clear only the intersection with [0..1] map bounds so GTA follow
+        // near the model border never shows stretched clamp-to-edge pixels.
+        ctx.fillStyle = '#181818';
+        ctx.fillRect(MAP_PLOT_LEFT, MAP_PLOT_TOP, MAP_PLOT_INNER, MAP_PLOT_INNER);
+        if (hasPhoto) {
+            const imgLeft = MAP_PLOT_LEFT + ((0 - vp.uMin) / vp.viewSize) * MAP_PLOT_INNER;
+            const imgRight = MAP_PLOT_LEFT + ((1 - vp.uMin) / vp.viewSize) * MAP_PLOT_INNER;
+            const imgTop = MAP_PLOT_TOP + ((0 - vp.vMin) / vp.viewSize) * MAP_PLOT_INNER;
+            const imgBottom = MAP_PLOT_TOP + ((1 - vp.vMin) / vp.viewSize) * MAP_PLOT_INNER;
+            const clearX0 = Math.max(MAP_PLOT_LEFT, imgLeft);
+            const clearY0 = Math.max(MAP_PLOT_TOP, imgTop);
+            const clearX1 = Math.min(MAP_PLOT_LEFT + MAP_PLOT_INNER, imgRight);
+            const clearY1 = Math.min(MAP_PLOT_TOP + MAP_PLOT_INNER, imgBottom);
+            if (clearX1 > clearX0 && clearY1 > clearY0) {
+                ctx.clearRect(clearX0, clearY0, clearX1 - clearX0, clearY1 - clearY0);
+                ctx.fillStyle = 'rgba(16, 16, 18, 0.16)';
+                ctx.fillRect(clearX0, clearY0, clearX1 - clearX0, clearY1 - clearY0);
+            }
+        }
+
+        const scaleStepMeters = this.pickScaleBarStepMeters(visibleSpanMeters);
+        const gridStepUnits = scaleStepMeters / Math.max(1e-6, metersPerSceneUnit);
+
+        // Clipped plot region: world-anchored grid, trail, POIs, player marker, compass, scale bar.
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(MAP_PLOT_LEFT, MAP_PLOT_TOP, MAP_PLOT_INNER, MAP_PLOT_INNER);
+        ctx.clip();
+
+        // World-anchored metric grid (scrolls naturally under the player in GTA follow mode).
+        if (gridStepUnits > 1e-4) {
+            const spanX = Math.max(1e-5, this.mapMaxX - this.mapMinX);
+            const spanZ = Math.max(1e-5, this.mapMaxZ - this.mapMinZ);
+            const visMinX = this.mapMinX + vp.uMin * spanX;
+            const visMaxX = visMinX + vp.viewSize * spanX;
+            const visMinZ = this.mapMinZ + vp.vMin * spanZ;
+            const visMaxZ = visMinZ + vp.viewSize * spanZ;
+
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+            ctx.lineWidth = 1;
+            const startX = Math.ceil(visMinX / gridStepUnits) * gridStepUnits;
+            for (let gx = startX; gx <= visMaxX; gx += gridStepUnits) {
+                const px = this.worldToMap(gx, visMinZ, vp).x;
+                ctx.beginPath();
+                ctx.moveTo(px, MAP_PLOT_TOP);
+                ctx.lineTo(px, MAP_PLOT_TOP + MAP_PLOT_INNER);
+                ctx.stroke();
+            }
+            const startZ = Math.ceil(visMinZ / gridStepUnits) * gridStepUnits;
+            for (let gz = startZ; gz <= visMaxZ; gz += gridStepUnits) {
+                const py = this.worldToMap(visMinX, gz, vp).y;
+                ctx.beginPath();
+                ctx.moveTo(MAP_PLOT_LEFT, py);
+                ctx.lineTo(MAP_PLOT_LEFT + MAP_PLOT_INNER, py);
+                ctx.stroke();
+            }
         }
 
         if (!hasPhoto) {
@@ -973,13 +1390,172 @@ export class XrLookDownMap {
                 `${pct}%  ·  ${this.buildReadyCount} / ${this.buildTotalCount}` :
                 xrText(lang, 'Анализ структуры тайлов…', 'Inspecting tileset…', '正在分析瓦片结构…');
             ctx.fillText(detailText, cx, cy + 60);
+            this.poiHitboxes = [];
+        } else {
+            if (this.trail.length > 1) {
+                ctx.beginPath();
+                for (let i = 0; i < this.trail.length; i++) {
+                    const pt = this.worldToMap(this.trail[i].x, this.trail[i].z, vp);
+                    if (i === 0) ctx.moveTo(pt.x, pt.y);
+                    else ctx.lineTo(pt.x, pt.y);
+                }
+                ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+                ctx.lineWidth = 3;
+                ctx.stroke();
+            }
+
+            this.poiHitboxes = [];
+            try {
+                const raw = this.observer.get('poi.list');
+                const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+                if (Array.isArray(parsed)) {
+                    const visiblePois = parsed.filter((item: Record<string, unknown>) => item && item.visible !== false);
+                    const showTitles = visiblePois.length <= 10;
+                    for (let i = 0; i < visiblePois.length; i++) {
+                        const item = visiblePois[i] as {
+                            id?: unknown;
+                            position?: unknown;
+                            camera?: { position?: unknown; focus?: unknown };
+                            number?: unknown;
+                            color?: unknown;
+                            title?: unknown;
+                            description?: unknown;
+                        };
+                        const xz = parseWorldXZ(item.position);
+                        if (!xz) continue;
+                        const pt = this.worldToMap(xz.x, xz.z, vp);
+                        // Skip markers far outside the zoomed viewport.
+                        if (
+                            pt.x < MAP_PLOT_LEFT - 26 ||
+                            pt.x > MAP_PLOT_LEFT + MAP_PLOT_INNER + 26 ||
+                            pt.y < MAP_PLOT_TOP - 26 ||
+                            pt.y > MAP_PLOT_TOP + MAP_PLOT_INNER + 26
+                        ) {
+                            continue;
+                        }
+                        const pinColor = parsePoiColor(item.color, accent);
+                        const description = typeof item.description === 'string' ? item.description : '';
+                        const teleportPin = isTeleportPoi(pinColor, description);
+                        const num = Number(item.number) || i + 1;
+                        const numText = String(num);
+                        const title = typeof item.title === 'string' && item.title.trim() ? item.title.trim() : `POI ${num}`;
+                        const id = String(item.id ?? i);
+                        const camPos = parseVec3Like(item.camera?.position);
+                        const poiPos = parseVec3Like(item.position);
+                        const targetPos = poiPos ?? camPos;
+                        if (targetPos) {
+                            const lookAt = parseVec3Like(item.camera?.focus);
+                            this.poiHitboxes.push({
+                                poi: { id, label: `${num}. ${title}`, position: targetPos, lookAt },
+                                x: pt.x,
+                                y: pt.y,
+                                color: pinColor,
+                                numberText: numText,
+                                title
+                            });
+                        }
+
+                        const isHovered = this.hoveredPoiId === id;
+                        const radius = isHovered ? 16 : 12;
+
+                        if (isHovered) {
+                            ctx.beginPath();
+                            ctx.arc(pt.x, pt.y, 22, 0, Math.PI * 2);
+                            ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
+                            ctx.fill();
+                        }
+
+                        if (teleportPin) {
+                            const d = radius * 0.95;
+                            ctx.save();
+                            ctx.translate(pt.x, pt.y);
+                            ctx.rotate(Math.PI * 0.25);
+                            drawRoundedRect(ctx, -d, -d, d * 2, d * 2, 4);
+                            ctx.fillStyle = pinColor;
+                            ctx.fill();
+                            ctx.lineWidth = isHovered ? 3.5 : 2.5;
+                            ctx.strokeStyle = '#ffffff';
+                            ctx.stroke();
+                            ctx.restore();
+
+                            ctx.fillStyle = '#ffffff';
+                            ctx.beginPath();
+                            ctx.moveTo(pt.x, pt.y - 6);
+                            ctx.lineTo(pt.x + 5, pt.y + 3);
+                            ctx.lineTo(pt.x - 5, pt.y + 3);
+                            ctx.closePath();
+                            ctx.fill();
+                        } else {
+                            ctx.beginPath();
+                            ctx.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
+                            ctx.fillStyle = pinColor;
+                            ctx.fill();
+                            ctx.lineWidth = isHovered ? 3.5 : 2.5;
+                            ctx.strokeStyle = '#ffffff';
+                            ctx.stroke();
+
+                            ctx.font = `700 ${isHovered ? 15 : 13}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+                            ctx.fillStyle = '#ffffff';
+                            ctx.textAlign = 'center';
+                            ctx.textBaseline = 'middle';
+                            ctx.fillText(numText, pt.x, pt.y + 1);
+                        }
+
+                        if ((showTitles || isHovered) && title) {
+                            const shortTitle = title.length > 18 ? `${title.slice(0, 17)}…` : title;
+                            const labelText = isHovered ? `${shortTitle} · ${xrText(lang, 'Телепорт', 'Go', '传送')}` : shortTitle;
+                            ctx.font = `${isHovered ? '700' : '600'} 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+                            const tw = ctx.measureText(labelText).width + 12;
+                            const tx = Math.min(MAP_PLOT_LEFT + MAP_PLOT_INNER - tw - 4, pt.x + radius + 5);
+                            const ty = pt.y - 11;
+                            drawRoundedRect(ctx, tx, ty, tw, 22, 6);
+                            ctx.fillStyle = isHovered ? accent : 'rgba(24, 24, 26, 0.84)';
+                            ctx.fill();
+                            ctx.fillStyle = '#ffffff';
+                            ctx.textAlign = 'left';
+                            ctx.fillText(labelText, tx + 6, pt.y + 1);
+                        }
+                    }
+                }
+            } catch {
+                // Ignore malformed POI list.
+            }
+
+            // Player position & view cone (locked dead-center in GTA follow mode).
+            const player = this.worldToMap(headPos.x, headPos.z, vp);
+            const angle = Math.atan2(flatFwd.z, flatFwd.x);
+
+            ctx.save();
+            ctx.translate(player.x, player.y);
+            ctx.rotate(angle);
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.arc(0, 0, 44, -0.45, 0.45);
+            ctx.closePath();
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
+            ctx.fill();
+            ctx.restore();
+
+            if (this.followPlayer) {
+                // Subtle GTA-style center crosshair halo around player dot.
+                ctx.beginPath();
+                ctx.arc(player.x, player.y, 17, 0, Math.PI * 2);
+                ctx.lineWidth = 2;
+                ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+                ctx.stroke();
+            }
+
+            ctx.beginPath();
+            ctx.arc(player.x, player.y, 9, 0, Math.PI * 2);
+            ctx.fillStyle = accent;
+            ctx.fill();
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = '#ffffff';
+            ctx.stroke();
         }
 
-        ctx.strokeStyle = PCUI_BORDER;
-        ctx.lineWidth = 2;
-        ctx.strokeRect(MAP_PLOT_LEFT, MAP_PLOT_TOP, MAP_PLOT_INNER, MAP_PLOT_INNER);
-
-        ctx.font = '700 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        // Compass badges.
+        ctx.font = '700 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         const compassPoints: Array<[string, number, number]> = [
@@ -997,154 +1573,161 @@ export class XrLookDownMap {
             ctx.fillText(label, cx, cy + 1);
         }
 
-        if (!hasPhoto) {
-            this.poiHitboxes = [];
-            return;
-        }
-
-        if (this.trail.length > 1) {
-            ctx.beginPath();
-            for (let i = 0; i < this.trail.length; i++) {
-                const pt = this.worldToMap(this.trail[i].x, this.trail[i].z);
-                if (i === 0) ctx.moveTo(pt.x, pt.y);
-                else ctx.lineTo(pt.x, pt.y);
-            }
-            ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
-            ctx.lineWidth = 3;
-            ctx.stroke();
-        }
-
-        this.poiHitboxes = [];
-        try {
-            const raw = this.observer.get('poi.list');
-            const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-            if (Array.isArray(parsed)) {
-                const visiblePois = parsed.filter((item: Record<string, unknown>) => item && item.visible !== false);
-                const showTitles = visiblePois.length <= 10;
-                for (let i = 0; i < visiblePois.length; i++) {
-                    const item = visiblePois[i] as {
-                        id?: unknown;
-                        position?: unknown;
-                        camera?: { position?: unknown; focus?: unknown };
-                        number?: unknown;
-                        color?: unknown;
-                        title?: unknown;
-                        description?: unknown;
-                    };
-                    const xz = parseWorldXZ(item.position);
-                    if (!xz) continue;
-                    const pt = this.worldToMap(xz.x, xz.z);
-                    const pinColor = parsePoiColor(item.color, accent);
-                    const description = typeof item.description === 'string' ? item.description : '';
-                    const teleportPin = isTeleportPoi(pinColor, description);
-                    const num = Number(item.number) || i + 1;
-                    const numText = String(num);
-                    const title = typeof item.title === 'string' && item.title.trim() ? item.title.trim() : `POI ${num}`;
-                    const id = String(item.id ?? i);
-                    const camPos = parseVec3Like(item.camera?.position);
-                    const poiPos = parseVec3Like(item.position);
-                    // Prefer the ground marker position (`item.position`) over the elevated orbital camera.
-                    const targetPos = poiPos ?? camPos;
-                    if (targetPos) {
-                        const lookAt = parseVec3Like(item.camera?.focus);
-                        this.poiHitboxes.push({
-                            poi: { id, label: `${num}. ${title}`, position: targetPos, lookAt },
-                            x: pt.x,
-                            y: pt.y,
-                            color: pinColor,
-                            numberText: numText,
-                            title
-                        });
-                    }
-
-                    const isHovered = this.hoveredPoiId === id;
-                    const radius = isHovered ? 16 : 12;
-
-                    if (isHovered) {
-                        ctx.beginPath();
-                        ctx.arc(pt.x, pt.y, 22, 0, Math.PI * 2);
-                        ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
-                        ctx.fill();
-                    }
-
-                    if (teleportPin) {
-                        // Purple teleport POI: diamond marker with upward arrow.
-                        const d = radius * 0.95;
-                        ctx.save();
-                        ctx.translate(pt.x, pt.y);
-                        ctx.rotate(Math.PI * 0.25);
-                        drawRoundedRect(ctx, -d, -d, d * 2, d * 2, 4);
-                        ctx.fillStyle = pinColor;
-                        ctx.fill();
-                        ctx.lineWidth = isHovered ? 3.5 : 2.5;
-                        ctx.strokeStyle = '#ffffff';
-                        ctx.stroke();
-                        ctx.restore();
-
-                        ctx.fillStyle = '#ffffff';
-                        ctx.beginPath();
-                        ctx.moveTo(pt.x, pt.y - 6);
-                        ctx.lineTo(pt.x + 5, pt.y + 3);
-                        ctx.lineTo(pt.x - 5, pt.y + 3);
-                        ctx.closePath();
-                        ctx.fill();
-                    } else {
-                        ctx.beginPath();
-                        ctx.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
-                        ctx.fillStyle = pinColor;
-                        ctx.fill();
-                        ctx.lineWidth = isHovered ? 3.5 : 2.5;
-                        ctx.strokeStyle = '#ffffff';
-                        ctx.stroke();
-
-                        ctx.font = `700 ${isHovered ? 15 : 13}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
-                        ctx.fillStyle = '#ffffff';
-                        ctx.textAlign = 'center';
-                        ctx.textBaseline = 'middle';
-                        ctx.fillText(numText, pt.x, pt.y + 1);
-                    }
-
-                    if ((showTitles || isHovered) && title) {
-                        const shortTitle = title.length > 18 ? `${title.slice(0, 17)}…` : title;
-                        const labelText = isHovered ? `${shortTitle} · ${xrText(lang, 'Телепорт', 'Go', '传送')}` : shortTitle;
-                        ctx.font = `${isHovered ? '700' : '600'} 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
-                        const tw = ctx.measureText(labelText).width + 12;
-                        const tx = Math.min(MAP_PLOT_LEFT + MAP_PLOT_INNER - tw - 4, pt.x + radius + 5);
-                        const ty = pt.y - 11;
-                        drawRoundedRect(ctx, tx, ty, tw, 22, 6);
-                        ctx.fillStyle = isHovered ? accent : 'rgba(24, 24, 26, 0.84)';
-                        ctx.fill();
-                        ctx.fillStyle = '#ffffff';
-                        ctx.textAlign = 'left';
-                        ctx.fillText(labelText, tx + 6, pt.y + 1);
-                    }
-                }
-            }
-        } catch {
-            // Ignore malformed POI list.
-        }
-
-        const player = this.worldToMap(headPos.x, headPos.z);
-        const angle = Math.atan2(flatFwd.z, flatFwd.x);
-
-        ctx.save();
-        ctx.translate(player.x, player.y);
-        ctx.rotate(angle);
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.arc(0, 0, 44, -0.45, 0.45);
-        ctx.closePath();
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
+        // Cartographic Scale Bar (bottom-left of map plot).
+        const scalePx = Math.max(40, Math.min(200, (scaleStepMeters / Math.max(1e-4, visibleSpanMeters)) * MAP_PLOT_INNER));
+        const scaleLabel = scaleStepMeters >= 1 ?
+            `${scaleStepMeters} ${meterUnit}` :
+            `${scaleStepMeters.toFixed(scaleStepMeters < 0.5 ? 2 : 1)} ${meterUnit}`;
+        const pillW = Math.max(scalePx + 24, 92);
+        const pillH = 38;
+        const pillX = MAP_PLOT_LEFT + 12;
+        const pillY = MAP_PLOT_TOP + MAP_PLOT_INNER - pillH - 12;
+        drawRoundedRect(ctx, pillX, pillY, pillW, pillH, 8);
+        ctx.fillStyle = 'rgba(18, 19, 22, 0.84)';
         ctx.fill();
-        ctx.restore();
-
-        ctx.beginPath();
-        ctx.arc(player.x, player.y, 9, 0, Math.PI * 2);
-        ctx.fillStyle = accent;
-        ctx.fill();
-        ctx.lineWidth = 3;
-        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
         ctx.stroke();
+
+        const barX0 = pillX + (pillW - scalePx) * 0.5;
+        const barX1 = barX0 + scalePx;
+        const barY = pillY + pillH - 10;
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(barX0, barY - 6);
+        ctx.lineTo(barX0, barY);
+        ctx.lineTo(barX1, barY);
+        ctx.lineTo(barX1, barY - 6);
+        ctx.stroke();
+
+        ctx.font = '700 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = '#ffffff';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(scaleLabel, pillX + pillW * 0.5, pillY + 13);
+
+        ctx.restore(); // end map plot clip
+
+        // Map plot border.
+        ctx.strokeStyle = PCUI_BORDER;
+        ctx.lineWidth = 2;
+        ctx.strokeRect(MAP_PLOT_LEFT, MAP_PLOT_TOP, MAP_PLOT_INNER, MAP_PLOT_INNER);
+
+        // Bottom control bar: [ - ] [ 2× ] [ + ]   [ ◎ На мне ]   [ ↓ Взгляд ]
+        const barTop = MAP_PLOT_TOP + MAP_PLOT_INNER + 14;
+        const btnH = 62;
+        let bx = 20;
+
+        this.drawMapButton(
+            ctx,
+            'zoom-out',
+            bx,
+            barTop,
+            64,
+            btnH,
+            '−',
+            false,
+            accent,
+            26,
+            () => {
+                if (this.zoomIndex > 0) {
+                    this.zoomIndex--;
+                    this.forceRedraw = true;
+                }
+            },
+            this.zoomIndex === 0
+        );
+        bx += 72;
+
+        this.drawMapButton(
+            ctx,
+            'zoom-reset',
+            bx,
+            barTop,
+            74,
+            btnH,
+            `${vp.zoom}×`,
+            this.zoomIndex > 0,
+            accent,
+            19,
+            () => {
+                if (this.zoomIndex > 0) {
+                    this.zoomIndex = 0;
+                    this.followPlayer = false;
+                } else {
+                    this.zoomIndex = 1;
+                    this.followPlayer = true;
+                }
+                this.forceRedraw = true;
+            }
+        );
+        bx += 82;
+
+        this.drawMapButton(
+            ctx,
+            'zoom-in',
+            bx,
+            barTop,
+            64,
+            btnH,
+            '+',
+            false,
+            accent,
+            26,
+            () => {
+                if (this.zoomIndex < MAP_ZOOM_LEVELS.length - 1) {
+                    if (this.zoomIndex === 0) {
+                        this.followPlayer = true;
+                    }
+                    this.zoomIndex++;
+                    this.forceRedraw = true;
+                }
+            },
+            this.zoomIndex >= MAP_ZOOM_LEVELS.length - 1
+        );
+        bx += 76;
+
+        this.drawMapButton(
+            ctx,
+            'follow',
+            bx,
+            barTop,
+            194,
+            btnH,
+            xrText(lang, '◎ На мне', '◎ Follow Me', '◎ 跟随我'),
+            this.followPlayer,
+            accent,
+            17,
+            () => {
+                this.followPlayer = !this.followPlayer;
+                if (this.followPlayer && this.zoomIndex === 0) {
+                    this.zoomIndex = 1;
+                } else if (!this.followPlayer) {
+                    this.zoomIndex = 0;
+                }
+                this.forceRedraw = true;
+            }
+        );
+        bx += 206;
+
+        this.drawMapButton(
+            ctx,
+            'lookdown',
+            bx,
+            barTop,
+            MAP_CANVAS_W - 20 - bx,
+            btnH,
+            xrText(lang, '↓ Взгляд', '↓ Look Down', '↓ 低头显示'),
+            this.enabled,
+            accent,
+            16,
+            () => {
+                this.enabled = !this.enabled;
+                this.onAutoShowChanged?.(this.enabled);
+                this.forceRedraw = true;
+            }
+        );
 
         // Draw pointer cursor dot when aiming/poking the map.
         if (this.cursorX >= 0 && this.cursorY >= 0) {
@@ -1163,6 +1746,10 @@ export class XrLookDownMap {
         this.disposed = true;
         this.unbindCaptureHooks();
         this.restoreTempTileVisibility();
+        if (this.pokeAudioCtx) {
+            this.pokeAudioCtx.close().catch(() => {});
+            this.pokeAudioCtx = null;
+        }
         if (!this.initialized) return;
 
         this.orthoCamEntity?.destroy();

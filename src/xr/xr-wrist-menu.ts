@@ -54,7 +54,8 @@ type XrWristMenuOptions = {
     onFinishMarkup: () => void;
     onUndoMarkup: () => void;
     isMapEnabled: () => boolean;
-    onToggleMap: () => void;
+    isMapOpen: () => boolean;
+    onToggleMap: () => boolean;
     isMrTabletop: () => boolean;
     isGalleryWall?: () => boolean;
     onSetMrTabletop: (tabletop: boolean) => void;
@@ -85,6 +86,7 @@ type MenuStateSnapshot = {
     markupColor: string;
     markupDraftCount: number;
     mapEnabled: boolean;
+    mapOpen: boolean;
     isTileset: boolean;
     showLodStrip: boolean;
     tileStats: { loading: number; queued: number; failed: number; depthCounts: number[] };
@@ -1232,7 +1234,8 @@ export class XrWristMenu {
         tmpMenuNormal.normalize();
         this.lastHandFacingDot = tmpMenuNormal.dot(tmpToHead);
 
-        // Offset inward toward chest center (clear of fingers/thumbstick) and slightly up.
+        // Offset inward toward chest center (clear of palm/thumb), slightly up, and slightly
+        // closer to the eyes so the palm never occludes the first two quick-action tiles.
         tmpRight.cross(tmpRigUp, tmpToHead);
         if (tmpRight.lengthSq() < 1e-6) {
             tmpRight.set(1, 0, 0);
@@ -1240,10 +1243,12 @@ export class XrWristMenu {
             tmpRight.normalize();
         }
         const inwardSign = isRightSide ? -1 : 1;
-        const inwardMeters = leftSource.hand ? 0.135 : 0.14;
-        const upMeters = leftSource.hand ? 0.03 : 0.035;
+        const inwardMeters = leftSource.hand ? 0.168 : 0.155;
+        const upMeters = leftSource.hand ? 0.055 : 0.045;
+        const towardHeadMeters = leftSource.hand ? 0.032 : 0.02;
         tmpMenuPos.addScaled(tmpRight, inwardSign * inwardMeters * rigScale);
         tmpMenuPos.addScaled(tmpRigUp, upMeters * rigScale);
+        tmpMenuPos.addScaled(tmpToHead, towardHeadMeters * rigScale);
 
         // Upright horizon-locked billboard facing smoothly into the user's eyes.
         tmpToHead.copy(tmpHeadPos).sub(tmpMenuPos);
@@ -1557,6 +1562,7 @@ export class XrWristMenu {
             markupColor: String(obs.get('poi.drawColor') || DEFAULT_MARKUP_COLOR),
             markupDraftCount: this.opts.getMarkupDraftCount(),
             mapEnabled: this.opts.isMapEnabled(),
+            mapOpen: this.opts.isMapOpen(),
             isTileset: Boolean(obs.get('scene.isTileset')),
             showLodStrip: this.showLodStrip,
             tileStats,
@@ -1814,8 +1820,14 @@ export class XrWristMenu {
                 id: 'qt-map',
                 icon: 'map',
                 label: tr('Карта', 'Map', '地图'),
-                active: s.mapEnabled,
-                onClick: () => this.opts.onToggleMap()
+                active: s.mapOpen,
+                statusDot: s.mapEnabled && !s.mapOpen,
+                onClick: () => {
+                    const opened = this.opts.onToggleMap();
+                    if (opened && !this.pinned) {
+                        this.closeMenu();
+                    }
+                }
             },
             {
                 id: 'qt-markup',

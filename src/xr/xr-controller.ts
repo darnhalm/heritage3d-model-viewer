@@ -329,12 +329,21 @@ export class XrSessionController {
                 onUndoLast: () => {}
             }
         );
+        const persistPrefs = () => {
+            saveXrPrefsCookie(this.opts.observer, {
+                heightOffset: this.heightOffsetMeters,
+                mapEnabled: this.lookDownMap.active,
+                controllerTurnMode: this.controllerTurnMode,
+                handTurnMode: this.handTurnMode
+            });
+        };
         this.lookDownMap = new XrLookDownMap(
             opts.app,
             opts.observer,
             opts.camera,
             opts.getOverviewState,
-            poi => this.jumpToPoi(poi)
+            poi => this.jumpToPoi(poi),
+            () => persistPrefs()
         );
         this.poiTour = new XrPoiTour(
             opts.app,
@@ -348,14 +357,6 @@ export class XrSessionController {
         this.lookDownMap.setActive(restoredPrefs.mapEnabled);
         this.controllerTurnMode = restoredPrefs.controllerTurnMode;
         this.handTurnMode = restoredPrefs.handTurnMode;
-        const persistPrefs = () => {
-            saveXrPrefsCookie(this.opts.observer, {
-                heightOffset: this.heightOffsetMeters,
-                mapEnabled: this.lookDownMap.active,
-                controllerTurnMode: this.controllerTurnMode,
-                handTurnMode: this.handTurnMode
-            });
-        };
         this.xrPrefObserverHandle = opts.observer.on('*:set', (path: string) => {
             if (path === 'xr.turnMode' && !this.syncingTurnMode) {
                 const mode = this.opts.observer.get('xr.turnMode') === 'snap' ? 'snap' : 'smooth';
@@ -416,9 +417,15 @@ export class XrSessionController {
             onFinishMarkup: () => this.markup.finishDraft(),
             onUndoMarkup: () => this.markup.undo(),
             isMapEnabled: () => this.lookDownMap.active,
+            isMapOpen: () => this.lookDownMap.isOpenInFront,
             onToggleMap: () => {
-                this.lookDownMap.setActive(!this.lookDownMap.active);
-                persistPrefs();
+                const rigScale = Math.max(1e-4, this.opts.vrOrigin.getLocalScale().x);
+                const opened = this.lookDownMap.toggleOpenInFront(rigScale);
+                if (opened && !this.lookDownMap.active) {
+                    this.lookDownMap.setActive(true);
+                    persistPrefs();
+                }
+                return opened;
             },
             isMrTabletop: () => this.mrTabletop,
             isGalleryWall: () => this.galleryWall.isActive,
@@ -1445,9 +1452,10 @@ export class XrSessionController {
             surfaceProbe
         );
 
-        // 2d. Indiana Jones-style look-down field map in VR (interactive POI teleport; hidden in Gallery Wall mode).
+        // 2d. Interactive VR field map (instant front-open tablet + Indiana Jones look-down).
         const pointingAtMap = this.lookDownMap.update(
-            this.activeMode === 'vr' && !isGalleryWall && !pointingAtMenu && !pointingAtHelp && !markupActive,
+            this.activeMode === 'vr' && !isGalleryWall,
+            !pointingAtMenu && !pointingAtHelp && !markupActive,
             dominantSource,
             metersPerSceneUnit,
             rigScale,
