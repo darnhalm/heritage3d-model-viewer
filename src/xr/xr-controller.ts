@@ -748,10 +748,11 @@ export class XrSessionController {
         try {
             const supported = xr.supportedFrameRates;
             if (!supported || supported.length === 0) return;
-            const desired = Number(this.opts.observer.get('xr.frameRate')) === 90 ? 90 : 72;
+            const rawDesired = Number(this.opts.observer.get('xr.frameRate'));
+            const desired = rawDesired === 120 ? 120 : (rawDesired === 90 ? 90 : 72);
             const target = supported.includes(desired) ?
                 desired :
-                (supported.includes(72) ? 72 : supported[0]);
+                (desired === 120 && supported.includes(90) ? 90 : (supported.includes(72) ? 72 : supported[0]));
             if (xr.frameRate !== target) {
                 xr.updateTargetFrameRate(target);
             }

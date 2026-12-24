@@ -151,7 +151,7 @@ export const loadXrPrefsCookie = (observer: Observer): XrExtraPrefs => {
         if (parsed.aa === 'standard' || parsed.aa === 'high') {
             observer.set('xr.antiAliasing', parsed.aa);
         }
-        if (parsed.fr === 72 || parsed.fr === 90) {
+        if (parsed.fr === 72 || parsed.fr === 90 || parsed.fr === 120) {
             observer.set('xr.frameRate', parsed.fr);
         }
         if (typeof parsed.ho === 'number' && Number.isFinite(parsed.ho)) {
@@ -190,7 +190,7 @@ export const saveXrPrefsCookie = (observer: Observer, extra: XrExtraPrefs) => {
             dh: observer.get('xr.dominantHand') === 'left' ? 'left' : 'right',
             hz: observer.get('xr.haze') !== false ? 1 : 0,
             aa: observer.get('xr.antiAliasing') === 'high' ? 'high' : 'standard',
-            fr: Number(observer.get('xr.frameRate')) === 90 ? 90 : 72
+            fr: Number(observer.get('xr.frameRate')) === 120 ? 120 : (Number(observer.get('xr.frameRate')) === 90 ? 90 : 72)
         };
         const encoded = encodeURIComponent(JSON.stringify(payload));
         if (encoded === lastSavedCookieValue) return;
