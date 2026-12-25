@@ -304,8 +304,8 @@ const CACHE_BYTES_MOBILE_MAX = 128 * 1024 * 1024;
  */
 const CACHE_BYTES_VR_MAX = 128 * 1024 * 1024;
 
-/** Потолок числа загруженных тайлов в VR (2× от мобильного, без давления на память Quest 3). */
-const VR_MAX_CACHED_TILES = 256;
+/** Потолок числа загруженных тайлов в VR (при жёстком лимите 128 МБ — чтобы мелкие глубокие GLB не вытесняли родителей). */
+const VR_MAX_CACHED_TILES = 512;
 
 /** Угловая скорость поворота головы (град/с), при которой временно придерживаются мелкие запросы. */
 const VR_FAST_TURN_DEG_PER_SEC = 55;
@@ -314,7 +314,7 @@ const VR_FAST_TURN_DEG_PER_SEC = 55;
 const VR_TURN_SETTLE_MS = 140;
 
 /** Потолок ожидающих заявок в VR, чтобы при обзоре больших сцен очередь не копила тысячи устаревших тайлов. */
-const VR_MAX_PENDING_REQUESTS = 96;
+const VR_MAX_PENDING_REQUESTS = 192;
 
 /** Через сколько кадров вне поля зрения снимать ожидающую VR-заявку (~0.35–0.4 с). */
 const VR_QUEUE_STALE_FRAMES = 30;
@@ -1732,6 +1732,24 @@ export class TileManager {
 
         // REPLACE: детей показываем только все разом. Иначе на месте недогруженного
         // ребёнка появится дыра — а родитель ещё на экране и закрывает её целиком.
+        // In VR on deep tilesets (10-14 levels), ensure all visible direct REPLACE children are
+        // loaded before recursing into ready siblings' deep grandchildren. Otherwise deep leaves
+        // (depth 11-13) fill the queue and starve the one missing shallow sibling (depth 5-7) that
+        // keeps the entire subtree stuck on a coarse parent blob.
+        if (this.xrFrustums.length > 0 && tile.contentUris.length > 0 && tile.state === TILE_READY &&
+            tile.depth >= this.minimumRenderableDepth && this.lodIsolate === null) {
+            let directBlocked = false;
+            const parentErr = Number.isFinite(tile.error) ? tile.error : 1e5;
+            for (const child of children) {
+                if (!this.ensureDirectReplaceChildReady(child, parentErr)) {
+                    directBlocked = true;
+                }
+            }
+            if (directBlocked) {
+                return this.selectSelf(tile, selection);
+            }
+        }
+
         const sub: Tile[] = [];
         let covered = true;
         for (const child of children) {
@@ -1760,6 +1778,69 @@ export class TileManager {
         // Ни дети, ни родитель не готовы — показываем то, что есть.
         selection.push(...sub);
         return false;
+    }
+
+    /**
+     * Check whether a direct child of a ready REPLACE parent in VR is either culled or ready to
+     * render, requesting only missing frontier children without diving into deep subtrees.
+     *
+     * @param child - Direct child (or transparent external/structural wrapper) of the REPLACE parent.
+     * @param parentError - Screen-space error of the blocked parent, propagated to prioritize unblocking.
+     * @returns `true` if this child does not block replacing the parent.
+     */
+    private ensureDirectReplaceChildReady(child: Tile, parentError: number): boolean {
+        if (!this.intersectsClipBox(child)) {
+            return true;
+        }
+        child.inFrustum = !child.obb || this.isSphereInFrustum(child.obb.sphere);
+        if (!child.inFrustum) {
+            this.keepLoadedRearWarm(child);
+            return true;
+        }
+        const distance = child.obb ? distanceToObb(child.obb, this.view.cameraPos) : 0;
+        if (this.interiorSphereRadius !== null && distance > this.interiorSphereRadius) {
+            return true;
+        }
+        child.lastUsedFrame = this.frame;
+        child.distance = distance;
+        child.central = this.isCentral(child);
+
+        if (child.externalTilesetUri && !child.externalRoot) {
+            const projErr = child.obb ? this.projectedError(child) : Infinity;
+            child.error = Math.max(projErr, parentError * 0.5);
+            if (child.state === TILE_UNLOADED) {
+                this.requestExternalTileset(child);
+            }
+            return false;
+        }
+        if (child.externalRoot) {
+            return this.ensureDirectReplaceChildReady(child.externalRoot, parentError);
+        }
+        if (child.implicit && !child.implicit.expanded) {
+            if (!this.interactive) {
+                this.expandImplicit(child);
+            }
+            return false;
+        }
+        if (child.contentUris.length > 0) {
+            if (child.state === TILE_READY) {
+                return true;
+            }
+            const projErr = child.obb ? this.projectedError(child) : Infinity;
+            child.error = Math.max(projErr, parentError * 0.5);
+            this.requestContent(child);
+            return false;
+        }
+        if (child.children.length === 0) {
+            return true;
+        }
+        let allReady = true;
+        for (const grandchild of child.children) {
+            if (!this.ensureDirectReplaceChildReady(grandchild, parentError)) {
+                allReady = false;
+            }
+        }
+        return allReady;
     }
 
     /**
@@ -2702,14 +2783,16 @@ export class TileManager {
         if (isVr) {
             const camPos = this.view.cameraPos;
             candidates.sort((a, b) => {
-                // Keep coarse structural overview tiles longest so turning never shows voids.
-                const coarseA = a.depth <= 3 ? 1 : 0;
-                const coarseB = b.depth <= 3 ? 1 : 0;
-                if (coarseA !== coarseB) return coarseA - coarseB;
+                // Keep coarse overview (<=3) and mid-level REPLACE parents (<=7) longest so head
+                // turns never evict shallow church/building blocks and snap whole subtrees to blobs.
+                const tierA = a.depth <= 3 ? 2 : (a.depth <= 7 ? 1 : 0);
+                const tierB = b.depth <= 3 ? 2 : (b.depth <= 7 ? 1 : 0);
+                if (tierA !== tierB) return tierA - tierB;
                 // True LRU across 360° head turns: evict older unseen tiles before recently viewed ones.
                 const frameDiff = a.lastUsedFrame - b.lastUsedFrame;
                 if (Math.abs(frameDiff) > 90) return frameDiff;
-                // Among similarly aged tiles, evict farthest from the user first.
+                // Among similarly aged tiles, evict deeper & farther leaves first.
+                if (a.depth !== b.depth) return b.depth - a.depth;
                 const distA = a.obb ? distanceToObb(a.obb, camPos) : a.distance;
                 const distB = b.obb ? distanceToObb(b.obb, camPos) : b.distance;
                 return distB - distA;
