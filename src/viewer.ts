@@ -4357,8 +4357,11 @@ class Viewer {
         if (!this.tileManager) return;
 
         const mode = String(this.observer.get('camera.tilePriority') ?? 'foveated');
-        if (mode === 'default' || mode === 'walk' ||
-            (mode === 'auto' && (this.interiorEnclosureProbe.enclosed || this.autoOutdoorTilePriority === 'default'))) {
+        const xrActive = !!this.xrController?.active;
+        if (mode === 'default' ||
+            (!xrActive && mode === 'walk') ||
+            (mode === 'auto' && !this.interiorEnclosureProbe.enclosed && this.autoOutdoorTilePriority === 'default') ||
+            (mode === 'auto' && !xrActive && this.interiorEnclosureProbe.enclosed)) {
             this.tileManager.focusDirection = null;
             this.tileManager.focusOrigin = null;
             return;
@@ -11346,6 +11349,7 @@ class Viewer {
                 this.xrTileDebugOverlay = new XrTileDebugOverlay(this.app, this.camera);
             }
             const foveatedActive = tilePriority === 'foveated' ||
+                (xrActive && interior) ||
                 (tilePriority === 'auto' && autoActiveMode === 'foveated');
             const sseDen = this.tileManager.getSseDenominator();
             this.xrTileDebugOverlay.update({
