@@ -113,6 +113,7 @@ type MenuStateSnapshot = {
     tilePriority: 'default' | 'foveated' | 'walk' | 'auto';
     autoInteriorActive: boolean;
     autoInteriorRadius: number;
+    autoActiveMode: 'walk' | 'default' | 'foveated';
     renderMode: string;
     unlitScene: boolean;
     hasGsplat: boolean;
@@ -1645,6 +1646,11 @@ export class XrWristMenu {
             })(),
             autoInteriorActive: Boolean(obs.get('xr.autoInteriorActive')),
             autoInteriorRadius: Math.round(Number(obs.get('xr.autoInteriorRadius') ?? 0)) || 0,
+            autoActiveMode: (() => {
+                const raw = obs.get('xr.autoActiveMode');
+                if (raw === 'walk' || raw === 'default') return raw;
+                return 'foveated';
+            })(),
             renderMode: String(obs.get('debug.renderMode') ?? 'default'),
             unlitScene: Boolean(obs.get('scene.unlit')) || (Boolean(obs.get('scene.isTileset')) && obs.get('scene.tilesetLit') === false),
             hasGsplat: Boolean(obs.get('scene.hasGsplat')),
@@ -2757,8 +2763,13 @@ export class XrWristMenu {
         const btnH = 48;
         const quarterW = (rowW - gap * 3) / 4;
         const thirdW = (rowW - gap * 2) / 3;
-        const autoLabel = s.tilePriority === 'auto' && s.autoInteriorActive && s.autoInteriorRadius > 0 ?
-            `${tr('Авто', 'Auto', '自动')} ${s.autoInteriorRadius}${tr('м', 'm', 'm')}` :
+        const autoModeLetter = s.autoActiveMode === 'walk' ?
+            tr('И', 'I', '室') :
+            (s.autoActiveMode === 'default' ? tr('Г', 'C', '粗') : tr('В', 'F', '注'));
+        const autoLabel = s.tilePriority === 'auto' ?
+            (s.autoActiveMode === 'walk' && s.autoInteriorRadius > 0 ?
+                `${tr('Авто', 'Auto', '自动')} ${autoModeLetter} ${s.autoInteriorRadius}${tr('м', 'm', 'm')}` :
+                `${tr('Авто', 'Auto', '自动')} ${autoModeLetter}`) :
             tr('Авто', 'Auto', '自动');
         const walkLabel = s.tilePriority === 'walk' && s.autoInteriorRadius > 0 ?
             `${tr('Инт.', 'Int.', '室内')} ${s.autoInteriorRadius}${tr('м', 'm', 'm')}` :

@@ -163,6 +163,7 @@ import { SettingsService } from './viewer/settings-service';
 import { SurfaceFocus } from './viewer/surface-focus';
 import { TileClipBounds } from './viewer/tile-clip-bounds';
 import { XrSessionController, type XrSessionMode } from './xr/xr-controller';
+import { XrInteriorBackdrop } from './xr/xr-interior-backdrop';
 /**
  * Во сколько раз мельче рисуется сцена, пока камера движется.
  *
@@ -1301,9 +1302,15 @@ class Viewer {
 
     private interiorEnclosureProbe = new InteriorEnclosureProbe();
 
+    private xrInteriorBackdrop: XrInteriorBackdrop | null = null;
+
+    private autoOutdoorTilePriority: 'default' | 'foveated' = 'foveated';
+
     private lastPublishedAutoInteriorActive = false;
 
     private lastPublishedAutoInteriorRadius = 0;
+
+    private lastPublishedAutoActiveMode: 'walk' | 'default' | 'foveated' = 'foveated';
 
     microphoneController: MicrophoneController;
 
@@ -2465,6 +2472,7 @@ class Viewer {
             },
             onSessionEnd: () => {
                 this.cameraControls.enabled = this.savedCameraControlsEnabledBeforeXr;
+                this.xrInteriorBackdrop?.invalidate();
                 if (this.orthoCanvas) {
                     this.orthoCanvas.reapply();
                     this.savedCameraPoseBeforeXr = null;
@@ -3634,6 +3642,9 @@ class Viewer {
                     this.observer.set('camera.tilePriority', 'foveated');
                     return;
                 }
+                if (priority === 'default' || priority === 'foveated') {
+                    this.autoOutdoorTilePriority = priority;
+                }
                 if (this.orthoCanvas) {
                     this.tilePriorityBefore2d = null;
                 }
@@ -4342,7 +4353,8 @@ class Viewer {
         if (!this.tileManager) return;
 
         const mode = String(this.observer.get('camera.tilePriority') ?? 'foveated');
-        if (mode === 'default' || mode === 'walk' || (mode === 'auto' && this.interiorEnclosureProbe.enclosed)) {
+        if (mode === 'default' || mode === 'walk' ||
+            (mode === 'auto' && (this.interiorEnclosureProbe.enclosed || this.autoOutdoorTilePriority === 'default'))) {
             this.tileManager.focusDirection = null;
             this.tileManager.focusOrigin = null;
             return;
@@ -9877,6 +9889,7 @@ class Viewer {
         this.tileManager?.destroy();
         this.tileManager = null;
         this.interiorEnclosureProbe.reset();
+        this.xrInteriorBackdrop?.invalidate();
         if (this.lastPublishedAutoInteriorActive) {
             this.lastPublishedAutoInteriorActive = false;
             this.observer.set('xr.autoInteriorActive', false);
@@ -11286,6 +11299,7 @@ class Viewer {
                 Math.max(manualInteriorRadius, measuredRadius) :
                 manualInteriorRadius);
         const publishedRadius = runEnclosureProbe && measuredRadius !== null ? Math.round(effectiveInteriorRadius) : 0;
+        const autoActiveMode: 'walk' | 'default' | 'foveated' = autoInteriorActive ? 'walk' : this.autoOutdoorTilePriority;
         if (autoInteriorActive !== this.lastPublishedAutoInteriorActive) {
             this.lastPublishedAutoInteriorActive = autoInteriorActive;
             this.observer.set('xr.autoInteriorActive', autoInteriorActive);
@@ -11293,6 +11307,10 @@ class Viewer {
         if (publishedRadius !== this.lastPublishedAutoInteriorRadius) {
             this.lastPublishedAutoInteriorRadius = publishedRadius;
             this.observer.set('xr.autoInteriorRadius', publishedRadius);
+        }
+        if (autoActiveMode !== this.lastPublishedAutoActiveMode) {
+            this.lastPublishedAutoActiveMode = autoActiveMode;
+            this.observer.set('xr.autoActiveMode', autoActiveMode);
         }
         const interior = tilePriority === 'walk' || autoInteriorActive;
         this.tileManager?.setLodFadeEnabled(xrActive && this.observer.get('xr.lodFade') !== false);
@@ -11304,6 +11322,18 @@ class Viewer {
             includeSupport: xrActive || this.cameraControls.mode === 'walk',
             regionRadiusMeters: effectiveInteriorRadius
         } : undefined);
+        const backdropActive = xrActive && interior && !!this.tileManager && !this.orthoCanvas;
+        if (backdropActive && !this.xrInteriorBackdrop) {
+            this.xrInteriorBackdrop = new XrInteriorBackdrop(
+                this.app,
+                this.camera,
+                (origin, nearCutoff) => this.tileManager?.getExteriorBackdropEntities(origin, nearCutoff) ?? []
+            );
+        }
+        this.xrInteriorBackdrop?.update(
+            backdropActive,
+            effectiveInteriorRadius / Math.max(1e-6, metersPerSceneUnit)
+        );
         this.publishTileUiStats();
         this.prefetchAlternativeRepresentationRoots();
 

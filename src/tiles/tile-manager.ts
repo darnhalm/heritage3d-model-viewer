@@ -3003,6 +3003,62 @@ export class TileManager {
     }
 
     /**
+     * Collect one non-overlapping set of loaded exterior tile entities outside `nearCutoff`
+     * from `origin` (preferring finer loaded tiles up to depth 8 for crisp distant buildings
+     * visible through windows while skipping tiles completely inside the room).
+     *
+     * @param origin - World-space center of the interior room capture.
+     * @param nearCutoff - Approximate interior radius in scene units.
+     * @returns Loaded exterior tile entities covering all 360° directions.
+     */
+    getExteriorBackdropEntities(origin: Vec3, nearCutoff: number): Entity[] {
+        const result: Entity[] = [];
+        if (!this.rootTile || this.disposed || !this.root.enabled) return result;
+        const MAX_BACKDROP_DEPTH = 8;
+        const walk = (tile: Tile): boolean => {
+            if (tile.obb) {
+                const farExtent = tile.obb.center.distance(origin) + tile.obb.sphere.radius;
+                if (farExtent < nearCutoff) {
+                    return true;
+                }
+            }
+            const children = tile.externalRoot ? [tile.externalRoot] : tile.children;
+            const selfReady = tile.state === TILE_READY && !!tile.entity && this.getTileMeshInstances(tile).length > 0;
+            if (tile.refine === 'ADD' && selfReady) {
+                result.push(tile.entity!);
+            }
+            if (children.length > 0 && tile.depth < MAX_BACKDROP_DEPTH) {
+                const sub: Entity[] = [];
+                let allCovered = true;
+                for (const child of children) {
+                    const before = result.length;
+                    const childOk = walk(child);
+                    if (!childOk) allCovered = false;
+                    if (result.length > before) {
+                        for (let i = before; i < result.length; i++) sub.push(result[i]);
+                        result.length = before;
+                    }
+                }
+                if (tile.refine === 'ADD') {
+                    result.push(...sub);
+                    return allCovered || selfReady;
+                }
+                if (allCovered && sub.length > 0) {
+                    result.push(...sub);
+                    return true;
+                }
+            }
+            if (selfReady) {
+                result.push(tile.entity!);
+                return true;
+            }
+            return false;
+        };
+        walk(this.rootTile);
+        return result;
+    }
+
+    /**
      * Request the coarsest non-empty overview branches in the background (even behind the user's
      * back) so the VR look-down map can capture a single complete top-down snapshot as soon as
      * the overview tiles finish streaming.
