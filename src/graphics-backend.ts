@@ -38,6 +38,12 @@ const SPLAT_EXTENSION = /\.(?:ply|sog|spz)(?:\?|#|$)/i;
 
 const isFirefox = () => typeof navigator !== 'undefined' && /Firefox\//.test(navigator.userAgent);
 
+// Meta Quest Browser 158+ exposes WebGPU + XRGPUBinding, where PlayCanvas 2.21.4 WebGPU XR
+// projection layers currently hit an Invalid RenderPipeline / black screen in VR. Defaulting
+// XR headsets to WebGL 2 in 'auto' keeps VR rock-solid while preserving manual ?webgpu testing.
+const isXrHeadset = () => typeof navigator !== 'undefined' &&
+    /OculusBrowser|Quest|MetaQuest|PicoBrowser|Wolvic/i.test(navigator.userAgent);
+
 /**
  * Названа ли в адресе сцена со сплатами.
  *
@@ -74,6 +80,7 @@ const scenePointsAtSplats = (url: URL): boolean => {
  */
 export const resolveEffectiveBackend = (url: URL, requested: GraphicsBackend): GraphicsBackend => {
     if (requested !== 'auto') return requested;
+    if (isXrHeadset()) return 'webgl';
     if (isFirefox() && !scenePointsAtSplats(url)) return 'webgl';
     return 'webgpu';
 };
