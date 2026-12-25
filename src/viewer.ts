@@ -11296,13 +11296,17 @@ class Viewer {
                 performance.now(),
                 this.camera.getPosition(),
                 metersPerSceneUnit,
-                (origin, rays, out) => this.castEnclosureProbeBatch(origin, rays, out)
+                (origin, rays, out) => this.castEnclosureProbeBatch(origin, rays, out),
+                tilePriority === 'walk' && xrActive
             );
         } else if (this.interiorEnclosureProbe.enclosed || this.interiorEnclosureProbe.measuredRadiusMeters !== null) {
             this.interiorEnclosureProbe.reset();
         }
         const autoInteriorActive = tilePriority === 'auto' && this.interiorEnclosureProbe.enclosed;
-        const measuredRadius = this.interiorEnclosureProbe.measuredRadiusMeters;
+        const measuredRadius = this.interiorEnclosureProbe.roomRadiusMeters;
+        const roomCenter = (autoInteriorActive || (tilePriority === 'walk' && xrActive)) ?
+            this.interiorEnclosureProbe.roomCenter :
+            null;
         const effectiveInteriorRadius = autoInteriorActive ?
             (measuredRadius ?? manualInteriorRadius) :
             (tilePriority === 'walk' && xrActive && measuredRadius !== null ?
@@ -11330,7 +11334,8 @@ class Viewer {
             eyeHeight: this.cameraControls.walkEyeHeight,
             deltaTime,
             includeSupport: xrActive || this.cameraControls.mode === 'walk',
-            regionRadiusMeters: effectiveInteriorRadius
+            regionRadiusMeters: effectiveInteriorRadius,
+            regionCenter: roomCenter ?? undefined
         } : undefined);
         const backdropActive = xrActive && interior && !!this.tileManager && !this.orthoCanvas;
         if (backdropActive && !this.xrInteriorBackdrop) {
@@ -11361,6 +11366,7 @@ class Viewer {
                 metersPerSceneUnit,
                 interiorActive: interior,
                 interiorRadiusMeters: effectiveInteriorRadius,
+                interiorCenter: roomCenter,
                 sseDenominator: sseDen,
                 lang: String(this.observer.get('ui.language') ?? 'ru')
             });

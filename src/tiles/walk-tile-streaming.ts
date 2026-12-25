@@ -14,6 +14,8 @@ export type WalkTileView = {
     includeSupport?: boolean;
     /** Radius of the 360-degree surrounding interior sphere in meters. */
     regionRadiusMeters?: number;
+    /** Optional anchored room center (world space); defaults to camera position. */
+    regionCenter?: Vec3;
 };
 
 export type WalkDebugSphere = {
@@ -264,13 +266,14 @@ export class WalkTileStreaming {
         }
 
         const nearby = this.surroundings;
+        const sphereCenter = view.regionCenter ? view.regionCenter.clone() : camera.clone();
         const surroundingSphere: WalkDebugSphere = {
-            center: camera.clone(),
+            center: sphereCenter,
             radius: regionRadius
         };
         if (!underPressure) {
             const region: Region = {
-                center: camera,
+                center: surroundingSphere.center,
                 radius: surroundingSphere.radius,
                 error: 0.5 * units / scale * Math.max(1, view.memoryScale ?? 1),
                 support: false
@@ -291,7 +294,7 @@ export class WalkTileStreaming {
             const extra = this.reservations.has(tile) ? 0 : tile.bytes;
             if (expires <= this.elapsed || tile.state !== TILE_READY || cachedBytes >= budget ||
                 tile.lastUsedFrame === frame || this.protectedTiles.has(tile) ||
-                (tile.obb && distanceToObb(tile.obb, camera) > regionRadius) ||
+                (tile.obb && distanceToObb(tile.obb, surroundingSphere.center) > regionRadius) ||
                 this.demandBytes + extra > this.reserveBytes) {
                 this.held.delete(tile);
                 return;

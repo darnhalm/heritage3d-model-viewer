@@ -60,6 +60,7 @@ export type XrTileDebugOverlayUpdate = {
     metersPerSceneUnit: number;
     interiorActive: boolean;
     interiorRadiusMeters: number;
+    interiorCenter?: Vec3 | null;
     sseDenominator: number;
     lang: string;
 };
@@ -414,15 +415,16 @@ export class XrTileDebugOverlay {
                 this.rayLabels[i].entity.enabled = false;
             }
 
-            // Draw cyan horizontal circle showing the active interior sphere radius around the camera.
+            // Draw cyan horizontal circle showing the active interior sphere radius (anchored to room center).
             if (opts.interiorActive && opts.interiorRadiusMeters > 0) {
                 const rScene = opts.interiorRadiusMeters * unitsPerMeter;
+                const center = opts.interiorCenter ?? camPos;
                 const ringY = camPos.y - 0.35 * unitsPerMeter;
                 for (let s = 0; s < RING_SEGMENTS; s++) {
                     const a0 = (s / RING_SEGMENTS) * Math.PI * 2;
                     const a1 = ((s + 1) / RING_SEGMENTS) * Math.PI * 2;
-                    tmpRingA.set(camPos.x + Math.cos(a0) * rScene, ringY, camPos.z + Math.sin(a0) * rScene);
-                    tmpRingB.set(camPos.x + Math.cos(a1) * rScene, ringY, camPos.z + Math.sin(a1) * rScene);
+                    tmpRingA.set(center.x + Math.cos(a0) * rScene, ringY, center.z + Math.sin(a0) * rScene);
+                    tmpRingB.set(center.x + Math.cos(a1) * rScene, ringY, center.z + Math.sin(a1) * rScene);
                     this.app.drawLine(tmpRingA, tmpRingB, COLOR_SPHERE, true);
                 }
             }

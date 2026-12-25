@@ -677,6 +677,8 @@ export class TileManager {
 
     private interiorSphereRadius: number | null = null;
 
+    private interiorSphereCenter = new Vec3();
+
     private dynamicSseMode: 'off' | 'walk' | 'vr' = 'off';
 
     private readonly runningTiles = new Set<Tile>();
@@ -1487,6 +1489,9 @@ export class TileManager {
         const wasInterior = this.interiorSphereRadius !== null;
         this.walkingActive = !!walkView && !this.frozen && !this.queue.isPaused;
         this.interiorSphereRadius = walkView ? interiorRadius(walkView) : null;
+        if (walkView) {
+            this.interiorSphereCenter.copy(walkView.regionCenter ?? this.view.cameraPos);
+        }
         this.queue.setWalking(this.walkingActive);
         if (!this.walkingActive && wasInterior) this.walking.clear();
 
@@ -1559,7 +1564,7 @@ export class TileManager {
             // Membership, not the priority assigned at enqueue time, determines
             // whether a request is still needed after a turn or radius change.
             const inRegion = (tile: Tile) => this.walking.hasTarget(tile) && this.intersectsClipBox(tile) &&
-                (tile.walkPriority === 'support' || !tile.obb || distanceToObb(tile.obb, this.view.cameraPos) <= this.interiorSphereRadius);
+                (tile.walkPriority === 'support' || !tile.obb || distanceToObb(tile.obb, this.interiorSphereCenter) <= this.interiorSphereRadius);
             const needed = (tile: Tile) => {
                 if (tile.lastUsedFrame === this.frame || this.overviewProtectedTiles.has(tile)) return true;
                 if (reconcileInterior) return inRegion(tile);
@@ -1619,7 +1624,7 @@ export class TileManager {
         for (const tile of this.walking.surroundings) {
             if (tile.state !== TILE_READY || !this.walking.protectedTiles.has(tile) ||
                 tile.lastUsedFrame === this.frame || !tile.obb || this.isSphereInFrustum(tile.obb.sphere) ||
-                distanceToObb(tile.obb, this.view.cameraPos) > this.interiorSphereRadius ||
+                distanceToObb(tile.obb, this.interiorSphereCenter) > this.interiorSphereRadius ||
                 !this.intersectsClipBox(tile) || this.lodIsolate !== null && tile.depth !== this.lodIsolate ||
                 tile.depth < this.minimumRenderableDepth) continue;
             visible ??= new Set(selection);
@@ -1656,7 +1661,8 @@ export class TileManager {
             return true;
         }
         const distance = tile.obb ? distanceToObb(tile.obb, this.view.cameraPos) : 0;
-        if (this.interiorSphereRadius !== null && distance > this.interiorSphereRadius) return true;
+        if (this.interiorSphereRadius !== null && tile.obb &&
+            distanceToObb(tile.obb, this.interiorSphereCenter) > this.interiorSphereRadius) return true;
         tile.lastUsedFrame = this.frame;
         tile.distance = distance;
         tile.central = this.isCentral(tile);
@@ -1705,8 +1711,10 @@ export class TileManager {
         }
 
         // Гистерезис: чтобы на границе порога уровень не мигал туда-сюда каждый кадр,
-        // начинать уточнение дороже, чем его продолжать.
-        const threshold = this.errorTarget(tile.distance) * (tile.wasRefined ? 1 - HYSTERESIS : 1 + HYSTERESIS);
+        // начинать уточнение дороже, чем его продолжать. В интерьере держим уже уточнённые
+        // стены чуть «липче» (35%), чтобы при шагах по комнате детализация не сбрасывалась.
+        const releaseHysteresis = this.interiorSphereRadius !== null ? 0.35 : HYSTERESIS;
+        const threshold = this.errorTarget(tile.distance) * (tile.wasRefined ? 1 - releaseHysteresis : 1 + HYSTERESIS);
         // Structural/external nodes have no drawable fallback of their own. Their children
         // must be visited even when the wrapper's geometricError is zero.
         const needsDetail = tile.contentUris.length === 0 || tile.error > threshold;
@@ -1798,7 +1806,8 @@ export class TileManager {
             return true;
         }
         const distance = child.obb ? distanceToObb(child.obb, this.view.cameraPos) : 0;
-        if (this.interiorSphereRadius !== null && distance > this.interiorSphereRadius) {
+        if (this.interiorSphereRadius !== null && child.obb &&
+            distanceToObb(child.obb, this.interiorSphereCenter) > this.interiorSphereRadius) {
             return true;
         }
         child.lastUsedFrame = this.frame;
@@ -2782,7 +2791,19 @@ export class TileManager {
             !this.recordedTiles.has(tile) && !this.walking.protectedTiles.has(tile) && !tile.selected && tile.lastUsedFrame !== this.frame);
         if (isVr) {
             const camPos = this.view.cameraPos;
+            const roomRadius = this.interiorSphereRadius;
+            const roomCenter = this.interiorSphereCenter;
             candidates.sort((a, b) => {
+                // Interior Room Accumulator: while inside a room, evict ALL unseen exterior
+                // mid/fine tiles first so the full 128 MB / 512-tile cache accumulates and locks
+                // the room's walls, ceiling, and floor without resetting as the user walks around.
+                if (roomRadius !== null) {
+                    const inRoomA = !a.obb || distanceToObb(a.obb, roomCenter) <= roomRadius;
+                    const inRoomB = !b.obb || distanceToObb(b.obb, roomCenter) <= roomRadius;
+                    const groupA = a.depth <= 3 ? 2 : (inRoomA ? 1 : 0);
+                    const groupB = b.depth <= 3 ? 2 : (inRoomB ? 1 : 0);
+                    if (groupA !== groupB) return groupA - groupB;
+                }
                 // Keep coarse overview (<=3) and mid-level REPLACE parents (<=7) longest so head
                 // turns never evict shallow church/building blocks and snap whole subtrees to blobs.
                 const tierA = a.depth <= 3 ? 2 : (a.depth <= 7 ? 1 : 0);

@@ -105,6 +105,18 @@ export class InteriorEnclosureProbe {
 
     private _measuredRadiusMeters: number | null = null;
 
+    private _roomCenter = new Vec3();
+
+    private _hasRoomHull = false;
+
+    private _roomRadiusMeters: number | null = null;
+
+    private roomMin = new Vec3();
+
+    private roomMax = new Vec3();
+
+    private roomScale = 1;
+
     private _lastSideCoverage = 0;
 
     private _lastCeilingBlocked = false;
@@ -151,6 +163,16 @@ export class InteriorEnclosureProbe {
         return this._measuredRadiusMeters;
     }
 
+    /** @returns Stable accumulated world center of the current interior room, or `null` outdoors. */
+    get roomCenter(): Vec3 | null {
+        return this._hasRoomHull ? this._roomCenter : null;
+    }
+
+    /** @returns Monotonically expanding sphere radius covering all visited parts of the current room. */
+    get roomRadiusMeters(): number | null {
+        return this._hasRoomHull ? this._roomRadiusMeters : this._measuredRadiusMeters;
+    }
+
     get lastSideCoverage(): number {
         return this._lastSideCoverage;
     }
@@ -170,6 +192,7 @@ export class InteriorEnclosureProbe {
     reset() {
         this._enclosed = false;
         this._measuredRadiusMeters = null;
+        this.resetRoomAccumulator();
         this._lastSideCoverage = 0;
         this._lastCeilingBlocked = false;
         this._sweepVersion++;
@@ -180,6 +203,12 @@ export class InteriorEnclosureProbe {
         this.exitStreak = 0;
         this.publishedSamples = [];
         this.resetSweepAccumulators();
+    }
+
+    /** Reset the accumulated room hull (called when exiting interior mode). */
+    resetRoomAccumulator() {
+        this._hasRoomHull = false;
+        this._roomRadiusMeters = null;
     }
 
     private resetSweepAccumulators() {
@@ -202,15 +231,18 @@ export class InteriorEnclosureProbe {
      * @param origin - World-space camera / head position.
      * @param metersPerSceneUnit - Scene-to-meters scale factor (`measure.unitScale`).
      * @param castBatch - Callback that casts a small batch of rays against nearby 360° meshes.
+     * @param accumulateRoom - True to accumulate the room hull even in manual Interior mode.
      * @returns `true` if a full 360° sweep completed on this step.
      */
     update(
         nowMs: number,
         origin: Vec3,
         metersPerSceneUnit: number,
-        castBatch: EnclosureBatchCaster
+        castBatch: EnclosureBatchCaster,
+        accumulateRoom = false
     ): boolean {
         const scale = Math.max(1e-6, metersPerSceneUnit);
+        this.roomScale = scale;
         const movedMeters = this.hasSweepOrigin ? origin.distance(this.sweepOrigin) * scale : Infinity;
         const intervalMs = movedMeters >= MOVE_SPEEDUP_METERS ? MOVING_BATCH_INTERVAL_MS : IDLE_BATCH_INTERVAL_MS;
         if (this.lastBatchMs > 0 && nowMs - this.lastBatchMs < intervalMs) {
@@ -283,11 +315,11 @@ export class InteriorEnclosureProbe {
         }
 
         this.rayIndex = 0;
-        this.finishSweep();
+        this.finishSweep(accumulateRoom);
         return true;
     }
 
-    private finishSweep() {
+    private finishSweep(accumulateRoom: boolean) {
         // Require BOTH straight-up ceiling AND at least 3 of 4 upper-diagonal (+42°) hits so
         // walking under a small archway (where front/back +42° rays see open sky) never triggers.
         const ceilingBlocked = this.sweepStraightUpHit && this.sweepCeilingHits >= 4;
@@ -334,12 +366,14 @@ export class InteriorEnclosureProbe {
         // Compute room sphere radius from the 90th percentile of hit distances so far corners
         // stay covered while a single ray escaping through a window/door cannot inflate it.
         const hits = this.sweepHitDistancesMeters;
+        let p90Meters: number | null = null;
         if (hits.length >= 4) {
             hits.sort((a, b) => a - b);
             const p90Idx = Math.min(hits.length - 1, Math.floor((hits.length - 1) * 0.90));
+            p90Meters = hits[p90Idx];
             const target = Math.max(
                 MIN_SPHERE_RADIUS_M,
-                Math.min(MAX_SPHERE_RADIUS_M, hits[p90Idx] + SPHERE_RADIUS_MARGIN_M)
+                Math.min(MAX_SPHERE_RADIUS_M, p90Meters + SPHERE_RADIUS_MARGIN_M)
             );
             if (this._measuredRadiusMeters === null) {
                 this._measuredRadiusMeters = target;
@@ -348,6 +382,73 @@ export class InteriorEnclosureProbe {
                 const alpha = target > this._measuredRadiusMeters ? 0.65 : 0.25;
                 this._measuredRadiusMeters += (target - this._measuredRadiusMeters) * alpha;
             }
+        }
+
+        // Accumulate a stable, non-shrinking room hull (center + radius) while inside the room
+        // so walking from wall to wall never slides the sphere off already-loaded walls.
+        const shouldAccumulate = this._enclosed || accumulateRoom;
+        if (!shouldAccumulate) {
+            this.resetRoomAccumulator();
+            return;
+        }
+
+        const scale = this.roomScale;
+        // If the user walked into a completely different space far from the accumulated room, re-anchor.
+        if (this._hasRoomHull) {
+            const distFromAnchorM = this.sweepOrigin.distance(this._roomCenter) * scale;
+            if (distFromAnchorM > MAX_SPHERE_RADIUS_M * 0.72) {
+                this._hasRoomHull = false;
+                this._roomRadiusMeters = null;
+            }
+        }
+
+        const expandPoint = (x: number, y: number, z: number) => {
+            if (!this._hasRoomHull) {
+                this.roomMin.set(x, y, z);
+                this.roomMax.set(x, y, z);
+                this._hasRoomHull = true;
+            } else {
+                if (x < this.roomMin.x) this.roomMin.x = x;
+                if (y < this.roomMin.y) this.roomMin.y = y;
+                if (z < this.roomMin.z) this.roomMin.z = z;
+                if (x > this.roomMax.x) this.roomMax.x = x;
+                if (y > this.roomMax.y) this.roomMax.y = y;
+                if (z > this.roomMax.z) this.roomMax.z = z;
+            }
+        };
+
+        expandPoint(this.sweepOrigin.x, this.sweepOrigin.y, this.sweepOrigin.z);
+        const maxAcceptM = p90Meters !== null ? Math.min(MAX_SIDE_RANGE_M, p90Meters * 1.15) : ENCLOSURE_SIDE_RANGE_M;
+        for (let i = 0; i < this.publishedSamples.length; i++) {
+            const s = this.publishedSamples[i];
+            if (s.hitDistScene === null || s.hitDistMeters === null || s.hitDistMeters > maxAcceptM) continue;
+            expandPoint(
+                s.origin.x + s.dir.x * s.hitDistScene,
+                s.origin.y + s.dir.y * s.hitDistScene,
+                s.origin.z + s.dir.z * s.hitDistScene
+            );
+        }
+
+        if (this._hasRoomHull) {
+            this._roomCenter.set(
+                (this.roomMin.x + this.roomMax.x) * 0.5,
+                (this.roomMin.y + this.roomMax.y) * 0.5,
+                (this.roomMin.z + this.roomMax.z) * 0.5
+            );
+            const halfDiagMeters = Math.hypot(
+                this.roomMax.x - this.roomMin.x,
+                this.roomMax.y - this.roomMin.y,
+                this.roomMax.z - this.roomMin.z
+            ) * 0.5 * scale;
+            const hullRadiusM = Math.max(
+                MIN_SPHERE_RADIUS_M,
+                Math.min(MAX_SPHERE_RADIUS_M, halfDiagMeters + SPHERE_RADIUS_MARGIN_M)
+            );
+            const baselineM = this._measuredRadiusMeters ?? hullRadiusM;
+            const nextRadiusM = Math.max(hullRadiusM, baselineM);
+            this._roomRadiusMeters = this._roomRadiusMeters === null ?
+                nextRadiusM :
+                Math.max(this._roomRadiusMeters, nextRadiusM);
         }
     }
 }
