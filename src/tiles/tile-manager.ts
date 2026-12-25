@@ -2923,6 +2923,11 @@ export class TileManager {
         return this.walkingActive ? this.walking.getStats() : null;
     }
 
+    /** @returns Active perspective SSE denominator (`2 * tan(fovY / 2)`), including WebXR views. */
+    getSseDenominator(): number {
+        return this.view.sseDenominator;
+    }
+
     /**
      * Collect the shallowest (coarsest) loaded tile entities covering the whole tileset,
      * independent of camera frustum culling. Used for 1-frame VR top-down map capture.

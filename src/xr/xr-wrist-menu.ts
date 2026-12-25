@@ -93,6 +93,8 @@ type MenuStateSnapshot = {
     tileLodColor: boolean;
     tileDebug: boolean;
     tileLodFade: boolean;
+    tileRays: boolean;
+    tileFocusCone: boolean;
     tileDebugMode: 'lod' | 'resolution' | 'quality';
     tileFreeze: boolean;
     tilePaused: boolean;
@@ -210,7 +212,7 @@ const CANVAS_W = 720;
 const CANVAS_H = 780;
 const COLLAPSED_PANEL_H = 342;
 const LOD_DOCK_W = 720;
-const LOD_DOCK_H = 312;
+const LOD_DOCK_H = 368;
 const MARKUP_DOCK_W = 460;
 const MARKUP_DOCK_H = 590;
 const WRIST_WIDTH_M = 0.205;
@@ -1617,6 +1619,8 @@ export class XrWristMenu {
             tileLodColor: Boolean(obs.get('debug.tileLodColor')),
             tileDebug: Boolean(obs.get('debug.tileDebug')),
             tileLodFade: obs.get('xr.lodFade') !== false,
+            tileRays: Boolean(obs.get('debug.tileRays')),
+            tileFocusCone: Boolean(obs.get('debug.tileFocusCone')),
             tileDebugMode: obs.get('debug.tileDebugMode') === 'resolution' ?
                 'resolution' :
                 (obs.get('debug.tileDebugMode') === 'quality' ? 'quality' : 'lod'),
@@ -2844,6 +2848,16 @@ export class XrWristMenu {
         ctx.textBaseline = 'middle';
         const isoText = s.tileLodLock ? `LOD ${currentIso}` : tr('LOD: Все', 'LOD: All', 'LOD: 全部');
         ctx.fillText(isoText, isoX + isoW * 0.5, y4 + btnH * 0.5 + 1);
+
+        // Row 6: Debug visualizers — Enclosure Rays (with distances) | Foveated Center Cone Tint.
+        const y5 = y4 + btnH + gap;
+        const halfW = (rowW - gap) / 2;
+        this.drawDockButton(ctx, 'dock-debug-rays', padX, y5, halfW, btnH, tr('Лучи (интерьер)', 'Interior Rays', '室内射线'), s.tileRays, s.accent, null, () => {
+            obs.set('debug.tileRays', !s.tileRays);
+        });
+        this.drawDockButton(ctx, 'dock-debug-focus', padX + halfW + gap, y5, halfW, btnH, tr('Зона взгляда', 'Focus Cone', '注视区'), s.tileFocusCone, s.accent, null, () => {
+            obs.set('debug.tileFocusCone', !s.tileFocusCone);
+        });
     }
 
     private drawDockButton(

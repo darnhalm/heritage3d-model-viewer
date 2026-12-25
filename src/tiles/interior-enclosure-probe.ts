@@ -4,6 +4,18 @@ type ProbeRayDef = {
     dir: Vec3;
     isCeiling: boolean;
     isStraightUp: boolean;
+    isMidWall: boolean;
+    /** Horizontal quadrant index 0..3 for horizontal rays, or -1 for ceiling/mid-wall rays. */
+    quadrant: number;
+};
+
+export type EnclosureRaySample = {
+    origin: Vec3;
+    dir: Vec3;
+    isCeiling: boolean;
+    maxDistScene: number;
+    hitDistScene: number | null;
+    hitDistMeters: number | null;
 };
 
 export type EnclosureBatchCaster = (
@@ -12,7 +24,8 @@ export type EnclosureBatchCaster = (
     outDistances: Array<number | null>
 ) => void;
 
-const MAX_CEILING_RANGE_M = 24;
+const MAX_CEILING_RANGE_M = 22;
+const ENCLOSURE_SIDE_RANGE_M = 20;
 const MAX_SIDE_RANGE_M = 32;
 const MIN_SPHERE_RADIUS_M = 6;
 const MAX_SPHERE_RADIUS_M = 35;
@@ -23,16 +36,17 @@ const IDLE_BATCH_INTERVAL_MS = 160;
 const MOVING_BATCH_INTERVAL_MS = 55;
 const MOVE_SPEEDUP_METERS = 1.2;
 
-const ENTER_SIDE_RATIO = 0.75; // >= 9 of 12 wall rays hit
+const ENTER_SIDE_RATIO = 0.75; // >= 9 of 12 wall rays hit within 20 m
 const EXIT_SIDE_RATIO = 0.50; // < 6 of 12 wall rays hit
 const HYSTERESIS_SWEEPS = 2;
 
 const buildProbeRays = (): ProbeRayDef[] => {
     const rays: ProbeRayDef[] = [];
     // 1) Straight-up ceiling ray.
-    rays.push({ dir: new Vec3(0, 1, 0), isCeiling: true, isStraightUp: true });
+    rays.push({ dir: new Vec3(0, 1, 0), isCeiling: true, isStraightUp: true, isMidWall: false, quadrant: -1 });
 
     // 2) Four upper-hemisphere diagonal rays (+42° elevation) for vaulted ceilings / domes.
+    // Under a narrow archway or portico, front/back +42° rays escape to open sky and prevent false triggers.
     const ceilElev = (42 * Math.PI) / 180;
     const ceilCos = Math.cos(ceilElev);
     const ceilSin = Math.sin(ceilElev);
@@ -41,21 +55,25 @@ const buildProbeRays = (): ProbeRayDef[] => {
         rays.push({
             dir: new Vec3(Math.cos(az) * ceilCos, ceilSin, Math.sin(az) * ceilCos).normalize(),
             isCeiling: true,
-            isStraightUp: false
+            isStraightUp: false,
+            isMidWall: false,
+            quadrant: -1
         });
     }
 
-    // 3) Eight horizontal wall rays (every 45° around 360°).
+    // 3) Eight horizontal wall rays (every 45° around 360°, grouped into 4 quadrants).
     for (let i = 0; i < 8; i++) {
         const az = (i * Math.PI) / 4;
         rays.push({
             dir: new Vec3(Math.cos(az), 0, Math.sin(az)).normalize(),
             isCeiling: false,
-            isStraightUp: false
+            isStraightUp: false,
+            isMidWall: false,
+            quadrant: Math.floor(i / 2)
         });
     }
 
-    // 4) Four mid-upper wall rays (+18° elevation, offset 22.5°) to catch walls above doors/windows.
+    // 4) Four mid-upper wall rays (+18° elevation, offset 22.5°) to distinguish true rooms from low outdoor ruins.
     const midElev = (18 * Math.PI) / 180;
     const midCos = Math.cos(midElev);
     const midSin = Math.sin(midElev);
@@ -64,7 +82,9 @@ const buildProbeRays = (): ProbeRayDef[] => {
         rays.push({
             dir: new Vec3(Math.cos(az) * midCos, midSin, Math.sin(az) * midCos).normalize(),
             isCeiling: false,
-            isStraightUp: false
+            isStraightUp: false,
+            isMidWall: true,
+            quadrant: i
         });
     }
 
@@ -75,10 +95,10 @@ const PROBE_RAYS: readonly ProbeRayDef[] = buildProbeRays();
 const SIDE_RAY_COUNT = PROBE_RAYS.filter(r => !r.isCeiling).length;
 
 /**
- * Lightweight incremental raycast probe that detects when the user is enclosed inside an
- * interior room (ceiling + surrounding walls) and estimates a room-fitting sphere radius
- * from the 90th-percentile hit distance so the whole room stays covered without wasting
- * VRAM on distant exterior geometry.
+ * Lightweight incremental raycast probe that detects when the user is truly enclosed inside
+ * an interior room (overhead ceiling dome + all 4 horizontal wall quadrants + mid-upper walls)
+ * while ignoring open archways and streets, and estimates a room-fitting sphere radius from
+ * the 90th-percentile hit distance.
  */
 export class InteriorEnclosureProbe {
     private _enclosed = false;
@@ -88,6 +108,8 @@ export class InteriorEnclosureProbe {
     private _lastSideCoverage = 0;
 
     private _lastCeilingBlocked = false;
+
+    private _sweepVersion = 0;
 
     private rayIndex = 0;
 
@@ -103,6 +125,10 @@ export class InteriorEnclosureProbe {
 
     private sweepSideHits = 0;
 
+    private sweepMidWallHits = 0;
+
+    private sweepQuadrantHits = [0, 0, 0, 0];
+
     private sweepHitDistancesMeters: number[] = [];
 
     private enterStreak = 0;
@@ -112,6 +138,10 @@ export class InteriorEnclosureProbe {
     private batchScratch: Array<{ dir: Vec3; maxDistance: number }> = [];
 
     private batchResults: Array<number | null> = [];
+
+    private workingSamples: EnclosureRaySample[] = [];
+
+    private publishedSamples: EnclosureRaySample[] = [];
 
     get enclosed(): boolean {
         return this._enclosed;
@@ -129,16 +159,26 @@ export class InteriorEnclosureProbe {
         return this._lastCeilingBlocked;
     }
 
+    get sweepVersion(): number {
+        return this._sweepVersion;
+    }
+
+    getDebugRays(): readonly EnclosureRaySample[] {
+        return this.publishedSamples;
+    }
+
     reset() {
         this._enclosed = false;
         this._measuredRadiusMeters = null;
         this._lastSideCoverage = 0;
         this._lastCeilingBlocked = false;
+        this._sweepVersion++;
         this.rayIndex = 0;
         this.lastBatchMs = 0;
         this.hasSweepOrigin = false;
         this.enterStreak = 0;
         this.exitStreak = 0;
+        this.publishedSamples = [];
         this.resetSweepAccumulators();
     }
 
@@ -146,7 +186,13 @@ export class InteriorEnclosureProbe {
         this.sweepStraightUpHit = false;
         this.sweepCeilingHits = 0;
         this.sweepSideHits = 0;
+        this.sweepMidWallHits = 0;
+        this.sweepQuadrantHits[0] = 0;
+        this.sweepQuadrantHits[1] = 0;
+        this.sweepQuadrantHits[2] = 0;
+        this.sweepQuadrantHits[3] = 0;
         this.sweepHitDistancesMeters.length = 0;
+        this.workingSamples = [];
     }
 
     /**
@@ -193,19 +239,41 @@ export class InteriorEnclosureProbe {
         castBatch(origin, this.batchScratch, this.batchResults);
 
         for (let i = 0; i < count; i++) {
-            const hitSceneUnits = this.batchResults[i];
-            if (hitSceneUnits === null || !Number.isFinite(hitSceneUnits)) continue;
             const def = PROBE_RAYS[start + i];
-            const distMeters = hitSceneUnits * scale;
+            const maxDistScene = this.batchScratch[i].maxDistance;
+            const hitSceneUnits = this.batchResults[i];
+            const validHit = hitSceneUnits !== null && Number.isFinite(hitSceneUnits);
+            const distMeters = validHit ? hitSceneUnits * scale : null;
+
+            this.workingSamples.push({
+                origin: origin.clone(),
+                dir: def.dir,
+                isCeiling: def.isCeiling,
+                maxDistScene,
+                hitDistScene: validHit ? hitSceneUnits : null,
+                hitDistMeters: distMeters
+            });
+
+            if (distMeters === null) continue;
             if (def.isCeiling) {
                 if (distMeters <= MAX_CEILING_RANGE_M) {
                     this.sweepCeilingHits++;
                     if (def.isStraightUp) this.sweepStraightUpHit = true;
                     this.sweepHitDistancesMeters.push(distMeters);
                 }
-            } else if (distMeters <= MAX_SIDE_RANGE_M) {
-                this.sweepSideHits++;
-                this.sweepHitDistancesMeters.push(distMeters);
+            } else {
+                // Use tighter 20 m range when deciding enclosure so distant ruins down an open
+                // street (e.g. through a Palmyra archway) don't count as enclosing walls,
+                // while still measuring up to 32 m for sphere sizing in grand halls.
+                const wallCap = this._enclosed ? MAX_SIDE_RANGE_M : ENCLOSURE_SIDE_RANGE_M;
+                if (distMeters <= wallCap) {
+                    this.sweepSideHits++;
+                    if (def.isMidWall) this.sweepMidWallHits++;
+                    if (def.quadrant >= 0) this.sweepQuadrantHits[def.quadrant]++;
+                }
+                if (distMeters <= MAX_SIDE_RANGE_M) {
+                    this.sweepHitDistancesMeters.push(distMeters);
+                }
             }
         }
 
@@ -220,13 +288,24 @@ export class InteriorEnclosureProbe {
     }
 
     private finishSweep() {
-        const ceilingBlocked = this.sweepStraightUpHit || this.sweepCeilingHits >= 3;
+        // Require BOTH straight-up ceiling AND at least 3 of 4 upper-diagonal (+42°) hits so
+        // walking under a small archway (where front/back +42° rays see open sky) never triggers.
+        const ceilingBlocked = this.sweepStraightUpHit && this.sweepCeilingHits >= 4;
         const sideCoverage = SIDE_RAY_COUNT > 0 ? this.sweepSideHits / SIDE_RAY_COUNT : 0;
+        const allQuadrantsEnclosed =
+            this.sweepQuadrantHits[0] > 0 &&
+            this.sweepQuadrantHits[1] > 0 &&
+            this.sweepQuadrantHits[2] > 0 &&
+            this.sweepQuadrantHits[3] > 0;
+        const midWallsEnclosed = this.sweepMidWallHits >= 3;
+
         this._lastCeilingBlocked = ceilingBlocked;
         this._lastSideCoverage = sideCoverage;
+        this.publishedSamples = this.workingSamples;
+        this._sweepVersion++;
 
         if (!this._enclosed) {
-            if (ceilingBlocked && sideCoverage >= ENTER_SIDE_RATIO) {
+            if (ceilingBlocked && allQuadrantsEnclosed && midWallsEnclosed && sideCoverage >= ENTER_SIDE_RATIO) {
                 this.enterStreak++;
                 if (this.enterStreak >= HYSTERESIS_SWEEPS) {
                     this._enclosed = true;
@@ -236,7 +315,12 @@ export class InteriorEnclosureProbe {
             } else {
                 this.enterStreak = 0;
             }
-        } else if (!ceilingBlocked || sideCoverage < EXIT_SIDE_RATIO) {
+        } else if (!this.sweepStraightUpHit && this.sweepCeilingHits <= 1) {
+            // Stepped directly out under open sky — exit promptly.
+            this._enclosed = false;
+            this.exitStreak = 0;
+            this.enterStreak = 0;
+        } else if (!ceilingBlocked || !allQuadrantsEnclosed || sideCoverage < EXIT_SIDE_RATIO) {
             this.exitStreak++;
             if (this.exitStreak >= HYSTERESIS_SWEEPS) {
                 this._enclosed = false;

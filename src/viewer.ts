@@ -164,6 +164,7 @@ import { SurfaceFocus } from './viewer/surface-focus';
 import { TileClipBounds } from './viewer/tile-clip-bounds';
 import { XrSessionController, type XrSessionMode } from './xr/xr-controller';
 import { XrInteriorBackdrop } from './xr/xr-interior-backdrop';
+import { XrTileDebugOverlay } from './xr/xr-tile-debug-overlay';
 /**
  * Во сколько раз мельче рисуется сцена, пока камера движется.
  *
@@ -1303,6 +1304,8 @@ class Viewer {
     private interiorEnclosureProbe = new InteriorEnclosureProbe();
 
     private xrInteriorBackdrop: XrInteriorBackdrop | null = null;
+
+    private xrTileDebugOverlay: XrTileDebugOverlay | null = null;
 
     private autoOutdoorTilePriority: 'default' | 'foveated' = 'foveated';
 
@@ -2473,6 +2476,7 @@ class Viewer {
             onSessionEnd: () => {
                 this.cameraControls.enabled = this.savedCameraControlsEnabledBeforeXr;
                 this.xrInteriorBackdrop?.invalidate();
+                this.xrTileDebugOverlay?.hideAll();
                 if (this.orthoCanvas) {
                     this.orthoCanvas.reapply();
                     this.savedCameraPoseBeforeXr = null;
@@ -9890,6 +9894,7 @@ class Viewer {
         this.tileManager = null;
         this.interiorEnclosureProbe.reset();
         this.xrInteriorBackdrop?.invalidate();
+        this.xrTileDebugOverlay?.hideAll();
         if (this.lastPublishedAutoInteriorActive) {
             this.lastPublishedAutoInteriorActive = false;
             this.observer.set('xr.autoInteriorActive', false);
@@ -11277,10 +11282,12 @@ class Viewer {
         // решение «нужен ли кадр» принимает сам менеджер — по изменению набора видимых
         // тайлов (у приложения `autoRender === false`).
         const tilePriority = String(this.observer.get('camera.tilePriority') ?? 'default');
+        const showDebugRays = Boolean(this.observer.get('debug.tileRays'));
+        const showFocusCone = Boolean(this.observer.get('debug.tileFocusCone'));
         const metersPerSceneUnit = Number(this.observer.get('measure.unitScale')) || 1;
         const manualInteriorRadius = Number(this.observer.get('camera.interiorRadius')) || 8;
         const runEnclosureProbe = !!this.tileManager && !this.orthoCanvas &&
-            (tilePriority === 'auto' || (tilePriority === 'walk' && xrActive));
+            (tilePriority === 'auto' || (tilePriority === 'walk' && xrActive) || showDebugRays);
         if (runEnclosureProbe) {
             this.interiorEnclosureProbe.update(
                 performance.now(),
@@ -11334,6 +11341,28 @@ class Viewer {
             backdropActive,
             effectiveInteriorRadius / Math.max(1e-6, metersPerSceneUnit)
         );
+        if ((showDebugRays || showFocusCone) && !!this.tileManager && !this.orthoCanvas) {
+            if (!this.xrTileDebugOverlay) {
+                this.xrTileDebugOverlay = new XrTileDebugOverlay(this.app, this.camera);
+            }
+            const foveatedActive = tilePriority === 'foveated' ||
+                (tilePriority === 'auto' && autoActiveMode === 'foveated');
+            const sseDen = this.tileManager.getSseDenominator();
+            this.xrTileDebugOverlay.update({
+                showRays: showDebugRays,
+                showFocusCone,
+                foveatedActive,
+                rays: this.interiorEnclosureProbe.getDebugRays(),
+                sweepVersion: this.interiorEnclosureProbe.sweepVersion,
+                metersPerSceneUnit,
+                interiorActive: interior,
+                interiorRadiusMeters: effectiveInteriorRadius,
+                sseDenominator: sseDen,
+                lang: String(this.observer.get('ui.language') ?? 'ru')
+            });
+        } else {
+            this.xrTileDebugOverlay?.hideAll();
+        }
         this.publishTileUiStats();
         this.prefetchAlternativeRepresentationRoots();
 
