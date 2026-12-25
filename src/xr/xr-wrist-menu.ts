@@ -110,7 +110,9 @@ type MenuStateSnapshot = {
     vignetteStrength: number;
     turnMode: XrTurnMode;
     moveSpeed: number;
-    tilePriority: 'default' | 'foveated' | 'walk';
+    tilePriority: 'default' | 'foveated' | 'walk' | 'auto';
+    autoInteriorActive: boolean;
+    autoInteriorRadius: number;
     renderMode: string;
     unlitScene: boolean;
     hasGsplat: boolean;
@@ -1636,9 +1638,13 @@ export class XrWristMenu {
             vignetteStrength: Number(obs.get('xr.vignetteStrength') ?? 0.75),
             turnMode: normalizeXrTurnMode(obs.get('xr.turnMode'), 'smooth'),
             moveSpeed: Number(obs.get('xr.moveSpeed') ?? 1.8),
-            tilePriority: obs.get('camera.tilePriority') === 'walk' ?
-                'walk' :
-                (obs.get('camera.tilePriority') === 'foveated' ? 'foveated' : 'default'),
+            tilePriority: (() => {
+                const raw = obs.get('camera.tilePriority');
+                if (raw === 'walk' || raw === 'foveated' || raw === 'auto') return raw;
+                return 'default';
+            })(),
+            autoInteriorActive: Boolean(obs.get('xr.autoInteriorActive')),
+            autoInteriorRadius: Math.round(Number(obs.get('xr.autoInteriorRadius') ?? 0)) || 0,
             renderMode: String(obs.get('debug.renderMode') ?? 'default'),
             unlitScene: Boolean(obs.get('scene.unlit')) || (Boolean(obs.get('scene.isTileset')) && obs.get('scene.tilesetLit') === false),
             hasGsplat: Boolean(obs.get('scene.hasGsplat')),
@@ -2746,17 +2752,27 @@ export class XrWristMenu {
             s.accent
         );
 
-        // Row 2: VR Tile streaming modes — Coarsest | Foveated (Gaze) | Interior (360°).
+        // Row 2: VR Tile streaming modes — Auto (raycast) | Coarsest | Foveated | Interior.
         const yPrio = 66;
         const btnH = 48;
+        const quarterW = (rowW - gap * 3) / 4;
         const thirdW = (rowW - gap * 2) / 3;
-        this.drawDockButton(ctx, 'dock-prio-default', padX, yPrio, thirdW, btnH, tr('Грубые', 'Coarsest', '粗模优先'), s.tilePriority === 'default', s.accent, null, () => {
+        const autoLabel = s.tilePriority === 'auto' && s.autoInteriorActive && s.autoInteriorRadius > 0 ?
+            `${tr('Авто', 'Auto', '自动')} ${s.autoInteriorRadius}${tr('м', 'm', 'm')}` :
+            tr('Авто', 'Auto', '自动');
+        const walkLabel = s.tilePriority === 'walk' && s.autoInteriorRadius > 0 ?
+            `${tr('Инт.', 'Int.', '室内')} ${s.autoInteriorRadius}${tr('м', 'm', 'm')}` :
+            tr('Интерьер', 'Interior', '室内');
+        this.drawDockButton(ctx, 'dock-prio-auto', padX, yPrio, quarterW, btnH, autoLabel, s.tilePriority === 'auto', s.accent, null, () => {
+            obs.set('camera.tilePriority', 'auto');
+        });
+        this.drawDockButton(ctx, 'dock-prio-default', padX + quarterW + gap, yPrio, quarterW, btnH, tr('Грубые', 'Coarsest', '粗模'), s.tilePriority === 'default', s.accent, null, () => {
             obs.set('camera.tilePriority', 'default');
         });
-        this.drawDockButton(ctx, 'dock-prio-foveated', padX + thirdW + gap, yPrio, thirdW, btnH, tr('Взгляд', 'Foveated', '注视优先'), s.tilePriority === 'foveated', s.accent, null, () => {
+        this.drawDockButton(ctx, 'dock-prio-foveated', padX + (quarterW + gap) * 2, yPrio, quarterW, btnH, tr('Взгляд', 'Foveated', '注视'), s.tilePriority === 'foveated', s.accent, null, () => {
             obs.set('camera.tilePriority', 'foveated');
         });
-        this.drawDockButton(ctx, 'dock-prio-walk', padX + (thirdW + gap) * 2, yPrio, thirdW, btnH, tr('Интерьер', 'Interior', '室内360°'), s.tilePriority === 'walk', s.accent, null, () => {
+        this.drawDockButton(ctx, 'dock-prio-walk', padX + (quarterW + gap) * 3, yPrio, quarterW, btnH, walkLabel, s.tilePriority === 'walk', s.accent, null, () => {
             obs.set('camera.tilePriority', 'walk');
         });
 

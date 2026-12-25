@@ -918,7 +918,8 @@ class InfoPanel extends React.Component <{
                                             { v: 'foveated', t: t('Center of view first', lang) },
                                             { v: 'cursor', t: t('Under the cursor first', lang) },
                                             { v: 'surface', t: t('Around the grab point first', lang) },
-                                            { v: 'walk', t: t('Interior viewing', lang) }
+                                            { v: 'walk', t: t('Interior viewing', lang) },
+                                            { v: 'auto', t: t('Auto interior (raycast)', lang) }
                                         ];
                                         const disabledPriorityOptions: Record<string, string> = {};
                                         if (!surfaceEnabled) disabledPriorityOptions.surface = t('Around the grab point first', lang);

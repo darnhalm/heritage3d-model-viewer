@@ -144,6 +144,7 @@ import { ShadowCatcher } from './shadow-catcher';
 import { normalizeThemeColor } from './theme';
 import { TileResolutionTint } from './tile-resolution-tint';
 import { GeoscanResourceProvider } from './tiles/geoscan-resource';
+import { InteriorEnclosureProbe } from './tiles/interior-enclosure-probe';
 import { debugResourceName, type TileDebugContext } from './tiles/tile-debug-trace';
 import { normalizeProjectedDepth } from './tiles/tile-focus';
 import { dimColor, EDGE_WIDTH_UNIT, gridIndex, TileManager, type TileDebugInfo, type TileDebugMode, type TileDebugStyle } from './tiles/tile-manager';
@@ -1294,9 +1295,15 @@ class Viewer {
 
     private lastCameraMode: CameraMode = 'orbit';
 
-    private tilePriorityBefore2d: 'surface' | 'walk' | null = null;
+    private tilePriorityBefore2d: 'surface' | 'walk' | 'auto' | null = null;
 
     private tilePriorityBeforeNonOrbit: 'surface' | null = null;
+
+    private interiorEnclosureProbe = new InteriorEnclosureProbe();
+
+    private lastPublishedAutoInteriorActive = false;
+
+    private lastPublishedAutoInteriorRadius = 0;
 
     microphoneController: MicrophoneController;
 
@@ -3623,7 +3630,7 @@ class Viewer {
                     this.observer.set('camera.tilePriority', this.orthoCanvas ? 'foveated' : (this.tilePriorityBefore2d ?? 'default'));
                     return;
                 }
-                if (this.orthoCanvas && (priority === 'surface' || priority === 'walk')) {
+                if (this.orthoCanvas && (priority === 'surface' || priority === 'walk' || priority === 'auto')) {
                     this.observer.set('camera.tilePriority', 'foveated');
                     return;
                 }
@@ -4335,7 +4342,7 @@ class Viewer {
         if (!this.tileManager) return;
 
         const mode = String(this.observer.get('camera.tilePriority') ?? 'foveated');
-        if (mode === 'default' || mode === 'walk') {
+        if (mode === 'default' || mode === 'walk' || (mode === 'auto' && this.interiorEnclosureProbe.enclosed)) {
             this.tileManager.focusDirection = null;
             this.tileManager.focusOrigin = null;
             return;
@@ -9642,6 +9649,74 @@ class Viewer {
     }
 
     /**
+     * Cast a small batch of 360° enclosure-probe rays against nearby loaded tiles and static
+     * meshes (independent of camera frustum) to detect indoor rooms and measure their size.
+     *
+     * @param origin - World-space ray origin (camera/head position).
+     * @param rays - Batch of unit directions and max distances in scene units.
+     * @param outDistances - Output hit distance in scene units per ray (or `null`).
+     */
+    private castEnclosureProbeBatch(
+        origin: Vec3,
+        rays: ReadonlyArray<{ dir: Vec3; maxDistance: number }>,
+        outDistances: Array<number | null>
+    ) {
+        let maxRange = 0;
+        for (let i = 0; i < rays.length; i++) {
+            if (rays[i].maxDistance > maxRange) maxRange = rays[i].maxDistance;
+        }
+        const staticMeshes = this.renderedMeshInstances(this.meshInstances);
+        const tileMeshes = this.tileManager ? this.tileManager.getEnclosureProbeMeshInstances(origin, maxRange) : [];
+        const meshes = tileMeshes.length > 0 ? [...staticMeshes, ...tileMeshes] : staticMeshes;
+
+        for (let r = 0; r < rays.length; r++) {
+            const { dir, maxDistance } = rays[r];
+            let bestDist = maxDistance;
+            let hitAny = false;
+
+            for (let m = 0; m < meshes.length; m++) {
+                const meshInstance = meshes[m];
+                if (!meshInstance.visible) continue;
+                const aabb = meshInstance.aabb;
+                if (!aabb) continue;
+                const min = aabb.getMin();
+                const max = aabb.getMax();
+                let near = 0;
+                let far = bestDist;
+                let intersects = true;
+
+                for (const axis of ['x', 'y', 'z'] as const) {
+                    const d = dir[axis];
+                    if (Math.abs(d) < 1e-8) {
+                        if (origin[axis] < min[axis] || origin[axis] > max[axis]) {
+                            intersects = false;
+                            break;
+                        }
+                        continue;
+                    }
+                    const t0 = (min[axis] - origin[axis]) / d;
+                    const t1 = (max[axis] - origin[axis]) / d;
+                    near = Math.max(near, Math.min(t0, t1));
+                    far = Math.min(far, Math.max(t0, t1));
+                    if (far < near) {
+                        intersects = false;
+                        break;
+                    }
+                }
+                if (!intersects || near > bestDist) continue;
+
+                const dist = intersectMeshTriangles(meshInstance, origin, dir, bestDist, this.meshGeometryCache);
+                if (dist !== null && dist < bestDist) {
+                    bestDist = dist;
+                    hitAny = true;
+                }
+            }
+
+            outDistances[r] = hitAny ? bestDist : null;
+        }
+    }
+
+    /**
      * Реакция на изменение набора видимых тайлов: перерисовать кадр и, пока не определено,
      * выяснить, освещён ли контент (unlit-сплаты из фотограмметрии vs лит-PBR). Флаг
      * читает панель, чтобы подписать режим и убрать неприменимые каналы.
@@ -9774,7 +9849,7 @@ class Viewer {
         this.picker.planePick = (x, y) => this.orthoCanvas?.pick(x, y) ?? null;
         this.cameraControls.mode = '2d';
         const prevPriority = this.observer.get('camera.tilePriority');
-        if (prevPriority === 'surface' || prevPriority === 'walk') {
+        if (prevPriority === 'surface' || prevPriority === 'walk' || prevPriority === 'auto') {
             this.observer.set('camera.tilePriority', 'foveated');
             this.tilePriorityBefore2d = prevPriority;
         } else {
@@ -9801,6 +9876,15 @@ class Viewer {
         }
         this.tileManager?.destroy();
         this.tileManager = null;
+        this.interiorEnclosureProbe.reset();
+        if (this.lastPublishedAutoInteriorActive) {
+            this.lastPublishedAutoInteriorActive = false;
+            this.observer.set('xr.autoInteriorActive', false);
+        }
+        if (this.lastPublishedAutoInteriorRadius !== 0) {
+            this.lastPublishedAutoInteriorRadius = 0;
+            this.observer.set('xr.autoInteriorRadius', 0);
+        }
         this.tilesetIsGeoscan = false;
         this.syncTileHdrOutput();
         this.updateViewCubeVisibility();
@@ -11179,15 +11263,46 @@ class Viewer {
         // Обход дерева тайлов идёт каждый кадр, даже когда рендера не будет: он дешёвый, а
         // решение «нужен ли кадр» принимает сам менеджер — по изменению набора видимых
         // тайлов (у приложения `autoRender === false`).
-        const interior = this.observer.get('camera.tilePriority') === 'walk';
+        const tilePriority = String(this.observer.get('camera.tilePriority') ?? 'default');
+        const metersPerSceneUnit = Number(this.observer.get('measure.unitScale')) || 1;
+        const manualInteriorRadius = Number(this.observer.get('camera.interiorRadius')) || 8;
+        const runEnclosureProbe = !!this.tileManager && !this.orthoCanvas &&
+            (tilePriority === 'auto' || (tilePriority === 'walk' && xrActive));
+        if (runEnclosureProbe) {
+            this.interiorEnclosureProbe.update(
+                performance.now(),
+                this.camera.getPosition(),
+                metersPerSceneUnit,
+                (origin, rays, out) => this.castEnclosureProbeBatch(origin, rays, out)
+            );
+        } else if (this.interiorEnclosureProbe.enclosed || this.interiorEnclosureProbe.measuredRadiusMeters !== null) {
+            this.interiorEnclosureProbe.reset();
+        }
+        const autoInteriorActive = tilePriority === 'auto' && this.interiorEnclosureProbe.enclosed;
+        const measuredRadius = this.interiorEnclosureProbe.measuredRadiusMeters;
+        const effectiveInteriorRadius = autoInteriorActive ?
+            (measuredRadius ?? manualInteriorRadius) :
+            (tilePriority === 'walk' && xrActive && measuredRadius !== null ?
+                Math.max(manualInteriorRadius, measuredRadius) :
+                manualInteriorRadius);
+        const publishedRadius = runEnclosureProbe && measuredRadius !== null ? Math.round(effectiveInteriorRadius) : 0;
+        if (autoInteriorActive !== this.lastPublishedAutoInteriorActive) {
+            this.lastPublishedAutoInteriorActive = autoInteriorActive;
+            this.observer.set('xr.autoInteriorActive', autoInteriorActive);
+        }
+        if (publishedRadius !== this.lastPublishedAutoInteriorRadius) {
+            this.lastPublishedAutoInteriorRadius = publishedRadius;
+            this.observer.set('xr.autoInteriorRadius', publishedRadius);
+        }
+        const interior = tilePriority === 'walk' || autoInteriorActive;
         this.tileManager?.setLodFadeEnabled(xrActive && this.observer.get('xr.lodFade') !== false);
         this.tileManager?.setDynamicSseMode(xrActive ? 'vr' : (this.cameraControls.mode === 'walk' ? 'walk' : 'off'));
         this.tileManager?.update(interior ? {
-            metersPerSceneUnit: Number(this.observer.get('measure.unitScale')) || 1,
+            metersPerSceneUnit,
             eyeHeight: this.cameraControls.walkEyeHeight,
             deltaTime,
             includeSupport: xrActive || this.cameraControls.mode === 'walk',
-            regionRadiusMeters: Number(this.observer.get('camera.interiorRadius')) || 8
+            regionRadiusMeters: effectiveInteriorRadius
         } : undefined);
         this.publishTileUiStats();
         this.prefetchAlternativeRepresentationRoots();
@@ -12209,7 +12324,8 @@ class Viewer {
             foveated: 'Center of view first',
             cursor: 'Under the cursor first',
             surface: 'Around the grab point first',
-            walk: 'Interior viewing' } as Record<string, string>)[order] ?? order;
+            walk: 'Interior viewing',
+            auto: 'Auto interior (raycast)' } as Record<string, string>)[order] ?? order;
         const navigationKey = ({ orbit: 'Orbit mode', fly: 'Fly mode', walk: 'Walk mode', '2d': '2D mode' } as Record<string, string>)[navigation] ?? navigation;
         const flags = [
             this.observer.get('debug.tileRecording') ? 'RECORDING' :

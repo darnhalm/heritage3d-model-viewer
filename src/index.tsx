@@ -474,7 +474,7 @@ const NAVIGATION_COOKIE_PREVIOUS = 'model-viewer-camera-navigation-v4';
 const NAVIGATION_COOKIE_LEGACY = 'model-viewer-camera-navigation-v3';
 const NAVIGATION_COOKIE_MAX_AGE = 60 * 60 * 24 * 365;
 let lastNavigationCookieValue: string | null = null;
-const PERSISTED_TILE_PRIORITIES = ['default', 'foveated', 'cursor', 'surface'];
+const PERSISTED_TILE_PRIORITIES = ['default', 'foveated', 'cursor', 'surface', 'auto'];
 let lastPersistentTilePriority = 'default';
 
 const saveNavigationCookie = (observer: Observer) => {

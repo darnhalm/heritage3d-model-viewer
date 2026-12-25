@@ -2950,6 +2950,59 @@ export class TileManager {
     }
 
     /**
+     * Collect one non-overlapping set of loaded tile meshes within `maxRadius` around `origin`
+     * in all 360° directions (independent of camera frustum), preferring the deepest ready
+     * children covering the region. Used by `InteriorEnclosureProbe` to measure surrounding
+     * walls and ceiling without missing surfaces behind the head.
+     *
+     * @param origin - World-space center of the ray probe.
+     * @param maxRadius - Maximum distance in scene units.
+     * @returns Nearby loaded mesh instances covering all directions around `origin`.
+     */
+    getEnclosureProbeMeshInstances(origin: Vec3, maxRadius: number): MeshInstance[] {
+        const result: MeshInstance[] = [];
+        if (!this.rootTile || this.disposed || !this.root.enabled) return result;
+        const walk = (tile: Tile): boolean => {
+            if (tile.obb && distanceToObb(tile.obb, origin) > maxRadius) {
+                return true;
+            }
+            const children = tile.externalRoot ? [tile.externalRoot] : tile.children;
+            const selfMeshes = tile.state === TILE_READY && tile.entity ? this.getTileMeshInstances(tile) : [];
+            if (tile.refine === 'ADD' && selfMeshes.length > 0) {
+                result.push(...selfMeshes);
+            }
+            if (children.length > 0) {
+                const sub: MeshInstance[] = [];
+                let allCovered = true;
+                for (const child of children) {
+                    const before = result.length;
+                    const childOk = walk(child);
+                    if (!childOk) allCovered = false;
+                    if (result.length > before) {
+                        for (let i = before; i < result.length; i++) sub.push(result[i]);
+                        result.length = before;
+                    }
+                }
+                if (tile.refine === 'ADD') {
+                    result.push(...sub);
+                    return allCovered || selfMeshes.length > 0;
+                }
+                if (allCovered && sub.length > 0) {
+                    result.push(...sub);
+                    return true;
+                }
+            }
+            if (selfMeshes.length > 0) {
+                result.push(...selfMeshes);
+                return true;
+            }
+            return false;
+        };
+        walk(this.rootTile);
+        return result;
+    }
+
+    /**
      * Request the coarsest non-empty overview branches in the background (even behind the user's
      * back) so the VR look-down map can capture a single complete top-down snapshot as soon as
      * the overview tiles finish streaming.

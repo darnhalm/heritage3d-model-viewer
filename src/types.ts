@@ -123,8 +123,8 @@ export interface ObserverData {
     colorLutOutput?: 'display' | 'linear',
         /** Понижать разрешение сцены, пока камера движется. */
         dynamicScale?: boolean,
-        /** Что грузить первым при обходе тайлов (`walk` — режим просмотра интерьеров со сферой вокруг камеры). */
-        tilePriority?: 'default' | 'foveated' | 'cursor' | 'surface' | 'walk',
+        /** Что грузить первым при обходе тайлов (`walk` — ручной интерьер, `auto` — авто-интерьер по лучам). */
+        tilePriority?: 'default' | 'foveated' | 'cursor' | 'surface' | 'walk' | 'auto',
         /** Радиус сферы предзагрузки вокруг камеры в режиме просмотра интерьеров (м). */
         interiorRadius?: number,
         /** Задавать пределы расстояния вручную, а не от габаритов сцены. */
