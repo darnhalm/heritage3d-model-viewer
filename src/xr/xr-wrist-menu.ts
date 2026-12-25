@@ -95,7 +95,6 @@ type MenuStateSnapshot = {
     tileLodFade: boolean;
     tileRays: boolean;
     tileFocusCone: boolean;
-    farFieldBackdrop: boolean;
     tileDebugMode: 'lod' | 'resolution' | 'quality';
     tileFreeze: boolean;
     tilePaused: boolean;
@@ -1622,7 +1621,6 @@ export class XrWristMenu {
             tileLodFade: obs.get('xr.lodFade') !== false,
             tileRays: Boolean(obs.get('debug.tileRays')),
             tileFocusCone: Boolean(obs.get('debug.tileFocusCone')),
-            farFieldBackdrop: Boolean(obs.get('xr.farFieldBackdrop')),
             tileDebugMode: obs.get('debug.tileDebugMode') === 'resolution' ?
                 'resolution' :
                 (obs.get('debug.tileDebugMode') === 'quality' ? 'quality' : 'lod'),
@@ -2851,16 +2849,14 @@ export class XrWristMenu {
         const isoText = s.tileLodLock ? `LOD ${currentIso}` : tr('LOD: Все', 'LOD: All', 'LOD: 全部');
         ctx.fillText(isoText, isoX + isoW * 0.5, y4 + btnH * 0.5 + 1);
 
-        // Row 6: Debug visualizers — Enclosure Rays | Foveated Cone | Far-Field Cubemap (60 m).
+        // Row 6: Debug visualizers — Enclosure Rays (with distances) | Foveated Center Cone Tint.
         const y5 = y4 + btnH + gap;
-        this.drawDockButton(ctx, 'dock-debug-rays', padX, y5, thirdW, btnH, tr('Лучи', 'Rays', '射线'), s.tileRays, s.accent, null, () => {
+        const halfW = (rowW - gap) / 2;
+        this.drawDockButton(ctx, 'dock-debug-rays', padX, y5, halfW, btnH, tr('Лучи (интерьер)', 'Interior Rays', '室内射线'), s.tileRays, s.accent, null, () => {
             obs.set('debug.tileRays', !s.tileRays);
         });
-        this.drawDockButton(ctx, 'dock-debug-focus', padX + thirdW + gap, y5, thirdW, btnH, tr('Зона взгляда', 'Focus Cone', '注视区'), s.tileFocusCone, s.accent, null, () => {
+        this.drawDockButton(ctx, 'dock-debug-focus', padX + halfW + gap, y5, halfW, btnH, tr('Зона взгляда', 'Focus Cone', '注视区'), s.tileFocusCone, s.accent, null, () => {
             obs.set('debug.tileFocusCone', !s.tileFocusCone);
-        });
-        this.drawDockButton(ctx, 'dock-far-field', padX + (thirdW + gap) * 2, y5, thirdW, btnH, tr('Фон 60м', 'Far 60m', '远景60m'), s.farFieldBackdrop, s.accent, null, () => {
-            obs.set('xr.farFieldBackdrop', !s.farFieldBackdrop);
         });
     }
 

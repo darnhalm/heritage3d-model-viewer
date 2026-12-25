@@ -679,14 +679,6 @@ export class TileManager {
 
     private interiorSphereCenter = new Vec3();
 
-    /** Optional VR Far-Field cutoff radius (scene units) beyond which 3D tiles are replaced by cubemap. */
-    private farFieldCutoff: number | null = null;
-
-    /** Distant tiles briefly protected while baking a sharper Far-Field Cubemap. */
-    private readonly farFieldBakeTiles = new Set<Tile>();
-
-    private farFieldBakeUntilMs = 0;
-
     private dynamicSseMode: 'off' | 'walk' | 'vr' = 'off';
 
     private readonly runningTiles = new Set<Tile>();
@@ -1567,9 +1559,6 @@ export class TileManager {
                 });
             }
         }
-        if (this.farFieldBakeTiles.size > 0 && performance.now() > this.farFieldBakeUntilMs) {
-            this.farFieldBakeTiles.clear();
-        }
         const maxPending = this.effectiveMaxPendingRequests();
         if (reconcileInterior || vrActive || Number.isFinite(maxPending)) {
             // Membership, not the priority assigned at enqueue time, determines
@@ -1577,7 +1566,7 @@ export class TileManager {
             const inRegion = (tile: Tile) => this.walking.hasTarget(tile) && this.intersectsClipBox(tile) &&
                 (tile.walkPriority === 'support' || !tile.obb || distanceToObb(tile.obb, this.interiorSphereCenter) <= this.interiorSphereRadius);
             const needed = (tile: Tile) => {
-                if (tile.lastUsedFrame === this.frame || this.overviewProtectedTiles.has(tile) || this.farFieldBakeTiles.has(tile)) return true;
+                if (tile.lastUsedFrame === this.frame || this.overviewProtectedTiles.has(tile)) return true;
                 if (reconcileInterior) return inRegion(tile);
                 if (vrActive) return this.frame - tile.lastUsedFrame <= VR_QUEUE_STALE_FRAMES;
                 return false;
@@ -1598,8 +1587,7 @@ export class TileManager {
                 this.runningTiles.forEach((tile) => {
                     const staleRunning = reconcileInterior ?
                         !needed(tile) :
-                        (!this.overviewProtectedTiles.has(tile) && !this.farFieldBakeTiles.has(tile) &&
-                            this.frame - tile.lastUsedFrame > VR_RUNNING_STALE_FRAMES);
+                        (!this.overviewProtectedTiles.has(tile) && this.frame - tile.lastUsedFrame > VR_RUNNING_STALE_FRAMES);
                     if (staleRunning && tile.loadToken && !tile.loadToken.cancelled) {
                         tile.loadToken.cancelled = true;
                         tile.loadToken.controller?.abort();
@@ -1675,7 +1663,6 @@ export class TileManager {
         const distance = tile.obb ? distanceToObb(tile.obb, this.view.cameraPos) : 0;
         if (this.interiorSphereRadius !== null && tile.obb &&
             distanceToObb(tile.obb, this.interiorSphereCenter) > this.interiorSphereRadius) return true;
-        if (this.interiorSphereRadius === null && this.farFieldCutoff !== null && distance > this.farFieldCutoff) return true;
         tile.lastUsedFrame = this.frame;
         tile.distance = distance;
         tile.central = this.isCentral(tile);
@@ -1821,9 +1808,6 @@ export class TileManager {
         const distance = child.obb ? distanceToObb(child.obb, this.view.cameraPos) : 0;
         if (this.interiorSphereRadius !== null && child.obb &&
             distanceToObb(child.obb, this.interiorSphereCenter) > this.interiorSphereRadius) {
-            return true;
-        }
-        if (this.interiorSphereRadius === null && this.farFieldCutoff !== null && distance > this.farFieldCutoff) {
             return true;
         }
         child.lastUsedFrame = this.frame;
@@ -2804,13 +2788,11 @@ export class TileManager {
         }
 
         const candidates = [...this.loaded].filter(tile => (!this.imageLayer || tile.depth > 1) && tile !== this.debugPickedTile &&
-            !this.recordedTiles.has(tile) && !this.walking.protectedTiles.has(tile) && !this.farFieldBakeTiles.has(tile) &&
-            !tile.selected && tile.lastUsedFrame !== this.frame);
+            !this.recordedTiles.has(tile) && !this.walking.protectedTiles.has(tile) && !tile.selected && tile.lastUsedFrame !== this.frame);
         if (isVr) {
             const camPos = this.view.cameraPos;
             const roomRadius = this.interiorSphereRadius;
             const roomCenter = this.interiorSphereCenter;
-            const farCutoff = roomRadius === null ? this.farFieldCutoff : null;
             candidates.sort((a, b) => {
                 // Interior Room Accumulator: while inside a room, evict ALL unseen exterior
                 // mid/fine tiles first so the full 128 MB / 512-tile cache accumulates and locks
@@ -2820,14 +2802,6 @@ export class TileManager {
                     const inRoomB = !b.obb || distanceToObb(b.obb, roomCenter) <= roomRadius;
                     const groupA = a.depth <= 3 ? 2 : (inRoomA ? 1 : 0);
                     const groupB = b.depth <= 3 ? 2 : (inRoomB ? 1 : 0);
-                    if (groupA !== groupB) return groupA - groupB;
-                } else if (farCutoff !== null) {
-                    // Far-Field Cubemap mode: once distant tiles are baked into the 1024x1024 MSAA
-                    // cubemap, evict unseen far tiles (>60 m) first so 128 MB stays focused on 0-60 m.
-                    const inNearA = !a.obb || distanceToObb(a.obb, camPos) <= farCutoff;
-                    const inNearB = !b.obb || distanceToObb(b.obb, camPos) <= farCutoff;
-                    const groupA = a.depth <= 3 ? 2 : (inNearA ? 1 : 0);
-                    const groupB = b.depth <= 3 ? 2 : (inNearB ? 1 : 0);
                     if (groupA !== groupB) return groupA - groupB;
                 }
                 // Keep coarse overview (<=3) and mid-level REPLACE parents (<=7) longest so head
@@ -2963,109 +2937,6 @@ export class TileManager {
         const meshes = new Set<MeshInstance>();
         this.walking.support.forEach(tile => this.getTileMeshInstances(tile).forEach(mesh => meshes.add(mesh)));
         return [...meshes];
-    }
-
-    /**
-     * Set or clear the VR Far-Field 3D cutoff radius (scene units). Tiles whose nearest point
-     * lies beyond this distance are skipped in live 3D rendering so the Far-Field Cubemap takes
-     * over cleanly with zero overlap.
-     *
-     * @param radiusSceneUnits - Split distance in scene units, or `null` to disable.
-     */
-    setFarFieldCutoff(radiusSceneUnits: number | null) {
-        this.farFieldCutoff = radiusSceneUnits !== null && Number.isFinite(radiusSceneUnits) && radiusSceneUnits > 0 ?
-            radiusSceneUnits : null;
-    }
-
-    /** Release temporary cache protection on distant tiles after a Far-Field Cubemap bake finishes. */
-    releaseFarFieldBakeProtection() {
-        this.farFieldBakeTiles.clear();
-        this.farFieldBakeUntilMs = 0;
-    }
-
-    /**
-     * Progressively request sharper distant tiles (beyond `minRadius`) for baking a crisp,
-     * non-baggy `1024x1024` MSAA Far-Field Cubemap, strictly yielding whenever the near 3D
-     * download queue is busy.
-     *
-     * @param origin - World-space center of the cubemap capture.
-     * @param minRadius - Inner cutoff in scene units (~0.84 * Z_split).
-     * @param metersPerSceneUnit - Scene unit scale (`measure.unitScale`).
-     * @returns Count of remaining pending distant bake tiles and currently ready exterior tiles.
-     */
-    requestFarFieldBackdropTiles(origin: Vec3, minRadius: number, metersPerSceneUnit: number): { pending: number; ready: number } {
-        let pending = 0;
-        let ready = 0;
-        if (!this.rootTile || this.disposed || !this.root.enabled) return { pending, ready };
-
-        const scale = Math.max(1e-6, metersPerSceneUnit);
-        const now = performance.now();
-        this.farFieldBakeUntilMs = now + 5000;
-        const maxNewRequests = this.queue.pending < 16 && this.loaded.size < VR_MAX_CACHED_TILES - 24 ? 10 : 0;
-        let issued = 0;
-
-        const walk = (tile: Tile) => {
-            if (tile.obb) {
-                const farExtent = tile.obb.center.distance(origin) + tile.obb.sphere.radius;
-                if (farExtent < minRadius) return;
-            }
-            const distScene = tile.obb ? distanceToObb(tile.obb, origin) : 0;
-            const distMeters = distScene * scale;
-            // Target crisp architectural silhouettes in the far field: ~0.65 m geometric error
-            // at 60-160 m (depth 7-9 on Kizhi), ~1.5 m at 160-350 m, ~3.5 m beyond 350 m.
-            const targetGeomErrMeters = distMeters < 160 ? 0.65 : (distMeters < 350 ? 1.5 : 3.5);
-            const tileGeomErrMeters = tile.geometricError * scale;
-
-            if (tile.externalTilesetUri && !tile.externalRoot) {
-                if (tile.state === TILE_UNLOADED && issued < maxNewRequests) {
-                    tile.lastUsedFrame = this.frame;
-                    tile.distance = distScene;
-                    tile.inFrustum = true;
-                    tile.error = Math.max(12, tile.obb ? this.projectedError(tile) : 20);
-                    this.requestExternalTileset(tile);
-                    this.farFieldBakeTiles.add(tile);
-                    issued++;
-                }
-                pending++;
-                return;
-            }
-
-            const children = tile.externalRoot ? [tile.externalRoot] : tile.children;
-            const wantDeeper = children.length > 0 && tile.depth < 9 &&
-                (tile.contentUris.length === 0 || tileGeomErrMeters > targetGeomErrMeters);
-
-            if (wantDeeper) {
-                for (let i = 0; i < children.length; i++) {
-                    walk(children[i]);
-                }
-                return;
-            }
-
-            if (tile.contentUris.length === 0) return;
-            if (tile.state === TILE_READY && tile.entity) {
-                ready++;
-                this.farFieldBakeTiles.add(tile);
-            } else if (tile.state === TILE_QUEUED || tile.state === TILE_LOADING) {
-                tile.lastUsedFrame = this.frame;
-                this.farFieldBakeTiles.add(tile);
-                pending++;
-            } else if (tile.state === TILE_UNLOADED) {
-                pending++;
-                if (issued < maxNewRequests) {
-                    tile.lastUsedFrame = this.frame;
-                    tile.distance = distScene;
-                    tile.inFrustum = true;
-                    tile.central = false;
-                    tile.error = Math.max(10, tile.obb ? this.projectedError(tile) : 14);
-                    this.requestContent(tile);
-                    this.farFieldBakeTiles.add(tile);
-                    issued++;
-                }
-            }
-        };
-
-        walk(this.rootTile);
-        return { pending, ready };
     }
 
     /** @returns Walking-region diagnostics, or null outside walking mode. */
