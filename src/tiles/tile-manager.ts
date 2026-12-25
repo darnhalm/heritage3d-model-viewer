@@ -313,6 +313,15 @@ const VR_FAST_TURN_DEG_PER_SEC = 55;
 /** Короткая выдержка (мс) после быстрого поворота головы до возобновления мелкого уточнения. */
 const VR_TURN_SETTLE_MS = 140;
 
+/** Потолок ожидающих заявок в VR, чтобы при обзоре больших сцен очередь не копила тысячи устаревших тайлов. */
+const VR_MAX_PENDING_REQUESTS = 96;
+
+/** Через сколько кадров вне поля зрения снимать ожидающую VR-заявку (~0.35–0.4 с). */
+const VR_QUEUE_STALE_FRAMES = 30;
+
+/** Через сколько кадров вне поля зрения отменять уже идущую VR-загрузку (~2 с). */
+const VR_RUNNING_STALE_FRAMES = 180;
+
 /**
  * Во сколько раз нехватка памяти может загрубить порог экранной ошибки.
  *
@@ -1497,7 +1506,8 @@ export class TileManager {
         // Finish updating both sets of requests before dispatching, including the
         // frame that switches back from interior to ordinary streaming.
         const reconcileInterior = wasInterior || !!walkView;
-        this.queue.setCollecting(reconcileInterior || !!this.interactive);
+        const vrActive = this.xrFrustums.length > 0;
+        this.queue.setCollecting(reconcileInterior || !!this.interactive || vrActive);
         const selection: Tile[] = [];
         const traversalStart = performance.now();
         this.visit(this.rootTile, selection);
@@ -1544,12 +1554,18 @@ export class TileManager {
                 });
             }
         }
-        if (reconcileInterior || Number.isFinite(this.maxPendingRequests)) {
+        const maxPending = this.effectiveMaxPendingRequests();
+        if (reconcileInterior || vrActive || Number.isFinite(maxPending)) {
             // Membership, not the priority assigned at enqueue time, determines
             // whether a request is still needed after a turn or radius change.
             const inRegion = (tile: Tile) => this.walking.hasTarget(tile) && this.intersectsClipBox(tile) &&
                 (tile.walkPriority === 'support' || !tile.obb || distanceToObb(tile.obb, this.view.cameraPos) <= this.interiorSphereRadius);
-            const needed = (tile: Tile) => tile.lastUsedFrame === this.frame || inRegion(tile);
+            const needed = (tile: Tile) => {
+                if (tile.lastUsedFrame === this.frame || this.overviewProtectedTiles.has(tile)) return true;
+                if (reconcileInterior) return inRegion(tile);
+                if (vrActive) return this.frame - tile.lastUsedFrame <= VR_QUEUE_STALE_FRAMES;
+                return false;
+            };
             this.queue.remove((tile, entry) => {
                 if (entry.walkMetadata) {
                     if (tile.implicit?.expanded || !inRegion(tile)) {
@@ -1562,15 +1578,18 @@ export class TileManager {
                 this.resetQueuedTile(tile);
                 return true;
             });
-            if (reconcileInterior && !this.frozen && !this.queue.isPaused) {
+            if ((reconcileInterior || vrActive) && !this.frozen && !this.queue.isPaused) {
                 this.runningTiles.forEach((tile) => {
-                    if (!needed(tile) && tile.loadToken && !tile.loadToken.cancelled) {
+                    const staleRunning = reconcileInterior ?
+                        !needed(tile) :
+                        (!this.overviewProtectedTiles.has(tile) && this.frame - tile.lastUsedFrame > VR_RUNNING_STALE_FRAMES);
+                    if (staleRunning && tile.loadToken && !tile.loadToken.cancelled) {
                         tile.loadToken.cancelled = true;
                         tile.loadToken.controller?.abort();
                     }
                 });
             }
-            this.queue.trim(this.maxPendingRequests).forEach((entry) => {
+            this.queue.trim(maxPending).forEach((entry) => {
                 if (entry.walkMetadata) this.walkingImplicitQueued.delete(entry.tile);
                 else this.resetQueuedTile(entry.tile);
             });
@@ -1870,9 +1889,16 @@ export class TileManager {
             this.offerCandidate(tile);
             return;
         }
-        if (force && this.queue.pending >= this.maxPendingRequests) return;
-        if (!this.queue.accepts(tile, this.maxPendingRequests)) return;
+        const maxPending = this.effectiveMaxPendingRequests();
+        if (force && this.queue.pending >= maxPending) return;
+        if (!this.queue.accepts(tile, maxPending)) return;
         this.enqueueContent(tile);
+    }
+
+    private effectiveMaxPendingRequests(): number {
+        return this.xrFrustums.length > 0 ?
+            Math.min(this.maxPendingRequests, VR_MAX_PENDING_REQUESTS) :
+            this.maxPendingRequests;
     }
 
     private enqueueContent(tile: Tile) {
@@ -2520,7 +2546,7 @@ export class TileManager {
      * Configure Cesium-style distance-dependent `dynamicScreenSpaceError` relaxation.
      * - `'off'` (desktop orbit/fly): uniform 1.0× SSE across all distances.
      * - `'walk'` (desktop first-person walk): 1.0× near, gently relaxing to ~2.25× at the horizon.
-     * - `'vr'` (WebXR stereo): 1.15× near (crisp close-ups), smoothly relaxing to ~3.8× at the horizon.
+     * - `'vr'` (WebXR stereo): 0.75× near/mid-range (compensating for ~100° stereo FOV), gently relaxing to ~1.75× at the horizon.
      *
      * @param mode - Active dynamic SSE profile.
      */
@@ -2544,16 +2570,18 @@ export class TileManager {
         if (mode === 'off') return base;
 
         const d = typeof distance === 'number' && Number.isFinite(distance) ? Math.max(0, distance) : 0;
-        const farSpan = Math.max(80, Math.min(220, this.bounds.halfExtents.length() * 0.35));
 
         if (mode === 'vr') {
-            // Focus Quest 3 GPU budget on near/mid geometry (1.15x up to 20 m) while smoothly
-            // relaxing distant horizon tiles up to 3.8x — true 3D with zero impostor doubling.
-            const t = d > 20 ? (1 - Math.exp(-(d - 20) / farSpan)) : 0;
-            return base * (1.15 + 2.65 * t);
+            // WebXR's wide ~100° stereo FOV yields ~1.6x smaller projected SSE than a 40° desktop
+            // camera. Keep near/mid architecture crisp (0.75x up to 45 m) and relax smoothly only
+            // toward the distant horizon (up to 1.75x); VRAM stays guarded by `errorTargetScale`.
+            const vrFarSpan = Math.max(120, Math.min(280, this.bounds.halfExtents.length() * 0.45));
+            const t = d > 45 ? (1 - Math.exp(-(d - 45) / vrFarSpan)) : 0;
+            return base * (0.75 + 1.0 * t);
         }
 
         // Desktop first-person walk: full 1.0x detail up to 25 m, gently relaxing to 2.25x at horizon.
+        const farSpan = Math.max(80, Math.min(220, this.bounds.halfExtents.length() * 0.35));
         const t = d > 25 ? (1 - Math.exp(-(d - 25) / farSpan)) : 0;
         return base * (1.0 + 1.25 * t);
     }
