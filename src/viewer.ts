@@ -163,6 +163,7 @@ import { SettingsService } from './viewer/settings-service';
 import { SurfaceFocus } from './viewer/surface-focus';
 import { TileClipBounds } from './viewer/tile-clip-bounds';
 import { XrSessionController, type XrSessionMode } from './xr/xr-controller';
+import { XrFarFieldBackdrop } from './xr/xr-far-field-backdrop';
 import { XrInteriorBackdrop } from './xr/xr-interior-backdrop';
 import { XrTileDebugOverlay } from './xr/xr-tile-debug-overlay';
 /**
@@ -1304,6 +1305,8 @@ class Viewer {
     private interiorEnclosureProbe = new InteriorEnclosureProbe();
 
     private xrInteriorBackdrop: XrInteriorBackdrop | null = null;
+
+    private xrFarFieldBackdrop: XrFarFieldBackdrop | null = null;
 
     private xrTileDebugOverlay: XrTileDebugOverlay | null = null;
 
@@ -2476,6 +2479,8 @@ class Viewer {
             onSessionEnd: () => {
                 this.cameraControls.enabled = this.savedCameraControlsEnabledBeforeXr;
                 this.xrInteriorBackdrop?.invalidate();
+                this.xrFarFieldBackdrop?.releaseGpuResources();
+                this.tileManager?.setFarFieldCutoff(null);
                 this.xrTileDebugOverlay?.hideAll();
                 if (this.orthoCanvas) {
                     this.orthoCanvas.reapply();
@@ -9897,6 +9902,7 @@ class Viewer {
         this.tileManager = null;
         this.interiorEnclosureProbe.reset();
         this.xrInteriorBackdrop?.invalidate();
+        this.xrFarFieldBackdrop?.invalidate();
         this.xrTileDebugOverlay?.hideAll();
         if (this.lastPublishedAutoInteriorActive) {
             this.lastPublishedAutoInteriorActive = false;
@@ -11327,6 +11333,25 @@ class Viewer {
             this.observer.set('xr.autoActiveMode', autoActiveMode);
         }
         const interior = tilePriority === 'walk' || autoInteriorActive;
+        const farFieldRequested = Boolean(this.observer.get('xr.farFieldBackdrop'));
+        const farFieldActive = xrActive && !interior && farFieldRequested && !!this.tileManager && !this.orthoCanvas;
+        const FAR_FIELD_SPLIT_METERS = 60;
+        const farFieldSplitScene = FAR_FIELD_SPLIT_METERS / Math.max(1e-6, metersPerSceneUnit);
+        if (farFieldActive && !this.xrFarFieldBackdrop) {
+            this.xrFarFieldBackdrop = new XrFarFieldBackdrop(
+                this.app,
+                this.camera,
+                (origin, nearCutoff, maxDepth) => this.tileManager?.getExteriorBackdropEntities(origin, nearCutoff, maxDepth) ?? [],
+                (origin, minRadius, scale) => this.tileManager?.requestFarFieldBackdropTiles(origin, minRadius, scale) ?? { pending: 0, ready: 0 },
+                () => this.tileManager?.releaseFarFieldBakeProtection()
+            );
+        } else if (!farFieldRequested && this.xrFarFieldBackdrop) {
+            this.xrFarFieldBackdrop.releaseGpuResources();
+        }
+        // Only cut off distant 3D tiles AFTER the first 6-frame cubemap is ready so toggling on never flashes empty sky.
+        this.tileManager?.setFarFieldCutoff(
+            farFieldActive && this.xrFarFieldBackdrop?.hasBackdrop ? farFieldSplitScene : null
+        );
         this.tileManager?.setLodFadeEnabled(xrActive && this.observer.get('xr.lodFade') !== false);
         this.tileManager?.setDynamicSseMode(xrActive ? 'vr' : (this.cameraControls.mode === 'walk' ? 'walk' : 'off'));
         this.tileManager?.update(interior ? {
@@ -11337,6 +11362,7 @@ class Viewer {
             regionRadiusMeters: effectiveInteriorRadius,
             regionCenter: roomCenter ?? undefined
         } : undefined);
+        this.xrFarFieldBackdrop?.update(farFieldActive, FAR_FIELD_SPLIT_METERS, metersPerSceneUnit);
         const backdropActive = xrActive && interior && !!this.tileManager && !this.orthoCanvas;
         if (backdropActive && !this.xrInteriorBackdrop) {
             this.xrInteriorBackdrop = new XrInteriorBackdrop(
