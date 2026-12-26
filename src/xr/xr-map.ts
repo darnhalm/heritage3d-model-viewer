@@ -40,7 +40,7 @@ export type XrMapOverviewState = {
 };
 
 const MAP_CANVAS_W = 640;
-const MAP_CANVAS_H = 700;
+const MAP_CANVAS_H = 768;
 const PHOTO_RES = 1024;
 const MAP_WORLD_WIDTH_M = 0.48;
 const MAP_ASPECT = MAP_CANVAS_H / MAP_CANVAS_W;
@@ -309,6 +309,16 @@ export class XrLookDownMap {
     private wasTriggerHeld = false;
 
     private wasFingerPoking = false;
+
+    private selectingZone = false;
+
+    private draggingZone = false;
+
+    private dragStartWorld: { x: number; z: number } | null = null;
+
+    private dragCurWorld: { x: number; z: number } | null = null;
+
+    private activeZone: { minX: number; maxX: number; minZ: number; maxZ: number } | null = null;
 
     private lastDrawTime = 0;
 
@@ -661,6 +671,12 @@ export class XrLookDownMap {
         this.pinnedOpen = false;
         this.zoomIndex = 0;
         this.followPlayer = false;
+        this.selectingZone = false;
+        this.draggingZone = false;
+        this.dragStartWorld = null;
+        this.dragCurWorld = null;
+        this.activeZone = null;
+        this.observer.set('xr.preloadZone', '');
         this.lastUvTileX = Number.NaN;
         this.forceRedraw = true;
     }
@@ -686,6 +702,12 @@ export class XrLookDownMap {
         this.cursorY = -1;
         this.wasTriggerHeld = false;
         this.wasFingerPoking = false;
+        this.selectingZone = false;
+        this.draggingZone = false;
+        this.dragStartWorld = null;
+        this.dragCurWorld = null;
+        this.activeZone = null;
+        this.observer.set('xr.preloadZone', '');
         this.lastUvTileX = Number.NaN;
     }
 
@@ -820,6 +842,9 @@ export class XrLookDownMap {
             this.cursorY = -1;
             this.wasTriggerHeld = false;
             this.wasFingerPoking = false;
+            this.draggingZone = false;
+            this.dragStartWorld = null;
+            this.dragCurWorld = null;
             return false;
         }
 
@@ -844,6 +869,9 @@ export class XrLookDownMap {
             this.cursorY = -1;
             this.wasTriggerHeld = false;
             this.wasFingerPoking = false;
+            this.draggingZone = false;
+            this.dragStartWorld = null;
+            this.dragCurWorld = null;
             return false;
         }
 
@@ -926,11 +954,30 @@ export class XrLookDownMap {
                 this.cursorY = poke.canvasY;
                 this.pokeProximity = poke.proximity;
                 const hitBtn = this.findButtonAt(poke.canvasX, poke.canvasY);
-                const hitPoi = hitBtn ? null : this.findPoiAt(poke.canvasX, poke.canvasY);
+                const hitPoi = (hitBtn || this.selectingZone) ? null : this.findPoiAt(poke.canvasX, poke.canvasY);
                 this.hoveredButtonId = hitBtn?.id ?? null;
                 this.hoveredPoiId = hitPoi?.poi.id ?? null;
 
-                if (poke.pressed && !this.wasFingerPoking && (hitBtn || hitPoi)) {
+                if (this.selectingZone && !hitBtn && this.isInsidePlot(poke.canvasX, poke.canvasY)) {
+                    if (poke.pressed && !this.wasFingerPoking) {
+                        pokedNow = true;
+                        this.wasFingerPoking = true;
+                        this.playPokeClick();
+                        const pt = this.mapToWorld(poke.canvasX, poke.canvasY, viewport);
+                        this.draggingZone = true;
+                        this.dragStartWorld = pt;
+                        this.dragCurWorld = pt;
+                        this.forceRedraw = true;
+                    } else if (this.draggingZone && !poke.released) {
+                        this.dragCurWorld = this.mapToWorld(poke.canvasX, poke.canvasY, viewport);
+                        this.forceRedraw = true;
+                    } else if (poke.released) {
+                        this.wasFingerPoking = false;
+                        if (this.draggingZone && this.dragStartWorld && this.dragCurWorld) {
+                            this.commitPreloadZone(this.dragStartWorld, this.dragCurWorld, metersPerSceneUnit);
+                        }
+                    }
+                } else if (poke.pressed && !this.wasFingerPoking && (hitBtn || hitPoi)) {
                     pokedNow = true;
                     this.wasFingerPoking = true;
                     this.playPokeClick();
@@ -938,8 +985,14 @@ export class XrLookDownMap {
                     else if (hitPoi) this.triggerPoiTeleport(hitPoi.poi);
                 } else if (poke.released) {
                     this.wasFingerPoking = false;
+                    if (this.draggingZone && this.dragStartWorld && this.dragCurWorld) {
+                        this.commitPreloadZone(this.dragStartWorld, this.dragCurWorld, metersPerSceneUnit);
+                    }
                 }
             } else {
+                if (this.draggingZone && this.wasFingerPoking && this.dragStartWorld && this.dragCurWorld) {
+                    this.commitPreloadZone(this.dragStartWorld, this.dragCurWorld, metersPerSceneUnit);
+                }
                 this.wasFingerPoking = false;
             }
 
@@ -951,7 +1004,7 @@ export class XrLookDownMap {
                     this.cursorX = hit.canvasX;
                     this.cursorY = hit.canvasY;
                     const hitBtn = this.findButtonAt(hit.canvasX, hit.canvasY);
-                    const hitPoi = hitBtn ? null : this.findPoiAt(hit.canvasX, hit.canvasY);
+                    const hitPoi = (hitBtn || this.selectingZone) ? null : this.findPoiAt(hit.canvasX, hit.canvasY);
                     this.hoveredButtonId = hitBtn?.id ?? null;
                     this.hoveredPoiId = hitPoi?.poi.id ?? null;
                     parseCssToColor(parseAccent(this.observer.get('theme.primaryColor')), tmpLaserColor);
@@ -961,24 +1014,47 @@ export class XrLookDownMap {
 
             const triggerBtn = rightSource?.gamepad?.buttons?.[0];
             const triggerHeld = !!rightSource?.selecting || (!!triggerBtn && (triggerBtn.pressed || triggerBtn.value > 0.5));
-            if (!pokedNow && !poke && pointingAtMap && triggerHeld && !this.wasTriggerHeld) {
-                if (this.hoveredButtonId) {
-                    const hitBtn = this.buttonHitboxes.find(b => b.id === this.hoveredButtonId);
-                    if (hitBtn) hitBtn.onClick();
-                } else if (this.hoveredPoiId) {
-                    const hitPoi = this.poiHitboxes.find(p => p.poi.id === this.hoveredPoiId);
-                    if (hitPoi) this.triggerPoiTeleport(hitPoi.poi);
+            if (!pokedNow && !poke) {
+                if (this.selectingZone && pointingAtMap && !this.hoveredButtonId && this.isInsidePlot(this.cursorX, this.cursorY)) {
+                    if (triggerHeld && !this.wasTriggerHeld) {
+                        const pt = this.mapToWorld(this.cursorX, this.cursorY, viewport);
+                        this.draggingZone = true;
+                        this.dragStartWorld = pt;
+                        this.dragCurWorld = pt;
+                        this.forceRedraw = true;
+                    } else if (this.draggingZone && triggerHeld) {
+                        this.dragCurWorld = this.mapToWorld(this.cursorX, this.cursorY, viewport);
+                        this.forceRedraw = true;
+                    }
+                } else if (this.draggingZone && triggerHeld && pointingAtMap) {
+                    this.dragCurWorld = this.mapToWorld(this.cursorX, this.cursorY, viewport);
+                    this.forceRedraw = true;
+                }
+
+                if (this.draggingZone && !triggerHeld && this.dragStartWorld && this.dragCurWorld) {
+                    this.commitPreloadZone(this.dragStartWorld, this.dragCurWorld, metersPerSceneUnit);
+                } else if (!this.draggingZone && pointingAtMap && triggerHeld && !this.wasTriggerHeld) {
+                    if (this.hoveredButtonId) {
+                        const hitBtn = this.buttonHitboxes.find(b => b.id === this.hoveredButtonId);
+                        if (hitBtn) hitBtn.onClick();
+                    } else if (this.hoveredPoiId) {
+                        const hitPoi = this.poiHitboxes.find(p => p.poi.id === this.hoveredPoiId);
+                        if (hitPoi) this.triggerPoiTeleport(hitPoi.poi);
+                    }
                 }
             }
             this.wasTriggerHeld = triggerHeld;
         } else {
             this.wasTriggerHeld = false;
             this.wasFingerPoking = false;
+            this.draggingZone = false;
+            this.dragStartWorld = null;
+            this.dragCurWorld = null;
         }
 
         const now = performance.now();
         const hoverChanged = prevHoveredPoiId !== this.hoveredPoiId || prevHoveredButtonId !== this.hoveredButtonId;
-        const intervalMs = this.captureState === 'building' ? 50 : ((pointingAtMap || this.followPlayer) ? 33 : 66);
+        const intervalMs = (this.captureState === 'building' || this.activeZone) ? 50 : ((pointingAtMap || this.followPlayer || this.draggingZone) ? 33 : 66);
         if ((this.forceRedraw || hoverChanged || now - this.lastDrawTime >= intervalMs) && this.ctx && this.hudTexture) {
             this.forceRedraw = false;
             this.lastDrawTime = now;
@@ -1181,6 +1257,63 @@ export class XrLookDownMap {
             x: MAP_PLOT_LEFT + ((u - vp.uMin) / vp.viewSize) * MAP_PLOT_INNER,
             y: MAP_PLOT_TOP + ((v - vp.vMin) / vp.viewSize) * MAP_PLOT_INNER
         };
+    }
+
+    private isInsidePlot(cx: number, cy: number): boolean {
+        return cx >= MAP_PLOT_LEFT && cx <= MAP_PLOT_LEFT + MAP_PLOT_INNER &&
+            cy >= MAP_PLOT_TOP && cy <= MAP_PLOT_TOP + MAP_PLOT_INNER;
+    }
+
+    private mapToWorld(cx: number, cy: number, vp: MapViewport): { x: number; z: number } {
+        const clampedX = Math.max(MAP_PLOT_LEFT, Math.min(MAP_PLOT_LEFT + MAP_PLOT_INNER, cx));
+        const clampedY = Math.max(MAP_PLOT_TOP, Math.min(MAP_PLOT_TOP + MAP_PLOT_INNER, cy));
+        const u = vp.uMin + ((clampedX - MAP_PLOT_LEFT) / MAP_PLOT_INNER) * vp.viewSize;
+        const v = vp.vMin + ((clampedY - MAP_PLOT_TOP) / MAP_PLOT_INNER) * vp.viewSize;
+        return {
+            x: this.mapMinX + u * (this.mapMaxX - this.mapMinX),
+            z: this.mapMinZ + v * (this.mapMaxZ - this.mapMinZ)
+        };
+    }
+
+    private commitPreloadZone(
+        a: { x: number; z: number },
+        b: { x: number; z: number },
+        metersPerSceneUnit: number
+    ) {
+        let minX = Math.min(a.x, b.x);
+        let maxX = Math.max(a.x, b.x);
+        let minZ = Math.min(a.z, b.z);
+        let maxZ = Math.max(a.z, b.z);
+        const scale = Math.max(1e-6, metersPerSceneUnit);
+        const dxMeters = (maxX - minX) * scale;
+        const dzMeters = (maxZ - minZ) * scale;
+        // If user clicked/tapped a single spot on a building, expand to a practical 12×12 m zone.
+        if (dxMeters < 1.5 && dzMeters < 1.5) {
+            const padUnits = 6 / scale;
+            const cx = (minX + maxX) * 0.5;
+            const cz = (minZ + maxZ) * 0.5;
+            minX = cx - padUnits;
+            maxX = cx + padUnits;
+            minZ = cz - padUnits;
+            maxZ = cz + padUnits;
+        }
+        this.activeZone = { minX, maxX, minZ, maxZ };
+        this.selectingZone = false;
+        this.draggingZone = false;
+        this.dragStartWorld = null;
+        this.dragCurWorld = null;
+        this.observer.set('xr.preloadZone', JSON.stringify(this.activeZone));
+        this.forceRedraw = true;
+    }
+
+    private clearPreloadZone() {
+        this.activeZone = null;
+        this.selectingZone = false;
+        this.draggingZone = false;
+        this.dragStartWorld = null;
+        this.dragCurWorld = null;
+        this.observer.set('xr.preloadZone', '');
+        this.forceRedraw = true;
     }
 
     private pickScaleBarStepMeters(visibleSpanMeters: number): number {
@@ -1542,6 +1675,50 @@ export class XrLookDownMap {
                 // Ignore malformed POI list.
             }
 
+            // Active or currently dragged preload zone rectangle (ground-to-domes 3D cache box).
+            const zoneRect = (this.draggingZone && this.dragStartWorld && this.dragCurWorld) ? {
+                minX: Math.min(this.dragStartWorld.x, this.dragCurWorld.x),
+                maxX: Math.max(this.dragStartWorld.x, this.dragCurWorld.x),
+                minZ: Math.min(this.dragStartWorld.z, this.dragCurWorld.z),
+                maxZ: Math.max(this.dragStartWorld.z, this.dragCurWorld.z)
+            } : this.activeZone;
+            if (zoneRect) {
+                const p0 = this.worldToMap(zoneRect.minX, zoneRect.minZ, vp);
+                const p1 = this.worldToMap(zoneRect.maxX, zoneRect.maxZ, vp);
+                const rx = Math.min(p0.x, p1.x);
+                const ry = Math.min(p0.y, p1.y);
+                const rw = Math.max(4, Math.abs(p1.x - p0.x));
+                const rh = Math.max(4, Math.abs(p1.y - p0.y));
+                ctx.save();
+                ctx.fillStyle = this.draggingZone ? 'rgba(56, 189, 248, 0.28)' : 'rgba(56, 189, 248, 0.18)';
+                ctx.fillRect(rx, ry, rw, rh);
+                ctx.lineWidth = 3;
+                ctx.strokeStyle = '#38bdf8';
+                if (this.draggingZone) ctx.setLineDash([8, 5]);
+                ctx.strokeRect(rx, ry, rw, rh);
+                ctx.setLineDash([]);
+
+                const wM = Math.max(1, Math.round((zoneRect.maxX - zoneRect.minX) * metersPerSceneUnit));
+                const hM = Math.max(1, Math.round((zoneRect.maxZ - zoneRect.minZ) * metersPerSceneUnit));
+                const dimLabel = `${wM}×${hM} ${meterUnit}`;
+                ctx.font = '700 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+                const dimW = ctx.measureText(dimLabel).width + 14;
+                const dimH = 22;
+                const dimX = Math.max(MAP_PLOT_LEFT + 6, Math.min(MAP_PLOT_LEFT + MAP_PLOT_INNER - dimW - 6, rx + rw * 0.5 - dimW * 0.5));
+                const dimY = ry > MAP_PLOT_TOP + 28 ? ry - dimH - 4 : ry + 6;
+                drawRoundedRect(ctx, dimX, dimY, dimW, dimH, 6);
+                ctx.fillStyle = 'rgba(12, 24, 36, 0.9)';
+                ctx.fill();
+                ctx.strokeStyle = '#38bdf8';
+                ctx.lineWidth = 1.5;
+                ctx.stroke();
+                ctx.fillStyle = '#bae6fd';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(dimLabel, dimX + dimW * 0.5, dimY + dimH * 0.5 + 1);
+                ctx.restore();
+            }
+
             // Player position & view cone (locked dead-center in GTA follow mode).
             const player = this.worldToMap(headPos.x, headPos.z, vp);
             const angle = Math.atan2(flatFwd.z, flatFwd.x);
@@ -1631,8 +1808,8 @@ export class XrLookDownMap {
         ctx.restore(); // end map plot clip
 
         // Map plot border.
-        ctx.strokeStyle = PCUI_BORDER;
-        ctx.lineWidth = 2;
+        ctx.strokeStyle = this.selectingZone ? '#38bdf8' : PCUI_BORDER;
+        ctx.lineWidth = this.selectingZone ? 3 : 2;
         ctx.strokeRect(MAP_PLOT_LEFT, MAP_PLOT_TOP, MAP_PLOT_INNER, MAP_PLOT_INNER);
 
         // Bottom control bar: [ - ] [ 2× ] [ + ]   [ ◎ На мне ]   [ ↓ Взгляд ]
@@ -1749,6 +1926,160 @@ export class XrLookDownMap {
                 this.forceRedraw = true;
             }
         );
+
+        // Row 2: 3D Tiles high-detail zone cache preloader.
+        const row2Top = barTop + btnH + 10;
+        const row2H = 56;
+        const row2W = MAP_CANVAS_W - 40;
+        const isTileset = Boolean(this.observer.get('scene.isTileset'));
+
+        if (!isTileset) {
+            drawRoundedRect(ctx, 20, row2Top, row2W, row2H, 10);
+            ctx.fillStyle = '#24252b';
+            ctx.fill();
+            ctx.lineWidth = 1.5;
+            ctx.strokeStyle = PCUI_BORDER;
+            ctx.stroke();
+            ctx.font = '600 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+            ctx.fillStyle = '#6f7380';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(
+                xrText(lang, 'Предзагрузка области доступна для 3D-тайлов', 'Zone cache preload is available for 3D Tiles', '区域预加载仅适用于 3D Tiles'),
+                20 + row2W * 0.5,
+                row2Top + row2H * 0.5 + 1
+            );
+        } else if (this.selectingZone) {
+            const cancelW = 132;
+            const hintW = row2W - cancelW - 10;
+            drawRoundedRect(ctx, 20, row2Top, hintW, row2H, 10);
+            ctx.fillStyle = 'rgba(14, 48, 72, 0.85)';
+            ctx.fill();
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = '#38bdf8';
+            ctx.stroke();
+            ctx.font = '700 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+            ctx.fillStyle = '#e0f2fe';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(
+                this.draggingZone ?
+                    xrText(lang, 'Отпусти курок для старта загрузки…', 'Release trigger to start preloading…', '松开扳机开始预加载…') :
+                    xrText(lang, 'Зажми курок и обведи здание на карте', 'Hold trigger and drag a box on the map', '按住扳机在地图上框选建筑'),
+                20 + hintW * 0.5,
+                row2Top + row2H * 0.5 + 1
+            );
+            this.drawMapButton(
+                ctx,
+                'zone-cancel',
+                20 + hintW + 10,
+                row2Top,
+                cancelW,
+                row2H,
+                xrText(lang, 'Отмена', 'Cancel', '取消'),
+                false,
+                accent,
+                16,
+                () => {
+                    this.selectingZone = false;
+                    this.draggingZone = false;
+                    this.dragStartWorld = null;
+                    this.dragCurWorld = null;
+                    this.forceRedraw = true;
+                }
+            );
+        } else if (this.activeZone) {
+            const resetW = 132;
+            const statusW = row2W - resetW - 10;
+            let done = false;
+            let depth = 0;
+            let ready = 0;
+            let total = 0;
+            let mb = 0;
+            let budgetMb = 192;
+            try {
+                const rawStatus = this.observer.get('xr.preloadZoneStatus');
+                if (typeof rawStatus === 'string' && rawStatus) {
+                    const parsed = JSON.parse(rawStatus) as {
+                        done?: boolean;
+                        depth?: number;
+                        ready?: number;
+                        total?: number;
+                        mb?: number;
+                        budgetMb?: number;
+                    };
+                    done = Boolean(parsed.done);
+                    depth = Number(parsed.depth) || 0;
+                    ready = Number(parsed.ready) || 0;
+                    total = Number(parsed.total) || 0;
+                    mb = Number(parsed.mb) || 0;
+                    budgetMb = Number(parsed.budgetMb) || 192;
+                }
+            } catch {
+                // Ignore malformed status payload.
+            }
+
+            const pct = done ? 100 : (total > 0 ? Math.min(99, Math.round((ready / total) * 100)) : 0);
+            drawRoundedRect(ctx, 20, row2Top, statusW, row2H, 10);
+            ctx.fillStyle = '#1e242c';
+            ctx.fill();
+            if (pct > 0) {
+                ctx.save();
+                drawRoundedRect(ctx, 20, row2Top, statusW, row2H, 10);
+                ctx.clip();
+                ctx.fillStyle = done ? 'rgba(34, 197, 94, 0.36)' : 'rgba(56, 189, 248, 0.34)';
+                ctx.fillRect(20, row2Top, (statusW * pct) / 100, row2H);
+                ctx.restore();
+            }
+            drawRoundedRect(ctx, 20, row2Top, statusW, row2H, 10);
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = done ? '#22c55e' : '#38bdf8';
+            ctx.stroke();
+
+            const statusText = done ?
+                xrText(lang, `Кэш ✓ · L${depth} · ${mb}/${budgetMb} МБ`, `Cached ✓ · L${depth} · ${mb}/${budgetMb} MB`, `已缓存 ✓ · L${depth} · ${mb}/${budgetMb} MB`) :
+                xrText(lang, `Загрузка ${pct}% · L${depth} · ${mb}/${budgetMb} МБ`, `Preloading ${pct}% · L${depth} · ${mb}/${budgetMb} MB`, `预加载 ${pct}% · L${depth} · ${mb}/${budgetMb} MB`);
+            ctx.font = '700 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+            ctx.fillStyle = PCUI_TEXT_PRIMARY;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(statusText, 20 + statusW * 0.5, row2Top + row2H * 0.5 + 1);
+
+            this.drawMapButton(
+                ctx,
+                'zone-clear',
+                20 + statusW + 10,
+                row2Top,
+                resetW,
+                row2H,
+                xrText(lang, 'Сбросить', 'Clear', '清除'),
+                false,
+                accent,
+                16,
+                () => this.clearPreloadZone()
+            );
+        } else {
+            this.drawMapButton(
+                ctx,
+                'zone-select',
+                20,
+                row2Top,
+                row2W,
+                row2H,
+                xrText(lang, '⬚ Выделить область в кэш (макс. детализация)', '⬚ Select Zone to Cache (Max Detail)', '⬚ 框选区域缓存（最高精度）'),
+                false,
+                '#0284c7',
+                16,
+                () => {
+                    this.selectingZone = true;
+                    this.draggingZone = false;
+                    this.dragStartWorld = null;
+                    this.dragCurWorld = null;
+                    this.forceRedraw = true;
+                },
+                !hasPhoto
+            );
+        }
 
         // Draw pointer cursor dot (shrinks smoothly as fingertip approaches direct poke touch).
         if (this.cursorX >= 0 && this.cursorY >= 0) {

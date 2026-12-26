@@ -304,8 +304,14 @@ const CACHE_BYTES_MOBILE_MAX = 128 * 1024 * 1024;
  */
 const CACHE_BYTES_VR_MAX = 128 * 1024 * 1024;
 
+/** Повышенный безопасный VR-бюджет кэша (сжатые GLB) при явном выделении области предзагрузки на карте. */
+const CACHE_BYTES_VR_ZONE_MAX = 192 * 1024 * 1024;
+
 /** Потолок числа загруженных тайлов в VR (при жёстком лимите 128 МБ — чтобы мелкие глубокие GLB не вытесняли родителей). */
 const VR_MAX_CACHED_TILES = 512;
+
+/** Повышенный потолок числа загруженных тайлов в VR при активной зоне предзагрузки с карты. */
+const VR_ZONE_MAX_CACHED_TILES = 640;
 
 /** Угловая скорость поворота головы (град/с), при которой временно придерживаются мелкие запросы. */
 const VR_FAST_TURN_DEG_PER_SEC = 55;
@@ -683,6 +689,23 @@ export class TileManager {
     private netSamples: Array<{ bytes: number; startMs: number; endMs: number }> = [];
 
     private cachedNetMbps: number | null = null;
+
+    /** Optional user-selected XZ preload zone drawn on the top-down VR map. */
+    private preloadZone: { minX: number; maxX: number; minZ: number; maxZ: number } | null = null;
+
+    private readonly preloadZonePinned = new Set<Tile>();
+
+    private preloadZoneTargetDepth = 5;
+
+    private preloadZoneCompletedDepth = 0;
+
+    private preloadZoneDone = false;
+
+    private preloadZoneReady = 0;
+
+    private preloadZoneTotal = 0;
+
+    private preloadZoneBytes = 0;
 
     private dynamicSseMode: 'off' | 'walk' | 'vr' = 'off';
 
@@ -1564,6 +1587,9 @@ export class TileManager {
                 });
             }
         }
+        if (this.preloadZone) {
+            this.stepPreloadZone(cachedBytes, byteBudget);
+        }
         const maxPending = this.effectiveMaxPendingRequests();
         if (reconcileInterior || vrActive || Number.isFinite(maxPending)) {
             // Membership, not the priority assigned at enqueue time, determines
@@ -1571,7 +1597,7 @@ export class TileManager {
             const inRegion = (tile: Tile) => this.walking.hasTarget(tile) && this.intersectsClipBox(tile) &&
                 (tile.walkPriority === 'support' || !tile.obb || distanceToObb(tile.obb, this.interiorSphereCenter) <= this.interiorSphereRadius);
             const needed = (tile: Tile) => {
-                if (tile.lastUsedFrame === this.frame || this.overviewProtectedTiles.has(tile)) return true;
+                if (tile.lastUsedFrame === this.frame || this.overviewProtectedTiles.has(tile) || this.preloadZonePinned.has(tile)) return true;
                 if (reconcileInterior) return inRegion(tile);
                 if (vrActive) return this.frame - tile.lastUsedFrame <= VR_QUEUE_STALE_FRAMES;
                 return false;
@@ -1592,7 +1618,8 @@ export class TileManager {
                 this.runningTiles.forEach((tile) => {
                     const staleRunning = reconcileInterior ?
                         !needed(tile) :
-                        (!this.overviewProtectedTiles.has(tile) && this.frame - tile.lastUsedFrame > VR_RUNNING_STALE_FRAMES);
+                        (!this.overviewProtectedTiles.has(tile) && !this.preloadZonePinned.has(tile) &&
+                            this.frame - tile.lastUsedFrame > VR_RUNNING_STALE_FRAMES);
                     if (staleRunning && tile.loadToken && !tile.loadToken.cancelled) {
                         tile.loadToken.cancelled = true;
                         tile.loadToken.controller?.abort();
@@ -1716,10 +1743,17 @@ export class TileManager {
         }
 
         // Гистерезис: чтобы на границе порога уровень не мигал туда-сюда каждый кадр,
-        // начинать уточнение дороже, чем его продолжать. В интерьере держим уже уточнённые
-        // стены чуть «липче» (35%), чтобы при шагах по комнате детализация не сбрасывалась.
-        const releaseHysteresis = this.interiorSphereRadius !== null ? 0.35 : HYSTERESIS;
-        const threshold = this.errorTarget(tile.distance) * (tile.wasRefined ? 1 - releaseHysteresis : 1 + HYSTERESIS);
+        // начинать уточнение дороже, чем его продолжать. В интерьере и внутри предзагруженной
+        // зоны держим уже уточнённые тайлы «липче» (35%), а для уже готовых в RAM детей
+        // предзагруженной зоны снижаем порог на 0.65x, чтобы закэшированный памятник был виден чётко.
+        const inZone = !!this.preloadZone && this.tileIntersectsPreloadZone(tile);
+        const zoneChildrenReady = inZone && children.length > 0 && children.every((c) => {
+            const target = c.externalRoot ?? c;
+            return target.contentUris.length === 0 || (target.state === TILE_READY && !!target.entity);
+        });
+        const releaseHysteresis = (this.interiorSphereRadius !== null || inZone) ? 0.35 : HYSTERESIS;
+        const zoneBoost = zoneChildrenReady ? 0.65 : 1;
+        const threshold = this.errorTarget(tile.distance) * zoneBoost * (tile.wasRefined ? 1 - releaseHysteresis : 1 + HYSTERESIS);
         // Structural/external nodes have no drawable fallback of their own. Their children
         // must be visited even when the wrapper's geometricError is zero.
         const needsDetail = tile.contentUris.length === 0 || tile.error > threshold;
@@ -2748,7 +2782,8 @@ export class TileManager {
         );
 
         if (this.xrFrustums.length > 0) {
-            return Math.min(CACHE_BYTES_VR_MAX, Math.max(CACHE_BYTES_MOBILE_MAX, budget));
+            const vrCap = this.preloadZone ? CACHE_BYTES_VR_ZONE_MAX : CACHE_BYTES_VR_MAX;
+            return Math.min(vrCap, Math.max(CACHE_BYTES_MOBILE_MAX, budget));
         }
 
         // `deviceMemory` отдаёт только Chromium; где его нет, остаётся общий потолок.
@@ -2784,7 +2819,8 @@ export class TileManager {
      */
     private evictStale(cachedBytes: number, byteBudget: number): number {
         const isVr = this.xrFrustums.length > 0;
-        const effectiveMaxTiles = isVr ? Math.max(this.options.maxCachedTiles, VR_MAX_CACHED_TILES) : this.options.maxCachedTiles;
+        const vrTileCap = this.preloadZone ? VR_ZONE_MAX_CACHED_TILES : VR_MAX_CACHED_TILES;
+        const effectiveMaxTiles = isVr ? Math.max(this.options.maxCachedTiles, vrTileCap) : this.options.maxCachedTiles;
         let excessTiles = this.loaded.size - effectiveMaxTiles;
         // When memory pressure coarsened LOD, evict stale tiles past the release threshold so errorTargetScale can recover.
         const targetBytes = this.errorTargetScale > 1.001 ?
@@ -2797,12 +2833,23 @@ export class TileManager {
         }
 
         const candidates = [...this.loaded].filter(tile => (!this.imageLayer || tile.depth > 1) && tile !== this.debugPickedTile &&
-            !this.recordedTiles.has(tile) && !this.walking.protectedTiles.has(tile) && !tile.selected && tile.lastUsedFrame !== this.frame);
+            !this.recordedTiles.has(tile) && !this.walking.protectedTiles.has(tile) && !this.preloadZonePinned.has(tile) &&
+            !tile.selected && tile.lastUsedFrame !== this.frame);
         if (isVr) {
             const camPos = this.view.cameraPos;
             const roomRadius = this.interiorSphereRadius;
             const roomCenter = this.interiorSphereCenter;
+            const hasZone = !!this.preloadZone;
             candidates.sort((a, b) => {
+                // Preload Zone protection: evict ALL unseen non-zone tiles (>depth 3) first so
+                // the selected building/area gets the full 192 MB / 640-tile cache.
+                if (hasZone) {
+                    const inZoneA = this.tileIntersectsPreloadZone(a);
+                    const inZoneB = this.tileIntersectsPreloadZone(b);
+                    const zGroupA = a.depth <= 3 ? 2 : (inZoneA ? 1 : 0);
+                    const zGroupB = b.depth <= 3 ? 2 : (inZoneB ? 1 : 0);
+                    if (zGroupA !== zGroupB) return zGroupA - zGroupB;
+                }
                 // Interior Room Accumulator: while inside a room, evict ALL unseen exterior
                 // mid/fine tiles first so the full 128 MB / 512-tile cache accumulates and locks
                 // the room's walls, ceiling, and floor without resetting as the user walks around.
@@ -2984,6 +3031,192 @@ export class TileManager {
         if (mergedMs > 0) {
             const mbps = (totalBytes * 8) / (mergedMs * 1000);
             this.cachedNetMbps = Math.round(mbps * 10) / 10;
+        }
+    }
+
+    private tileIntersectsPreloadZone(tile: Tile): boolean {
+        const z = this.preloadZone;
+        if (!z) return false;
+        const obb = tile.obb;
+        if (!obb) return true;
+        const ax = obb.halfAxes;
+        const ex = Math.abs(ax[0].x) + Math.abs(ax[1].x) + Math.abs(ax[2].x);
+        const ez = Math.abs(ax[0].z) + Math.abs(ax[1].z) + Math.abs(ax[2].z);
+        return obb.center.x + ex >= z.minX && obb.center.x - ex <= z.maxX &&
+            obb.center.z + ez >= z.minZ && obb.center.z - ez <= z.maxZ;
+    }
+
+    /**
+     * Set or clear a user-selected XZ preload zone (full vertical column from ground to roof/domes).
+     * Tiles intersecting this zone are preloaded breadth-first layer-by-layer into Quest 3 RAM
+     * (up to the boosted 192 MB / 640-tile cap) and pinned against eviction.
+     *
+     * @param zone - World-space XZ rectangle, or `null` to clear and release pinned tiles.
+     */
+    setPreloadZone(zone: { minX: number; maxX: number; minZ: number; maxZ: number } | null) {
+        if (!zone) {
+            this.preloadZone = null;
+            this.preloadZonePinned.clear();
+            this.preloadZoneTargetDepth = 5;
+            this.preloadZoneCompletedDepth = 0;
+            this.preloadZoneDone = false;
+            this.preloadZoneReady = 0;
+            this.preloadZoneTotal = 0;
+            this.preloadZoneBytes = 0;
+            this.onChange();
+            return;
+        }
+        const minX = Math.min(zone.minX, zone.maxX);
+        const maxX = Math.max(zone.minX, zone.maxX);
+        const minZ = Math.min(zone.minZ, zone.maxZ);
+        const maxZ = Math.max(zone.minZ, zone.maxZ);
+        if (this.preloadZone &&
+            Math.abs(this.preloadZone.minX - minX) < 1e-3 &&
+            Math.abs(this.preloadZone.maxX - maxX) < 1e-3 &&
+            Math.abs(this.preloadZone.minZ - minZ) < 1e-3 &&
+            Math.abs(this.preloadZone.maxZ - maxZ) < 1e-3) {
+            return;
+        }
+        this.preloadZone = { minX, maxX, minZ, maxZ };
+        this.preloadZonePinned.clear();
+        this.preloadZoneTargetDepth = 5;
+        this.preloadZoneCompletedDepth = 0;
+        this.preloadZoneDone = false;
+        this.preloadZoneReady = 0;
+        this.preloadZoneTotal = 0;
+        this.preloadZoneBytes = 0;
+        this.onChange();
+    }
+
+    /**
+     * Current VR map preload zone progress snapshot.
+     *
+     * @returns Status object with active/done flags, completed LOD depth, counts, and byte usage.
+     */
+    getPreloadZoneStatus(): {
+        active: boolean;
+        done: boolean;
+        depth: number;
+        ready: number;
+        total: number;
+        bytes: number;
+        budgetBytes: number;
+        } {
+        return {
+            active: !!this.preloadZone,
+            done: this.preloadZoneDone,
+            depth: Math.max(this.preloadZoneCompletedDepth, this.preloadZoneTargetDepth),
+            ready: this.preloadZoneReady,
+            total: this.preloadZoneTotal,
+            bytes: this.preloadZoneBytes,
+            budgetBytes: this.cacheByteBudget()
+        };
+    }
+
+    private stepPreloadZone(cachedBytes: number, byteBudget: number) {
+        if (!this.preloadZone || !this.rootTile || this.disposed || this.frozen || this.queue.isPaused) return;
+        const isVr = this.xrFrustums.length > 0;
+        const maxTilesCap = isVr ? Math.max(this.options.maxCachedTiles, VR_ZONE_MAX_CACHED_TILES) : this.options.maxCachedTiles;
+
+        // Calculate actual memory occupied by pinned/zone tiles (excluding evictable exterior tiles).
+        let zoneLoadedBytes = 0;
+        let zoneLoadedTiles = 0;
+        this.loaded.forEach((t) => {
+            if (this.tileIntersectsPreloadZone(t)) {
+                zoneLoadedBytes += t.bytes;
+                zoneLoadedTiles++;
+            }
+        });
+        this.preloadZoneBytes = zoneLoadedBytes;
+
+        if (this.preloadZoneDone) return;
+
+        const budgetFull = zoneLoadedBytes >= byteBudget * 0.88 || zoneLoadedTiles >= maxTilesCap - 24;
+        const maxNew = (!budgetFull && this.queue.pending < 64) ? 12 : 0;
+        let issued = 0;
+        let total = 0;
+        let ready = 0;
+        let unfinished = 0;
+        let hasDeeper = false;
+        const targetDepth = this.preloadZoneTargetDepth;
+
+        const walk = (tile: Tile) => {
+            if (!this.intersectsClipBox(tile) || !this.tileIntersectsPreloadZone(tile)) return;
+
+            if (tile.externalTilesetUri && !tile.externalRoot) {
+                total++;
+                unfinished++;
+                if (tile.state === TILE_UNLOADED && issued < maxNew) {
+                    tile.lastUsedFrame = this.frame;
+                    tile.inFrustum = true;
+                    tile.error = Math.max(tile.error, 200);
+                    this.requestExternalTileset(tile);
+                    this.preloadZonePinned.add(tile);
+                    issued++;
+                } else if (tile.state === TILE_QUEUED || tile.state === TILE_LOADING) {
+                    tile.lastUsedFrame = this.frame;
+                    this.preloadZonePinned.add(tile);
+                }
+                return;
+            }
+
+            if (!this.interactive && tile.implicit && !tile.implicit.expanded) {
+                this.expandImplicit(tile);
+                total++;
+                unfinished++;
+                return;
+            }
+
+            const children = tile.externalRoot ? [tile.externalRoot] : tile.children;
+
+            if (tile.contentUris.length > 0 && tile.depth <= targetDepth) {
+                total++;
+                if (tile.state === TILE_READY && tile.entity) {
+                    ready++;
+                    this.preloadZonePinned.add(tile);
+                } else if (tile.state === TILE_QUEUED || tile.state === TILE_LOADING) {
+                    unfinished++;
+                    tile.lastUsedFrame = this.frame;
+                    this.preloadZonePinned.add(tile);
+                } else if (tile.state === TILE_UNLOADED) {
+                    unfinished++;
+                    if (issued < maxNew) {
+                        tile.lastUsedFrame = this.frame;
+                        tile.inFrustum = true;
+                        tile.central = false;
+                        // Prioritize shallower levels first so the entire zone sharpens uniformly.
+                        tile.error = Math.max(25, 250 - tile.depth * 12);
+                        this.requestContent(tile);
+                        this.preloadZonePinned.add(tile);
+                        issued++;
+                    }
+                }
+            }
+
+            if (tile.depth < targetDepth) {
+                for (let i = 0; i < children.length; i++) {
+                    walk(children[i]);
+                }
+            } else if (children.length > 0) {
+                hasDeeper = true;
+            }
+        };
+
+        walk(this.rootTile);
+        this.preloadZoneReady = ready;
+        this.preloadZoneTotal = Math.max(total, ready);
+
+        if (budgetFull) {
+            this.preloadZoneDone = true;
+            return;
+        }
+        if (total > 0 && unfinished === 0) {
+            this.preloadZoneCompletedDepth = targetDepth;
+            if (hasDeeper && targetDepth < 13) {
+                this.preloadZoneTargetDepth = targetDepth + 1;
+            } else {
+                this.preloadZoneDone = true;
+            }
         }
     }
 

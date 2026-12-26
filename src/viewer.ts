@@ -1318,6 +1318,10 @@ class Viewer {
 
     private lastPublishedAutoActiveMode: 'walk' | 'default' | 'foveated' = 'foveated';
 
+    private lastAppliedPreloadZoneRaw = '';
+
+    private lastPublishedPreloadZoneStatus = '';
+
     microphoneController: MicrophoneController;
 
     settingsService: SettingsService;
@@ -2480,6 +2484,9 @@ class Viewer {
                 this.cameraControls.enabled = this.savedCameraControlsEnabledBeforeXr;
                 this.xrInteriorBackdrop?.invalidate();
                 this.xrDustMotes?.hide();
+                this.tileManager?.setPreloadZone(null);
+                this.lastAppliedPreloadZoneRaw = '';
+                this.observer.set('xr.preloadZone', '');
                 this.xrTileDebugOverlay?.hideAll();
                 if (this.orthoCanvas) {
                     this.orthoCanvas.reapply();
@@ -9902,6 +9909,12 @@ class Viewer {
         this.tileManager = null;
         this.interiorEnclosureProbe.reset();
         this.xrInteriorBackdrop?.invalidate();
+        this.lastAppliedPreloadZoneRaw = '';
+        this.observer.set('xr.preloadZone', '');
+        if (this.lastPublishedPreloadZoneStatus !== '') {
+            this.lastPublishedPreloadZoneStatus = '';
+            this.observer.set('xr.preloadZoneStatus', '');
+        }
         this.xrTileDebugOverlay?.hideAll();
         if (this.lastPublishedAutoInteriorActive) {
             this.lastPublishedAutoInteriorActive = false;
@@ -11332,6 +11345,50 @@ class Viewer {
             this.observer.set('xr.autoActiveMode', autoActiveMode);
         }
         const interior = tilePriority === 'walk' || autoInteriorActive;
+        if (this.tileManager && xrActive && !this.orthoCanvas) {
+            const rawZone = String(this.observer.get('xr.preloadZone') ?? '');
+            if (rawZone !== this.lastAppliedPreloadZoneRaw) {
+                this.lastAppliedPreloadZoneRaw = rawZone;
+                if (!rawZone) {
+                    this.tileManager.setPreloadZone(null);
+                } else {
+                    try {
+                        const parsed = JSON.parse(rawZone) as { minX?: number; maxX?: number; minZ?: number; maxZ?: number };
+                        if (Number.isFinite(parsed.minX) && Number.isFinite(parsed.maxX) &&
+                            Number.isFinite(parsed.minZ) && Number.isFinite(parsed.maxZ)) {
+                            this.tileManager.setPreloadZone({
+                                minX: Number(parsed.minX),
+                                maxX: Number(parsed.maxX),
+                                minZ: Number(parsed.minZ),
+                                maxZ: Number(parsed.maxZ)
+                            });
+                        }
+                    } catch {
+                        this.tileManager.setPreloadZone(null);
+                    }
+                }
+            }
+            const zStatus = this.tileManager.getPreloadZoneStatus();
+            const statusJson = zStatus.active ?
+                JSON.stringify({
+                    active: true,
+                    done: zStatus.done,
+                    depth: zStatus.depth,
+                    ready: zStatus.ready,
+                    total: zStatus.total,
+                    mb: Math.round(zStatus.bytes / 1048576),
+                    budgetMb: Math.round(zStatus.budgetBytes / 1048576)
+                }) : '';
+            if (statusJson !== this.lastPublishedPreloadZoneStatus) {
+                this.lastPublishedPreloadZoneStatus = statusJson;
+                this.observer.set('xr.preloadZoneStatus', statusJson);
+            }
+        } else if (this.lastPublishedPreloadZoneStatus !== '') {
+            this.tileManager?.setPreloadZone(null);
+            this.lastAppliedPreloadZoneRaw = '';
+            this.lastPublishedPreloadZoneStatus = '';
+            this.observer.set('xr.preloadZoneStatus', '');
+        }
         this.tileManager?.setLodFadeEnabled(xrActive && this.observer.get('xr.lodFade') !== false);
         this.tileManager?.setDynamicSseMode(xrActive ? 'vr' : (this.cameraControls.mode === 'walk' ? 'walk' : 'off'));
         this.tileManager?.update(interior ? {
