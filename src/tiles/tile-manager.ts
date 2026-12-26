@@ -1730,7 +1730,9 @@ export class TileManager {
         }
 
         if (tile.externalTilesetUri && !tile.externalRoot && tile.state === TILE_UNLOADED) {
-            this.frameHasPendingVisibleTiles = true;
+            if (!this.preloadZonePinned.has(tile) && tile.central && tile.distance < 35) {
+                this.frameHasPendingVisibleTiles = true;
+            }
             this.requestExternalTileset(tile);
         }
 
@@ -1739,7 +1741,9 @@ export class TileManager {
         // него контент, ни есть ли дети. При этом лишнего не качается: сюда попадают
         // только узлы, в которые родитель решил углубиться.
         if (!this.interactive && tile.implicit && !tile.implicit.expanded) {
-            this.frameHasPendingVisibleTiles = true;
+            if (!this.preloadZonePinned.has(tile) && tile.central && tile.distance < 35) {
+                this.frameHasPendingVisibleTiles = true;
+            }
             this.expandImplicit(tile);
         }
 
@@ -1782,7 +1786,8 @@ export class TileManager {
         if (!skipIntermediateForReadyZone) {
             this.requestContent(tile);
         }
-        if (tile.contentUris.length > 0 && (tile.state === TILE_QUEUED || tile.state === TILE_LOADING)) {
+        if (tile.contentUris.length > 0 && (tile.state === TILE_QUEUED || tile.state === TILE_LOADING) &&
+            !this.preloadZonePinned.has(tile) && tile.central && tile.distance < 30) {
             this.frameHasPendingVisibleTiles = true;
         }
 
@@ -1896,7 +1901,9 @@ export class TileManager {
         if (child.externalTilesetUri && !child.externalRoot) {
             const projErr = child.obb ? this.projectedError(child) : Infinity;
             child.error = Math.max(projErr, parentError * 0.5);
-            this.frameHasPendingVisibleTiles = true;
+            if (!this.preloadZonePinned.has(child) && child.central && child.distance < 35) {
+                this.frameHasPendingVisibleTiles = true;
+            }
             if (child.state === TILE_UNLOADED) {
                 this.requestExternalTileset(child);
             }
@@ -1906,7 +1913,9 @@ export class TileManager {
             return this.ensureDirectReplaceChildReady(child.externalRoot, parentError);
         }
         if (child.implicit && !child.implicit.expanded) {
-            this.frameHasPendingVisibleTiles = true;
+            if (!this.preloadZonePinned.has(child) && child.central && child.distance < 35) {
+                this.frameHasPendingVisibleTiles = true;
+            }
             if (!this.interactive) {
                 this.expandImplicit(child);
             }
@@ -1918,7 +1927,9 @@ export class TileManager {
             }
             const projErr = child.obb ? this.projectedError(child) : Infinity;
             child.error = Math.max(projErr, parentError * 0.5);
-            this.frameHasPendingVisibleTiles = true;
+            if (!this.preloadZonePinned.has(child) && child.central && child.distance < 30) {
+                this.frameHasPendingVisibleTiles = true;
+            }
             this.requestContent(child);
             return false;
         }
@@ -3281,9 +3292,10 @@ export class TileManager {
         });
         this.preloadZoneBytes = zoneLoadedBytes;
 
-        // Yield Wi-Fi bandwidth to live gaze / interior room tiles whenever they are downloading.
+        // Yield most Wi-Fi bandwidth to live gaze / interior room tiles when they are loading,
+        // while still keeping 1 gentle trickle slot so the preload zone never stalls at 0%.
         const eyesBusy = this.frameHasPendingVisibleTiles;
-        const maxNewMeta = (!this.preloadZoneDone && !eyesBusy && this.queue.pending < 48) ? 8 : 0;
+        const maxNewMeta = (!this.preloadZoneDone && this.queue.pending < 48) ? (eyesBusy ? 2 : 8) : 0;
         let issuedMeta = 0;
         let metaPending = 0;
         let maxLeafDepth = 0;
@@ -3314,10 +3326,10 @@ export class TileManager {
                 return { covered: false, hasLeaf: true };
             }
 
-            if (!this.interactive && tile.implicit && !tile.implicit.expanded) {
+            if (tile.implicit && !tile.implicit.expanded) {
                 metaPending++;
-                if (!this.preloadZoneDone && issuedMeta < maxNewMeta) {
-                    this.expandImplicit(tile);
+                if (!this.preloadZoneDone && !tile.implicit.pending && issuedMeta < maxNewMeta) {
+                    this.expandImplicit(tile, true);
                     issuedMeta++;
                 }
                 return { covered: false, hasLeaf: true };
@@ -3404,8 +3416,8 @@ export class TileManager {
         // Prioritize leaves closest to the player so the nearest facade sharpens first.
         const camPos = this.view.cameraPos;
         const diskMode = this.preloadZonePhase === 'disk';
-        const maxNewRam = (!diskMode && !eyesBusy && this.queue.pending < 48) ? 10 : 0;
-        const maxDiskInFlight = eyesBusy ? 0 : 4;
+        const maxNewRam = (!diskMode && this.queue.pending < 64) ? (eyesBusy ? 2 : 10) : 0;
+        const maxDiskInFlight = eyesBusy ? 1 : 4;
         let ready = 0;
         let unfinished = 0;
         const toLoad: Tile[] = [];
@@ -3454,9 +3466,10 @@ export class TileManager {
             for (let i = 0; i < toLoad.length && issuedRam < maxNewRam; i++) {
                 const tile = toLoad[i];
                 // Never force inFrustum/central/lastUsedFrame so live gaze & interior tiles always
-                // sort strictly ahead; preloadZonePinned protects these tiles from cancellation/eviction.
+                // sort strictly ahead; pass force=true so interactiveLoading never drops preload tiles
+                // after admitCandidatesOfFrame() has already run for this frame.
                 tile.error = Math.max(tile.error, 12);
-                this.requestContent(tile);
+                this.requestContent(tile, true);
                 this.preloadZonePinned.add(tile);
                 issuedRam++;
             }
