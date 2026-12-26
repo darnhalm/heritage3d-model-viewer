@@ -208,8 +208,6 @@ export class XrLookDownMap {
 
     private readonly onJumpToPoi?: (poi: XrPoiTarget) => void;
 
-    private readonly onAutoShowChanged?: (enabled: boolean) => void;
-
     private initialized = false;
 
     private photoLayer: Layer | null = null;
@@ -255,6 +253,24 @@ export class XrLookDownMap {
     private zoomIndex = 0;
 
     private followPlayer = false;
+
+    private panU = 0.5;
+
+    private panV = 0.5;
+
+    private pointerDownInPlot = false;
+
+    private pointerDownCanvasX = 0;
+
+    private pointerDownCanvasY = 0;
+
+    private pointerDownPanU = 0.5;
+
+    private pointerDownPanV = 0.5;
+
+    private pointerDownPoi: XrPoiTarget | null = null;
+
+    private panningMap = false;
 
     private lastUvTileX = Number.NaN;
 
@@ -334,14 +350,13 @@ export class XrLookDownMap {
         cameraEntity: Entity,
         getOverviewState?: () => XrMapOverviewState | null,
         onJumpToPoi?: (poi: XrPoiTarget) => void,
-        onAutoShowChanged?: (enabled: boolean) => void
+        _onAutoShowChanged?: (enabled: boolean) => void
     ) {
         this.app = app;
         this.observer = observer;
         this.cameraEntity = cameraEntity;
         this.getOverviewState = getOverviewState;
         this.onJumpToPoi = onJumpToPoi;
-        this.onAutoShowChanged = onAutoShowChanged;
     }
 
     private ensureInitialized() {
@@ -671,6 +686,11 @@ export class XrLookDownMap {
         this.pinnedOpen = false;
         this.zoomIndex = 0;
         this.followPlayer = false;
+        this.panU = 0.5;
+        this.panV = 0.5;
+        this.pointerDownInPlot = false;
+        this.panningMap = false;
+        this.pointerDownPoi = null;
         this.selectingZone = false;
         this.draggingZone = false;
         this.dragStartWorld = null;
@@ -702,6 +722,11 @@ export class XrLookDownMap {
         this.cursorY = -1;
         this.wasTriggerHeld = false;
         this.wasFingerPoking = false;
+        this.panU = 0.5;
+        this.panV = 0.5;
+        this.pointerDownInPlot = false;
+        this.panningMap = false;
+        this.pointerDownPoi = null;
         this.selectingZone = false;
         this.draggingZone = false;
         this.dragStartWorld = null;
@@ -977,21 +1002,39 @@ export class XrLookDownMap {
                             this.commitPreloadZone(this.dragStartWorld, this.dragCurWorld, metersPerSceneUnit);
                         }
                     }
-                } else if (poke.pressed && !this.wasFingerPoking && (hitBtn || hitPoi)) {
+                } else if (!this.selectingZone && !hitBtn && this.isInsidePlot(poke.canvasX, poke.canvasY)) {
+                    if (poke.pressed && !this.wasFingerPoking) {
+                        pokedNow = true;
+                        this.wasFingerPoking = true;
+                        this.beginPlotPan(poke.canvasX, poke.canvasY, viewport, hitPoi?.poi ?? null);
+                    } else if (this.pointerDownInPlot && !poke.released) {
+                        this.updatePlotPan(poke.canvasX, poke.canvasY, viewport);
+                    } else if (poke.released) {
+                        this.wasFingerPoking = false;
+                        if (this.pointerDownInPlot) {
+                            this.endPlotPan(true);
+                        }
+                    }
+                } else if (poke.pressed && !this.wasFingerPoking && hitBtn) {
                     pokedNow = true;
                     this.wasFingerPoking = true;
                     this.playPokeClick();
-                    if (hitBtn) hitBtn.onClick();
-                    else if (hitPoi) this.triggerPoiTeleport(hitPoi.poi);
+                    hitBtn.onClick();
                 } else if (poke.released) {
                     this.wasFingerPoking = false;
                     if (this.draggingZone && this.dragStartWorld && this.dragCurWorld) {
                         this.commitPreloadZone(this.dragStartWorld, this.dragCurWorld, metersPerSceneUnit);
                     }
+                    if (this.pointerDownInPlot) {
+                        this.endPlotPan(true);
+                    }
                 }
             } else {
                 if (this.draggingZone && this.wasFingerPoking && this.dragStartWorld && this.dragCurWorld) {
                     this.commitPreloadZone(this.dragStartWorld, this.dragCurWorld, metersPerSceneUnit);
+                }
+                if (this.pointerDownInPlot && this.wasFingerPoking) {
+                    this.endPlotPan(false);
                 }
                 this.wasFingerPoking = false;
             }
@@ -1004,7 +1047,7 @@ export class XrLookDownMap {
                     this.cursorX = hit.canvasX;
                     this.cursorY = hit.canvasY;
                     const hitBtn = this.findButtonAt(hit.canvasX, hit.canvasY);
-                    const hitPoi = (hitBtn || this.selectingZone) ? null : this.findPoiAt(hit.canvasX, hit.canvasY);
+                    const hitPoi = (hitBtn || this.selectingZone || this.panningMap) ? null : this.findPoiAt(hit.canvasX, hit.canvasY);
                     this.hoveredButtonId = hitBtn?.id ?? null;
                     this.hoveredPoiId = hitPoi?.poi.id ?? null;
                     parseCssToColor(parseAccent(this.observer.get('theme.primaryColor')), tmpLaserColor);
@@ -1029,17 +1072,24 @@ export class XrLookDownMap {
                 } else if (this.draggingZone && triggerHeld && pointingAtMap) {
                     this.dragCurWorld = this.mapToWorld(this.cursorX, this.cursorY, viewport);
                     this.forceRedraw = true;
+                } else if (!this.selectingZone && !this.draggingZone) {
+                    if (pointingAtMap && !this.hoveredButtonId && this.isInsidePlot(this.cursorX, this.cursorY) &&
+                        triggerHeld && !this.wasTriggerHeld) {
+                        const hitPoi = this.hoveredPoiId ? this.poiHitboxes.find(p => p.poi.id === this.hoveredPoiId)?.poi ?? null : null;
+                        this.beginPlotPan(this.cursorX, this.cursorY, viewport, hitPoi);
+                    } else if (this.pointerDownInPlot && triggerHeld && pointingAtMap) {
+                        this.updatePlotPan(this.cursorX, this.cursorY, viewport);
+                    }
                 }
 
                 if (this.draggingZone && !triggerHeld && this.dragStartWorld && this.dragCurWorld) {
                     this.commitPreloadZone(this.dragStartWorld, this.dragCurWorld, metersPerSceneUnit);
-                } else if (!this.draggingZone && pointingAtMap && triggerHeld && !this.wasTriggerHeld) {
+                } else if (this.pointerDownInPlot && !triggerHeld) {
+                    this.endPlotPan(false);
+                } else if (!this.draggingZone && !this.pointerDownInPlot && pointingAtMap && triggerHeld && !this.wasTriggerHeld) {
                     if (this.hoveredButtonId) {
                         const hitBtn = this.buttonHitboxes.find(b => b.id === this.hoveredButtonId);
                         if (hitBtn) hitBtn.onClick();
-                    } else if (this.hoveredPoiId) {
-                        const hitPoi = this.poiHitboxes.find(p => p.poi.id === this.hoveredPoiId);
-                        if (hitPoi) this.triggerPoiTeleport(hitPoi.poi);
                     }
                 }
             }
@@ -1050,11 +1100,14 @@ export class XrLookDownMap {
             this.draggingZone = false;
             this.dragStartWorld = null;
             this.dragCurWorld = null;
+            this.pointerDownInPlot = false;
+            this.panningMap = false;
+            this.pointerDownPoi = null;
         }
 
         const now = performance.now();
         const hoverChanged = prevHoveredPoiId !== this.hoveredPoiId || prevHoveredButtonId !== this.hoveredButtonId;
-        const intervalMs = (this.captureState === 'building' || this.activeZone) ? 50 : ((pointingAtMap || this.followPlayer || this.draggingZone) ? 33 : 66);
+        const intervalMs = (this.captureState === 'building' || this.activeZone) ? 50 : ((pointingAtMap || this.followPlayer || this.draggingZone || this.panningMap) ? 33 : 66);
         if ((this.forceRedraw || hoverChanged || now - this.lastDrawTime >= intervalMs) && this.ctx && this.hudTexture) {
             this.forceRedraw = false;
             this.lastDrawTime = now;
@@ -1067,6 +1120,56 @@ export class XrLookDownMap {
         return pointingAtMap;
     }
 
+    private clampPan(u: number, v: number, zoom: number): { u: number; v: number } {
+        if (zoom <= 1) return { u: 0.5, v: 0.5 };
+        const half = 0.5 / zoom;
+        return {
+            u: Math.max(half, Math.min(1 - half, u)),
+            v: Math.max(half, Math.min(1 - half, v))
+        };
+    }
+
+    private beginPlotPan(cx: number, cy: number, vp: MapViewport, poi: XrPoiTarget | null) {
+        this.pointerDownInPlot = true;
+        this.pointerDownCanvasX = cx;
+        this.pointerDownCanvasY = cy;
+        this.pointerDownPanU = vp.uMin + vp.viewSize * 0.5;
+        this.pointerDownPanV = vp.vMin + vp.viewSize * 0.5;
+        this.pointerDownPoi = poi;
+        this.panningMap = false;
+    }
+
+    private updatePlotPan(cx: number, cy: number, vp: MapViewport) {
+        const dx = cx - this.pointerDownCanvasX;
+        const dy = cy - this.pointerDownCanvasY;
+        if (!this.panningMap && Math.hypot(dx, dy) >= 10) {
+            this.panningMap = true;
+            this.pointerDownPoi = null;
+            if (this.zoomIndex > 0) {
+                this.followPlayer = false;
+            }
+        }
+        if (this.panningMap && this.zoomIndex > 0) {
+            const nextU = this.pointerDownPanU - (dx / MAP_PLOT_INNER) * vp.viewSize;
+            const nextV = this.pointerDownPanV - (dy / MAP_PLOT_INNER) * vp.viewSize;
+            const clamped = this.clampPan(nextU, nextV, vp.zoom);
+            this.panU = clamped.u;
+            this.panV = clamped.v;
+            this.forceRedraw = true;
+        }
+    }
+
+    private endPlotPan(playClick: boolean) {
+        const tapPoi = !this.panningMap ? this.pointerDownPoi : null;
+        this.pointerDownInPlot = false;
+        this.panningMap = false;
+        this.pointerDownPoi = null;
+        if (tapPoi) {
+            if (playClick) this.playPokeClick();
+            this.triggerPoiTeleport(tapPoi);
+        }
+    }
+
     private computeViewport(headPos: Vec3): MapViewport {
         const zoom = MAP_ZOOM_LEVELS[this.zoomIndex] ?? 1;
         const viewSize = 1 / zoom;
@@ -1075,6 +1178,8 @@ export class XrLookDownMap {
             const spanZ = Math.max(1e-5, this.mapMaxZ - this.mapMinZ);
             const playerU = (headPos.x - this.mapMinX) / spanX;
             const playerV = (headPos.z - this.mapMinZ) / spanZ;
+            this.panU = playerU;
+            this.panV = playerV;
             return {
                 zoom,
                 viewSize,
@@ -1082,11 +1187,14 @@ export class XrLookDownMap {
                 vMin: playerV - viewSize * 0.5
             };
         }
+        const clamped = this.clampPan(this.panU, this.panV, zoom);
+        this.panU = clamped.u;
+        this.panV = clamped.v;
         return {
             zoom,
             viewSize,
-            uMin: 0.5 - viewSize * 0.5,
-            vMin: 0.5 - viewSize * 0.5
+            uMin: clamped.u - viewSize * 0.5,
+            vMin: clamped.v - viewSize * 0.5
         };
     }
 
@@ -1805,6 +1913,26 @@ export class XrLookDownMap {
         ctx.textBaseline = 'middle';
         ctx.fillText(scaleLabel, pillX + pillW * 0.5, pillY + 13);
 
+        // Subtle pan hint when zoomed in so users immediately discover drag-to-scroll.
+        if (hasPhoto && vp.zoom > 1 && !this.selectingZone) {
+            const hintLabel = xrText(lang, 'Тяните карту для прокрутки', 'Drag map to pan', '拖动地图平移');
+            ctx.font = '600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+            const hw = ctx.measureText(hintLabel).width + 18;
+            const hh = 26;
+            const hx = MAP_PLOT_LEFT + MAP_PLOT_INNER - hw - 12;
+            const hy = MAP_PLOT_TOP + MAP_PLOT_INNER - hh - 12;
+            drawRoundedRect(ctx, hx, hy, hw, hh, 7);
+            ctx.fillStyle = 'rgba(18, 19, 22, 0.78)';
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            ctx.fillStyle = '#cbd5e1';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(hintLabel, hx + hw * 0.5, hy + hh * 0.5 + 1);
+        }
+
         ctx.restore(); // end map plot clip
 
         // Map plot border.
@@ -1812,7 +1940,7 @@ export class XrLookDownMap {
         ctx.lineWidth = this.selectingZone ? 3 : 2;
         ctx.strokeRect(MAP_PLOT_LEFT, MAP_PLOT_TOP, MAP_PLOT_INNER, MAP_PLOT_INNER);
 
-        // Bottom control bar: [ - ] [ 2× ] [ + ]   [ ◎ На мне ]   [ ↓ Взгляд ]
+        // Row 1 control bar: [ - ] [ 2× ] [ + ]   [ ◎ На мне ]
         const barTop = MAP_PLOT_TOP + MAP_PLOT_INNER + 14;
         const btnH = 62;
         let bx = 20;
@@ -1822,7 +1950,7 @@ export class XrLookDownMap {
             'zoom-out',
             bx,
             barTop,
-            64,
+            84,
             btnH,
             '−',
             false,
@@ -1831,19 +1959,24 @@ export class XrLookDownMap {
             () => {
                 if (this.zoomIndex > 0) {
                     this.zoomIndex--;
+                    if (this.zoomIndex === 0) {
+                        this.followPlayer = false;
+                        this.panU = 0.5;
+                        this.panV = 0.5;
+                    }
                     this.forceRedraw = true;
                 }
             },
             this.zoomIndex === 0
         );
-        bx += 72;
+        bx += 94;
 
         this.drawMapButton(
             ctx,
             'zoom-reset',
             bx,
             barTop,
-            74,
+            96,
             btnH,
             `${vp.zoom}×`,
             this.zoomIndex > 0,
@@ -1853,21 +1986,22 @@ export class XrLookDownMap {
                 if (this.zoomIndex > 0) {
                     this.zoomIndex = 0;
                     this.followPlayer = false;
+                    this.panU = 0.5;
+                    this.panV = 0.5;
                 } else {
                     this.zoomIndex = 1;
-                    this.followPlayer = true;
                 }
                 this.forceRedraw = true;
             }
         );
-        bx += 82;
+        bx += 106;
 
         this.drawMapButton(
             ctx,
             'zoom-in',
             bx,
             barTop,
-            64,
+            84,
             btnH,
             '+',
             false,
@@ -1875,23 +2009,20 @@ export class XrLookDownMap {
             26,
             () => {
                 if (this.zoomIndex < MAP_ZOOM_LEVELS.length - 1) {
-                    if (this.zoomIndex === 0) {
-                        this.followPlayer = true;
-                    }
                     this.zoomIndex++;
                     this.forceRedraw = true;
                 }
             },
             this.zoomIndex >= MAP_ZOOM_LEVELS.length - 1
         );
-        bx += 76;
+        bx += 100;
 
         this.drawMapButton(
             ctx,
             'follow',
             bx,
             barTop,
-            194,
+            MAP_CANVAS_W - 20 - bx,
             btnH,
             xrText(lang, '◎ На мне', '◎ Follow Me', '◎ 跟随我'),
             this.followPlayer,
@@ -1901,33 +2032,12 @@ export class XrLookDownMap {
                 this.followPlayer = !this.followPlayer;
                 if (this.followPlayer && this.zoomIndex === 0) {
                     this.zoomIndex = 1;
-                } else if (!this.followPlayer) {
-                    this.zoomIndex = 0;
                 }
                 this.forceRedraw = true;
             }
         );
-        bx += 206;
 
-        this.drawMapButton(
-            ctx,
-            'lookdown',
-            bx,
-            barTop,
-            MAP_CANVAS_W - 20 - bx,
-            btnH,
-            xrText(lang, '↓ Взгляд', '↓ Look Down', '↓ 低头显示'),
-            this.enabled,
-            accent,
-            16,
-            () => {
-                this.enabled = !this.enabled;
-                this.onAutoShowChanged?.(this.enabled);
-                this.forceRedraw = true;
-            }
-        );
-
-        // Row 2: 3D Tiles high-detail zone cache preloader.
+        // Row 2: 3D Tiles zone preload actions (Load Zone / Unload Zone).
         const row2Top = barTop + btnH + 10;
         const row2H = 56;
         const row2W = MAP_CANVAS_W - 40;
@@ -1945,7 +2055,7 @@ export class XrLookDownMap {
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
             ctx.fillText(
-                xrText(lang, 'Предзагрузка области доступна для 3D-тайлов', 'Zone cache preload is available for 3D Tiles', '区域预加载仅适用于 3D Tiles'),
+                xrText(lang, 'Загрузка области доступна для 3D-тайлов', 'Zone loading is available for 3D Tiles', '区域加载仅适用于 3D Tiles'),
                 20 + row2W * 0.5,
                 row2Top + row2H * 0.5 + 1
             );
@@ -1964,8 +2074,8 @@ export class XrLookDownMap {
             ctx.textBaseline = 'middle';
             ctx.fillText(
                 this.draggingZone ?
-                    xrText(lang, 'Отпусти курок для старта загрузки…', 'Release trigger to start preloading…', '松开扳机开始预加载…') :
-                    xrText(lang, 'Зажми курок и обведи здание на карте', 'Hold trigger and drag a box on the map', '按住扳机在地图上框选建筑'),
+                    xrText(lang, 'Отпусти курок для старта загрузки…', 'Release trigger to start loading…', '松开扳机开始加载…') :
+                    xrText(lang, 'Зажми курок и обведи нужную область', 'Hold trigger and drag a box on the map', '按住扳机框选目标区域'),
                 20 + hintW * 0.5,
                 row2Top + row2H * 0.5 + 1
             );
@@ -1989,8 +2099,8 @@ export class XrLookDownMap {
                 }
             );
         } else if (this.activeZone) {
-            const resetW = 132;
-            const statusW = row2W - resetW - 10;
+            const unloadW = 194;
+            const statusW = row2W - unloadW - 10;
             let done = false;
             let phase: 'ram' | 'disk' | 'done' = 'ram';
             let depth = 0;
@@ -2050,11 +2160,11 @@ export class XrLookDownMap {
             const depthTag = depth > 0 ? ` · L${depth}` : '';
             const statusText = done ?
                 (zDiskMb > 0 ?
-                    xrText(lang, `Кэш готов${depthTag} · RAM ${mb} + Диск ${zDiskMb} МБ`, `Cached${depthTag} · RAM ${mb} + Disk ${zDiskMb} MB`, `已缓存${depthTag} · RAM ${mb} + 磁盘 ${zDiskMb} MB`) :
-                    xrText(lang, `Кэш готов${depthTag} · ${mb}/${budgetMb} МБ`, `Cached${depthTag} · ${mb}/${budgetMb} MB`, `已缓存${depthTag} · ${mb}/${budgetMb} MB`)) :
+                    xrText(lang, `Готово${depthTag} · ${mb}+${zDiskMb} МБ`, `Ready${depthTag} · ${mb}+${zDiskMb} MB`, `就绪${depthTag} · ${mb}+${zDiskMb} MB`) :
+                    xrText(lang, `Готово${depthTag} · ${mb}/${budgetMb} МБ`, `Ready${depthTag} · ${mb}/${budgetMb} MB`, `就绪${depthTag} · ${mb}/${budgetMb} MB`)) :
                 (phase === 'disk' ?
-                    xrText(lang, `На диск ${pct}%${depthTag} · ${zDiskMb}/${zDiskBudgetMb} МБ`, `To Disk ${pct}%${depthTag} · ${zDiskMb}/${zDiskBudgetMb} MB`, `写入磁盘 ${pct}%${depthTag} · ${zDiskMb}/${zDiskBudgetMb} MB`) :
-                    xrText(lang, `Загрузка ${pct}%${depthTag} · ${mb}/${budgetMb} МБ`, `Preloading ${pct}%${depthTag} · ${mb}/${budgetMb} MB`, `预加载 ${pct}%${depthTag} · ${mb}/${budgetMb} MB`));
+                    xrText(lang, `На диск ${pct}%${depthTag} · ${zDiskMb}/${zDiskBudgetMb} МБ`, `Disk ${pct}%${depthTag} · ${zDiskMb}/${zDiskBudgetMb} MB`, `磁盘 ${pct}%${depthTag} · ${zDiskMb}/${zDiskBudgetMb} MB`) :
+                    xrText(lang, `Загрузка ${pct}%${depthTag} · ${mb}/${budgetMb} МБ`, `Loading ${pct}%${depthTag} · ${mb}/${budgetMb} MB`, `加载 ${pct}%${depthTag} · ${mb}/${budgetMb} MB`));
             ctx.font = '700 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
             ctx.fillStyle = PCUI_TEXT_PRIMARY;
             ctx.textAlign = 'center';
@@ -2066,77 +2176,57 @@ export class XrLookDownMap {
                 'zone-clear',
                 20 + statusW + 10,
                 row2Top,
-                resetW,
+                unloadW,
                 row2H,
-                xrText(lang, 'Сбросить', 'Clear', '清除'),
+                xrText(lang, 'Выгрузить область', 'Unload Zone', '卸载区域'),
                 false,
                 accent,
-                16,
+                15,
                 () => this.clearPreloadZone()
             );
         } else {
             const diskMb = Number(this.observer.get('xr.diskCacheMb')) || 0;
-            if (diskMb > 0) {
-                const clearDiskW = 156;
-                const selectW = row2W - clearDiskW - 10;
-                this.drawMapButton(
-                    ctx,
-                    'zone-select',
-                    20,
-                    row2Top,
-                    selectW,
-                    row2H,
-                    xrText(lang, `Область в кэш · Диск ${diskMb} МБ`, `Cache Zone · Disk ${diskMb} MB`, `框选缓存 · 磁盘 ${diskMb} MB`),
-                    false,
-                    '#0284c7',
-                    15,
-                    () => {
-                        this.selectingZone = true;
-                        this.draggingZone = false;
-                        this.dragStartWorld = null;
-                        this.dragCurWorld = null;
-                        this.forceRedraw = true;
-                    },
-                    !hasPhoto
-                );
-                this.drawMapButton(
-                    ctx,
-                    'zone-clear-disk',
-                    20 + selectW + 10,
-                    row2Top,
-                    clearDiskW,
-                    row2H,
-                    xrText(lang, 'Очистить диск', 'Clear Disk', '清空磁盘'),
-                    false,
-                    accent,
-                    15,
-                    () => {
-                        this.observer.set('xr.diskCacheClear', true);
-                        this.forceRedraw = true;
-                    }
-                );
-            } else {
-                this.drawMapButton(
-                    ctx,
-                    'zone-select',
-                    20,
-                    row2Top,
-                    row2W,
-                    row2H,
-                    xrText(lang, 'Выделить область в кэш (RAM + диск)', 'Select Zone to Cache (RAM + Disk)', '框选区域缓存（内存+磁盘）'),
-                    false,
-                    '#0284c7',
-                    16,
-                    () => {
-                        this.selectingZone = true;
-                        this.draggingZone = false;
-                        this.dragStartWorld = null;
-                        this.dragCurWorld = null;
-                        this.forceRedraw = true;
-                    },
-                    !hasPhoto
-                );
-            }
+            const halfW = (row2W - 10) * 0.5;
+            this.drawMapButton(
+                ctx,
+                'zone-select',
+                20,
+                row2Top,
+                halfW,
+                row2H,
+                xrText(lang, 'Загрузить область', 'Load Zone', '加载区域'),
+                false,
+                '#0284c7',
+                16,
+                () => {
+                    this.selectingZone = true;
+                    this.draggingZone = false;
+                    this.dragStartWorld = null;
+                    this.dragCurWorld = null;
+                    this.forceRedraw = true;
+                },
+                !hasPhoto
+            );
+            this.drawMapButton(
+                ctx,
+                'zone-clear-disk',
+                20 + halfW + 10,
+                row2Top,
+                halfW,
+                row2H,
+                diskMb > 0 ?
+                    xrText(lang, `Выгрузить область (${diskMb} МБ)`, `Unload Zone (${diskMb} MB)`, `卸载区域 (${diskMb} MB)`) :
+                    xrText(lang, 'Выгрузить область', 'Unload Zone', '卸载区域'),
+                false,
+                accent,
+                15,
+                () => {
+                    this.clearPreloadZone();
+                    this.observer.set('xr.diskCacheClear', true);
+                    this.forceRedraw = true;
+                },
+                diskMb <= 0
+            );
         }
 
         // Draw pointer cursor dot (shrinks smoothly as fingertip approaches direct poke touch).
