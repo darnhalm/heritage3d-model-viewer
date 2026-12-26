@@ -2047,13 +2047,14 @@ export class XrLookDownMap {
             ctx.strokeStyle = done ? '#22c55e' : (phase === 'disk' ? '#a855f7' : '#38bdf8');
             ctx.stroke();
 
+            const depthTag = depth > 0 ? ` · L${depth}` : '';
             const statusText = done ?
                 (zDiskMb > 0 ?
-                    xrText(lang, `Кэш ✓ · L${depth} · RAM ${mb} + Диск ${zDiskMb} МБ`, `Cached ✓ · L${depth} · RAM ${mb} + Disk ${zDiskMb} MB`, `已缓存 ✓ · L${depth} · RAM ${mb} + 磁盘 ${zDiskMb} MB`) :
-                    xrText(lang, `Кэш ✓ · L${depth} · ${mb}/${budgetMb} МБ`, `Cached ✓ · L${depth} · ${mb}/${budgetMb} MB`, `已缓存 ✓ · L${depth} · ${mb}/${budgetMb} MB`)) :
+                    xrText(lang, `Кэш готов${depthTag} · RAM ${mb} + Диск ${zDiskMb} МБ`, `Cached${depthTag} · RAM ${mb} + Disk ${zDiskMb} MB`, `已缓存${depthTag} · RAM ${mb} + 磁盘 ${zDiskMb} MB`) :
+                    xrText(lang, `Кэш готов${depthTag} · ${mb}/${budgetMb} МБ`, `Cached${depthTag} · ${mb}/${budgetMb} MB`, `已缓存${depthTag} · ${mb}/${budgetMb} MB`)) :
                 (phase === 'disk' ?
-                    xrText(lang, `На диск ${pct}% · L${depth} · ${zDiskMb}/${zDiskBudgetMb} МБ`, `To Disk ${pct}% · L${depth} · ${zDiskMb}/${zDiskBudgetMb} MB`, `写入磁盘 ${pct}% · L${depth} · ${zDiskMb}/${zDiskBudgetMb} MB`) :
-                    xrText(lang, `Загрузка ${pct}% · L${depth} · ${mb}/${budgetMb} МБ`, `Preloading ${pct}% · L${depth} · ${mb}/${budgetMb} MB`, `预加载 ${pct}% · L${depth} · ${mb}/${budgetMb} MB`));
+                    xrText(lang, `На диск ${pct}%${depthTag} · ${zDiskMb}/${zDiskBudgetMb} МБ`, `To Disk ${pct}%${depthTag} · ${zDiskMb}/${zDiskBudgetMb} MB`, `写入磁盘 ${pct}%${depthTag} · ${zDiskMb}/${zDiskBudgetMb} MB`) :
+                    xrText(lang, `Загрузка ${pct}%${depthTag} · ${mb}/${budgetMb} МБ`, `Preloading ${pct}%${depthTag} · ${mb}/${budgetMb} MB`, `预加载 ${pct}%${depthTag} · ${mb}/${budgetMb} MB`));
             ctx.font = '700 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
             ctx.fillStyle = PCUI_TEXT_PRIMARY;
             ctx.textAlign = 'center';
@@ -2076,7 +2077,7 @@ export class XrLookDownMap {
         } else {
             const diskMb = Number(this.observer.get('xr.diskCacheMb')) || 0;
             if (diskMb > 0) {
-                const clearDiskW = 148;
+                const clearDiskW = 156;
                 const selectW = row2W - clearDiskW - 10;
                 this.drawMapButton(
                     ctx,
@@ -2085,7 +2086,7 @@ export class XrLookDownMap {
                     row2Top,
                     selectW,
                     row2H,
-                    xrText(lang, `⬚ Область в кэш (Диск: ${diskMb} МБ)`, `⬚ Cache Zone (Disk: ${diskMb} MB)`, `⬚ 框选缓存（磁盘 ${diskMb} MB）`),
+                    xrText(lang, `Область в кэш · Диск ${diskMb} МБ`, `Cache Zone · Disk ${diskMb} MB`, `框选缓存 · 磁盘 ${diskMb} MB`),
                     false,
                     '#0284c7',
                     15,
@@ -2105,7 +2106,7 @@ export class XrLookDownMap {
                     row2Top,
                     clearDiskW,
                     row2H,
-                    xrText(lang, '🗑 Диск', '🗑 Disk', '🗑 清磁盘'),
+                    xrText(lang, 'Очистить диск', 'Clear Disk', '清空磁盘'),
                     false,
                     accent,
                     15,
@@ -2122,7 +2123,7 @@ export class XrLookDownMap {
                     row2Top,
                     row2W,
                     row2H,
-                    xrText(lang, '⬚ Выделить область в кэш (RAM + диск)', '⬚ Select Zone to Cache (RAM + Disk)', '⬚ 框选区域缓存（内存+磁盘）'),
+                    xrText(lang, 'Выделить область в кэш (RAM + диск)', 'Select Zone to Cache (RAM + Disk)', '框选区域缓存（内存+磁盘）'),
                     false,
                     '#0284c7',
                     16,

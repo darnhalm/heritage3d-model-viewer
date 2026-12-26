@@ -11450,7 +11450,9 @@ class Viewer {
             this.xrDustMotes = new XrDustMotes(this.app, this.camera);
         }
         this.xrDustMotes?.update(dustActive, interior, deltaTime, metersPerSceneUnit);
-        if ((showDebugRays || showFocusCone) && !!this.tileManager && !this.orthoCanvas) {
+        const preloadZoneVisual = (xrActive && !!this.tileManager && !this.orthoCanvas) ?
+            this.tileManager.getPreloadZoneVisualBounds() : null;
+        if ((showDebugRays || showFocusCone || !!preloadZoneVisual) && !!this.tileManager && !this.orthoCanvas) {
             if (!this.xrTileDebugOverlay) {
                 this.xrTileDebugOverlay = new XrTileDebugOverlay(this.app, this.camera);
             }
@@ -11469,7 +11471,8 @@ class Viewer {
                 interiorRadiusMeters: effectiveInteriorRadius,
                 interiorCenter: roomCenter,
                 sseDenominator: sseDen,
-                lang: String(this.observer.get('ui.language') ?? 'ru')
+                lang: String(this.observer.get('ui.language') ?? 'ru'),
+                preloadZone: preloadZoneVisual
             });
         } else {
             this.xrTileDebugOverlay?.hideAll();

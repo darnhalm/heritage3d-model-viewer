@@ -29,6 +29,9 @@ const RING_SEGMENTS = 48;
 const COLOR_HIT = new Color(0.18, 0.92, 0.48, 0.95);
 const COLOR_MISS = new Color(0.95, 0.32, 0.26, 0.72);
 const COLOR_SPHERE = new Color(0.22, 0.76, 0.98, 0.85);
+const COLOR_ZONE_RAM = new Color(0.22, 0.74, 0.97, 0.92);
+const COLOR_ZONE_DISK = new Color(0.66, 0.33, 0.97, 0.92);
+const COLOR_ZONE_DONE = new Color(0.20, 0.83, 0.60, 0.82);
 
 const tmpStart = new Vec3();
 const tmpEnd = new Vec3();
@@ -40,6 +43,14 @@ const tmpMat = new Mat4();
 const tmpRot = new Quat();
 const tmpRingA = new Vec3();
 const tmpRingB = new Vec3();
+const tmpZoneP0 = new Vec3();
+const tmpZoneP1 = new Vec3();
+const tmpZoneP2 = new Vec3();
+const tmpZoneP3 = new Vec3();
+const tmpZoneT0 = new Vec3();
+const tmpZoneT1 = new Vec3();
+const tmpZoneT2 = new Vec3();
+const tmpZoneT3 = new Vec3();
 
 type RayLabelSlot = {
     entity: Entity;
@@ -63,6 +74,16 @@ export type XrTileDebugOverlayUpdate = {
     interiorCenter?: Vec3 | null;
     sseDenominator: number;
     lang: string;
+    preloadZone?: {
+        minX: number;
+        maxX: number;
+        minZ: number;
+        maxZ: number;
+        minY: number;
+        maxY: number;
+        done: boolean;
+        phase: 'ram' | 'disk' | 'done';
+    } | null;
 };
 
 /**
@@ -451,6 +472,67 @@ export class XrTileDebugOverlay {
             }
         } else if (this.focusQuad) {
             this.focusQuad.enabled = false;
+        }
+
+        // 3) 3D perimeter frame of the active VR preload zone (stays visible as a clean ground +
+        // corner boundary after caching finishes so the user can see the cached footprint from afar).
+        const zone = opts.preloadZone;
+        if (zone) {
+            const unitsPerMeter = 1 / Math.max(1e-6, opts.metersPerSceneUnit);
+            const camY = this.cameraEntity.getPosition().y;
+            const groundY = Math.max(zone.minY, camY - 1.45 * unitsPerMeter);
+            const col = zone.done ? COLOR_ZONE_DONE : (zone.phase === 'disk' ? COLOR_ZONE_DISK : COLOR_ZONE_RAM);
+
+            // Ground-level perimeter rectangle (always drawn so the cached footprint is unmistakable).
+            tmpZoneP0.set(zone.minX, groundY, zone.minZ);
+            tmpZoneP1.set(zone.maxX, groundY, zone.minZ);
+            tmpZoneP2.set(zone.maxX, groundY, zone.maxZ);
+            tmpZoneP3.set(zone.minX, groundY, zone.maxZ);
+            this.app.drawLine(tmpZoneP0, tmpZoneP1, col, true);
+            this.app.drawLine(tmpZoneP1, tmpZoneP2, col, true);
+            this.app.drawLine(tmpZoneP2, tmpZoneP3, col, true);
+            this.app.drawLine(tmpZoneP3, tmpZoneP0, col, true);
+
+            // Second faint ring at exact tile base when groundY differs noticeably from zone.minY.
+            if (Math.abs(groundY - zone.minY) > 1.2 * unitsPerMeter) {
+                tmpZoneT0.set(zone.minX, zone.minY, zone.minZ);
+                tmpZoneT1.set(zone.maxX, zone.minY, zone.minZ);
+                tmpZoneT2.set(zone.maxX, zone.minY, zone.maxZ);
+                tmpZoneT3.set(zone.minX, zone.minY, zone.maxZ);
+                this.app.drawLine(tmpZoneT0, tmpZoneT1, col, true);
+                this.app.drawLine(tmpZoneT1, tmpZoneT2, col, true);
+                this.app.drawLine(tmpZoneT2, tmpZoneT3, col, true);
+                this.app.drawLine(tmpZoneT3, tmpZoneT0, col, true);
+            }
+
+            // Vertical corner pillars: full building height while preloading, crisp 4 m architectural
+            // corner posts after caching completes (so the sky and domes remain uncluttered).
+            const topY = zone.done ?
+                Math.min(zone.maxY, groundY + 4.0 * unitsPerMeter) :
+                Math.max(zone.maxY, groundY + 4.0 * unitsPerMeter);
+            const botY = Math.min(zone.minY, groundY);
+
+            tmpZoneP0.set(zone.minX, botY, zone.minZ);
+            tmpZoneP1.set(zone.maxX, botY, zone.minZ);
+            tmpZoneP2.set(zone.maxX, botY, zone.maxZ);
+            tmpZoneP3.set(zone.minX, botY, zone.maxZ);
+            tmpZoneT0.set(zone.minX, topY, zone.minZ);
+            tmpZoneT1.set(zone.maxX, topY, zone.minZ);
+            tmpZoneT2.set(zone.maxX, topY, zone.maxZ);
+            tmpZoneT3.set(zone.minX, topY, zone.maxZ);
+
+            this.app.drawLine(tmpZoneP0, tmpZoneT0, col, true);
+            this.app.drawLine(tmpZoneP1, tmpZoneT1, col, true);
+            this.app.drawLine(tmpZoneP2, tmpZoneT2, col, true);
+            this.app.drawLine(tmpZoneP3, tmpZoneT3, col, true);
+
+            // Top cap rectangle while actively downloading so the full 3D column is clear from afar.
+            if (!zone.done) {
+                this.app.drawLine(tmpZoneT0, tmpZoneT1, col, true);
+                this.app.drawLine(tmpZoneT1, tmpZoneT2, col, true);
+                this.app.drawLine(tmpZoneT2, tmpZoneT3, col, true);
+                this.app.drawLine(tmpZoneT3, tmpZoneT0, col, true);
+            }
         }
     }
 
