@@ -1318,8 +1318,6 @@ class Viewer {
 
     private lastPublishedAutoActiveMode: 'walk' | 'default' | 'foveated' = 'foveated';
 
-    private lastPublishedRoomPreloadKey = '';
-
     microphoneController: MicrophoneController;
 
     settingsService: SettingsService;
@@ -2482,8 +2480,6 @@ class Viewer {
                 this.cameraControls.enabled = this.savedCameraControlsEnabledBeforeXr;
                 this.xrInteriorBackdrop?.invalidate();
                 this.xrDustMotes?.hide();
-                this.tileManager?.stopRoomPreload();
-                this.observer.set('xr.roomPreloadRequested', false);
                 this.xrTileDebugOverlay?.hideAll();
                 if (this.orthoCanvas) {
                     this.orthoCanvas.reapply();
@@ -9906,11 +9902,6 @@ class Viewer {
         this.tileManager = null;
         this.interiorEnclosureProbe.reset();
         this.xrInteriorBackdrop?.invalidate();
-        this.observer.set('xr.roomPreloadRequested', false);
-        if (this.lastPublishedRoomPreloadKey !== '') {
-            this.lastPublishedRoomPreloadKey = '';
-            this.observer.set('xr.roomPreloadState', '');
-        }
         this.xrTileDebugOverlay?.hideAll();
         if (this.lastPublishedAutoInteriorActive) {
             this.lastPublishedAutoInteriorActive = false;
@@ -11341,41 +11332,6 @@ class Viewer {
             this.observer.set('xr.autoActiveMode', autoActiveMode);
         }
         const interior = tilePriority === 'walk' || autoInteriorActive;
-        const preloadRequested = Boolean(this.observer.get('xr.roomPreloadRequested'));
-        if (this.tileManager && xrActive && !this.orthoCanvas) {
-            const preloadStatus = this.tileManager.getRoomPreloadStatus();
-            const units = 1 / Math.max(1e-6, metersPerSceneUnit);
-            const activeRadiusScene = effectiveInteriorRadius * units;
-            const activeCenter = roomCenter ?? this.camera.getPosition();
-            if (preloadRequested) {
-                if (!interior) {
-                    this.observer.set('camera.tilePriority', 'walk');
-                }
-                if (!preloadStatus.active) {
-                    this.tileManager.startRoomPreload(activeCenter, activeRadiusScene);
-                } else if (this.camera.getPosition().distance(preloadStatus.center) > preloadStatus.radius + 6 * units) {
-                    // User left the preloaded room — auto-release lock.
-                    this.tileManager.stopRoomPreload();
-                    this.observer.set('xr.roomPreloadRequested', false);
-                }
-            } else if (preloadStatus.active) {
-                this.tileManager.stopRoomPreload();
-            }
-            const nextStatus = this.tileManager.getRoomPreloadStatus();
-            const pct = nextStatus.total > 0 ? Math.min(100, Math.round((nextStatus.ready / nextStatus.total) * 100)) : 0;
-            const mb = Math.round(nextStatus.bytes / 1048576);
-            const stateJson = nextStatus.active ?
-                JSON.stringify({ active: true, done: nextStatus.done, pct, mb }) :
-                '';
-            if (stateJson !== this.lastPublishedRoomPreloadKey) {
-                this.lastPublishedRoomPreloadKey = stateJson;
-                this.observer.set('xr.roomPreloadState', stateJson);
-            }
-        } else if (this.lastPublishedRoomPreloadKey !== '') {
-            this.tileManager?.stopRoomPreload();
-            this.lastPublishedRoomPreloadKey = '';
-            this.observer.set('xr.roomPreloadState', '');
-        }
         this.tileManager?.setLodFadeEnabled(xrActive && this.observer.get('xr.lodFade') !== false);
         this.tileManager?.setDynamicSseMode(xrActive ? 'vr' : (this.cameraControls.mode === 'walk' ? 'walk' : 'off'));
         this.tileManager?.update(interior ? {
