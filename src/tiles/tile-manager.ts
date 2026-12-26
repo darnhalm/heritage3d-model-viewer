@@ -1793,11 +1793,14 @@ export class TileManager {
         const forcePreloadedBranch = zoneBranchReady && tile.refine === 'REPLACE' && tile.state !== TILE_READY;
         const needsDetail = tile.contentUris.length === 0 || tile.error > threshold || forcePreloadedBranch;
 
-        // In VR under memory pressure (>72% RAM), stop refining once a ready tile is already at
-        // <= 5 cm architectural detail (e.g. Kizhi L12/L13) so 20,000+ L14 micro-tiles (1.6 cm)
-        // never trigger an endless RAM eviction -> L11 fallback -> reload thrash loop.
-        const vrMicroCap = this.xrFrustums.length > 0 && this.lastFrameMemoryRatio > 0.72 &&
-            tile.geometricError > 0 && tile.geometricError <= 0.05 && tile.state === TILE_READY;
+        // In VR, stop refining into uncached micro-tiles (e.g. Kizhi L13/L14 at 1.6-3.2 cm) once a
+        // ready tile is already at <= 7 cm detail (L12) under memory pressure (>70% RAM) OR once
+        // the user's selected preload zone has finished caching up to preloadZoneDiskDepth on disk.
+        // This prevents 190+ slow Wi-Fi L13 requests from flooding the queue and thrashing RAM.
+        const vrDiskZoneCap = this.xrFrustums.length > 0 && inZone && this.preloadZoneDone &&
+            tile.depth >= this.preloadZoneDiskDepth && tile.state === TILE_READY;
+        const vrMicroCap = vrDiskZoneCap || (this.xrFrustums.length > 0 && this.lastFrameMemoryRatio > 0.70 &&
+            tile.geometricError > 0 && tile.geometricError <= 0.07 && tile.state === TILE_READY);
 
         // Уточняем по экранной ошибке (near/крупные — раньше), но при изоляции не глубже
         // выбранного уровня. Так на больших сценах далёкие/мелкие фрагменты не грузятся
@@ -3002,6 +3005,13 @@ export class TileManager {
         tile.state = TILE_UNLOADED;
         tile.selected = false;
         this.loaded.delete(tile);
+        if (this.preloadZoneReadyAncestors.size > 0) {
+            let p: Tile | null = tile;
+            while (p) {
+                this.preloadZoneReadyAncestors.delete(p);
+                p = p.parent;
+            }
+        }
     }
 
     private updateStats(selection: Tile[], byteBudget: number) {
@@ -3504,9 +3514,11 @@ export class TileManager {
             if (ramUnfinished === 0 || ramFull) {
                 const hasDiskExtraLevel = this.preloadZoneDiskDepth > this.preloadZoneRamDepth;
                 // Release RAM pin once tiles are safely stored on Quest 3 flash disk so the 192 MB
-                // RAM window is free for close-up L12-L13 without eviction thrashing.
+                // RAM window is free for close-up L12 without eviction thrashing; also clear
+                // ready-ancestors so evicted leaves never cause L12 -> L5 fallback jumps.
                 if (diskStats?.available) {
                     this.preloadZonePinned.clear();
+                    this.preloadZoneReadyAncestors.clear();
                 }
                 if (diskCanAccept && hasDiskExtraLevel) {
                     this.preloadZonePhase = 'disk';
@@ -3563,6 +3575,7 @@ export class TileManager {
                 this.preloadZoneRamTargets = [];
                 this.preloadZoneDiskTargets = [];
                 this.preloadZonePinned.clear();
+                this.preloadZoneReadyAncestors.clear();
                 return;
             }
             const diskTargets = this.preloadZoneDiskTargets;
@@ -3593,6 +3606,7 @@ export class TileManager {
                 this.preloadZoneRamTargets = [];
                 this.preloadZoneDiskTargets = [];
                 this.preloadZonePinned.clear();
+                this.preloadZoneReadyAncestors.clear();
             }
         }
     }
