@@ -146,6 +146,7 @@ import { TileResolutionTint } from './tile-resolution-tint';
 import { GeoscanResourceProvider } from './tiles/geoscan-resource';
 import { InteriorEnclosureProbe } from './tiles/interior-enclosure-probe';
 import { debugResourceName, type TileDebugContext } from './tiles/tile-debug-trace';
+import { canonicalDatasetCacheKey, DiskCachedTileResourceProvider } from './tiles/tile-disk-cache';
 import { normalizeProjectedDepth } from './tiles/tile-focus';
 import { dimColor, EDGE_WIDTH_UNIT, gridIndex, TileManager, type TileDebugInfo, type TileDebugMode, type TileDebugStyle } from './tiles/tile-manager';
 import { TileMaterialLighting } from './tiles/tile-material-lighting';
@@ -1321,6 +1322,8 @@ class Viewer {
     private lastAppliedPreloadZoneRaw = '';
 
     private lastPublishedPreloadZoneStatus = '';
+
+    private lastPublishedDiskCacheMb = -1;
 
     microphoneController: MicrophoneController;
 
@@ -8029,6 +8032,19 @@ class Viewer {
         return undefined;
     }
 
+    private wrapWithDiskCache(
+        provider: TileResourceProvider | undefined,
+        file: File
+    ): TileResourceProvider | undefined {
+        const nameOrUrl = file.filename ?? file.url ?? '';
+        if (file.geoscanType === 'RASTER_MAP_COG' || this.isTiffFilename(nameOrUrl) || this.isCopcFilename(nameOrUrl)) {
+            return provider;
+        }
+        const key = canonicalDatasetCacheKey(file.url ?? '');
+        if (!key) return provider;
+        return new DiskCachedTileResourceProvider(provider, key);
+    }
+
     /**
      * GeoTIFF / Cloud Optimized GeoTIFF (`.tif`, `.tiff`, `.geotiff`).
      *
@@ -8872,7 +8888,7 @@ class Viewer {
                 onChange: (changed) => {
                     if (this.tileManager === manager) this.handleTileChange(changed);
                 },
-                resourceProvider: provider,
+                resourceProvider: this.wrapWithDiskCache(provider, file),
                 ...loadingOptions,
                 minimumRenderableDepth: entry.minimumRenderableDepth,
                 frameRootContent: geoscan,
@@ -9077,7 +9093,7 @@ class Viewer {
             parent: this.sceneContentRoot,
             onChange: transformChanged => this.handleTileChange(transformChanged),
             onWarning: message => warnings.push(message),
-            resourceProvider: archiveProvider,
+            resourceProvider: this.wrapWithDiskCache(archiveProvider, file),
             ...loadingOptions,
             minimumRenderableDepth: representation?.minimumRenderableDepth,
             frameRootContent: geoscan,
@@ -9914,6 +9930,10 @@ class Viewer {
         if (this.lastPublishedPreloadZoneStatus !== '') {
             this.lastPublishedPreloadZoneStatus = '';
             this.observer.set('xr.preloadZoneStatus', '');
+        }
+        if (this.lastPublishedDiskCacheMb !== 0) {
+            this.lastPublishedDiskCacheMb = 0;
+            this.observer.set('xr.diskCacheMb', 0);
         }
         this.xrTileDebugOverlay?.hideAll();
         if (this.lastPublishedAutoInteriorActive) {
@@ -11346,6 +11366,10 @@ class Viewer {
         }
         const interior = tilePriority === 'walk' || autoInteriorActive;
         if (this.tileManager && xrActive && !this.orthoCanvas) {
+            if (this.observer.get('xr.diskCacheClear')) {
+                this.observer.set('xr.diskCacheClear', false);
+                this.tileManager.clearDiskCache().catch(() => {});
+            }
             const rawZone = String(this.observer.get('xr.preloadZone') ?? '');
             if (rawZone !== this.lastAppliedPreloadZoneRaw) {
                 this.lastAppliedPreloadZoneRaw = rawZone;
@@ -11368,16 +11392,26 @@ class Viewer {
                     }
                 }
             }
+            const diskStats = this.tileManager.getDiskCacheStats();
+            const diskMb = diskStats?.available ? Math.round(diskStats.bytes / 1048576) : 0;
+            if (diskMb !== this.lastPublishedDiskCacheMb) {
+                this.lastPublishedDiskCacheMb = diskMb;
+                this.observer.set('xr.diskCacheMb', diskMb);
+            }
             const zStatus = this.tileManager.getPreloadZoneStatus();
             const statusJson = zStatus.active ?
                 JSON.stringify({
                     active: true,
                     done: zStatus.done,
+                    phase: zStatus.phase,
                     depth: zStatus.depth,
                     ready: zStatus.ready,
                     total: zStatus.total,
                     mb: Math.round(zStatus.bytes / 1048576),
-                    budgetMb: Math.round(zStatus.budgetBytes / 1048576)
+                    budgetMb: Math.round(zStatus.budgetBytes / 1048576),
+                    diskAvailable: zStatus.diskAvailable,
+                    diskMb: Math.round(zStatus.diskBytes / 1048576),
+                    diskBudgetMb: Math.round(zStatus.diskBudgetBytes / 1048576)
                 }) : '';
             if (statusJson !== this.lastPublishedPreloadZoneStatus) {
                 this.lastPublishedPreloadZoneStatus = statusJson;

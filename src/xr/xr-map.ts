@@ -1992,28 +1992,37 @@ export class XrLookDownMap {
             const resetW = 132;
             const statusW = row2W - resetW - 10;
             let done = false;
+            let phase: 'ram' | 'disk' | 'done' = 'ram';
             let depth = 0;
             let ready = 0;
             let total = 0;
             let mb = 0;
             let budgetMb = 192;
+            let zDiskMb = Number(this.observer.get('xr.diskCacheMb')) || 0;
+            let zDiskBudgetMb = 2048;
             try {
                 const rawStatus = this.observer.get('xr.preloadZoneStatus');
                 if (typeof rawStatus === 'string' && rawStatus) {
                     const parsed = JSON.parse(rawStatus) as {
                         done?: boolean;
+                        phase?: 'ram' | 'disk' | 'done';
                         depth?: number;
                         ready?: number;
                         total?: number;
                         mb?: number;
                         budgetMb?: number;
+                        diskMb?: number;
+                        diskBudgetMb?: number;
                     };
                     done = Boolean(parsed.done);
+                    phase = parsed.phase === 'disk' || parsed.phase === 'done' ? parsed.phase : 'ram';
                     depth = Number(parsed.depth) || 0;
                     ready = Number(parsed.ready) || 0;
                     total = Number(parsed.total) || 0;
                     mb = Number(parsed.mb) || 0;
                     budgetMb = Number(parsed.budgetMb) || 192;
+                    if (typeof parsed.diskMb === 'number') zDiskMb = parsed.diskMb;
+                    if (typeof parsed.diskBudgetMb === 'number' && parsed.diskBudgetMb > 0) zDiskBudgetMb = parsed.diskBudgetMb;
                 }
             } catch {
                 // Ignore malformed status payload.
@@ -2027,19 +2036,25 @@ export class XrLookDownMap {
                 ctx.save();
                 drawRoundedRect(ctx, 20, row2Top, statusW, row2H, 10);
                 ctx.clip();
-                ctx.fillStyle = done ? 'rgba(34, 197, 94, 0.36)' : 'rgba(56, 189, 248, 0.34)';
+                ctx.fillStyle = done ?
+                    'rgba(34, 197, 94, 0.36)' :
+                    (phase === 'disk' ? 'rgba(168, 85, 247, 0.38)' : 'rgba(56, 189, 248, 0.34)');
                 ctx.fillRect(20, row2Top, (statusW * pct) / 100, row2H);
                 ctx.restore();
             }
             drawRoundedRect(ctx, 20, row2Top, statusW, row2H, 10);
             ctx.lineWidth = 2;
-            ctx.strokeStyle = done ? '#22c55e' : '#38bdf8';
+            ctx.strokeStyle = done ? '#22c55e' : (phase === 'disk' ? '#a855f7' : '#38bdf8');
             ctx.stroke();
 
             const statusText = done ?
-                xrText(lang, `Кэш ✓ · L${depth} · ${mb}/${budgetMb} МБ`, `Cached ✓ · L${depth} · ${mb}/${budgetMb} MB`, `已缓存 ✓ · L${depth} · ${mb}/${budgetMb} MB`) :
-                xrText(lang, `Загрузка ${pct}% · L${depth} · ${mb}/${budgetMb} МБ`, `Preloading ${pct}% · L${depth} · ${mb}/${budgetMb} MB`, `预加载 ${pct}% · L${depth} · ${mb}/${budgetMb} MB`);
-            ctx.font = '700 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+                (zDiskMb > 0 ?
+                    xrText(lang, `Кэш ✓ · L${depth} · RAM ${mb} + Диск ${zDiskMb} МБ`, `Cached ✓ · L${depth} · RAM ${mb} + Disk ${zDiskMb} MB`, `已缓存 ✓ · L${depth} · RAM ${mb} + 磁盘 ${zDiskMb} MB`) :
+                    xrText(lang, `Кэш ✓ · L${depth} · ${mb}/${budgetMb} МБ`, `Cached ✓ · L${depth} · ${mb}/${budgetMb} MB`, `已缓存 ✓ · L${depth} · ${mb}/${budgetMb} MB`)) :
+                (phase === 'disk' ?
+                    xrText(lang, `На диск ${pct}% · L${depth} · ${zDiskMb}/${zDiskBudgetMb} МБ`, `To Disk ${pct}% · L${depth} · ${zDiskMb}/${zDiskBudgetMb} MB`, `写入磁盘 ${pct}% · L${depth} · ${zDiskMb}/${zDiskBudgetMb} MB`) :
+                    xrText(lang, `Загрузка ${pct}% · L${depth} · ${mb}/${budgetMb} МБ`, `Preloading ${pct}% · L${depth} · ${mb}/${budgetMb} MB`, `预加载 ${pct}% · L${depth} · ${mb}/${budgetMb} MB`));
+            ctx.font = '700 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
             ctx.fillStyle = PCUI_TEXT_PRIMARY;
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
@@ -2059,26 +2074,68 @@ export class XrLookDownMap {
                 () => this.clearPreloadZone()
             );
         } else {
-            this.drawMapButton(
-                ctx,
-                'zone-select',
-                20,
-                row2Top,
-                row2W,
-                row2H,
-                xrText(lang, '⬚ Выделить область в кэш (макс. детализация)', '⬚ Select Zone to Cache (Max Detail)', '⬚ 框选区域缓存（最高精度）'),
-                false,
-                '#0284c7',
-                16,
-                () => {
-                    this.selectingZone = true;
-                    this.draggingZone = false;
-                    this.dragStartWorld = null;
-                    this.dragCurWorld = null;
-                    this.forceRedraw = true;
-                },
-                !hasPhoto
-            );
+            const diskMb = Number(this.observer.get('xr.diskCacheMb')) || 0;
+            if (diskMb > 0) {
+                const clearDiskW = 148;
+                const selectW = row2W - clearDiskW - 10;
+                this.drawMapButton(
+                    ctx,
+                    'zone-select',
+                    20,
+                    row2Top,
+                    selectW,
+                    row2H,
+                    xrText(lang, `⬚ Область в кэш (Диск: ${diskMb} МБ)`, `⬚ Cache Zone (Disk: ${diskMb} MB)`, `⬚ 框选缓存（磁盘 ${diskMb} MB）`),
+                    false,
+                    '#0284c7',
+                    15,
+                    () => {
+                        this.selectingZone = true;
+                        this.draggingZone = false;
+                        this.dragStartWorld = null;
+                        this.dragCurWorld = null;
+                        this.forceRedraw = true;
+                    },
+                    !hasPhoto
+                );
+                this.drawMapButton(
+                    ctx,
+                    'zone-clear-disk',
+                    20 + selectW + 10,
+                    row2Top,
+                    clearDiskW,
+                    row2H,
+                    xrText(lang, '🗑 Диск', '🗑 Disk', '🗑 清磁盘'),
+                    false,
+                    accent,
+                    15,
+                    () => {
+                        this.observer.set('xr.diskCacheClear', true);
+                        this.forceRedraw = true;
+                    }
+                );
+            } else {
+                this.drawMapButton(
+                    ctx,
+                    'zone-select',
+                    20,
+                    row2Top,
+                    row2W,
+                    row2H,
+                    xrText(lang, '⬚ Выделить область в кэш (RAM + диск)', '⬚ Select Zone to Cache (RAM + Disk)', '⬚ 框选区域缓存（内存+磁盘）'),
+                    false,
+                    '#0284c7',
+                    16,
+                    () => {
+                        this.selectingZone = true;
+                        this.draggingZone = false;
+                        this.dragStartWorld = null;
+                        this.dragCurWorld = null;
+                        this.forceRedraw = true;
+                    },
+                    !hasPhoto
+                );
+            }
         }
 
         // Draw pointer cursor dot (shrinks smoothly as fingertip approaches direct poke touch).

@@ -31,6 +31,7 @@ import { lodColorAbgr } from '../lod-palette';
 import { expandSubtree, loadSubtreeAt, readImplicitTiling } from './implicit-tiling';
 import { readOrthoProfile, readOrthoRasterDetails, type OrthoProfile, type OrthoRasterDetails } from './ortho-profile';
 import { destroyTileContent, gltfUpAxisTransform, loadTileContent, type TileContentResult } from './tile-content';
+import { DiskCachedTileResourceProvider, type DiskCacheStats } from './tile-disk-cache';
 import { TileLodFade } from './tile-lod-fade';
 import { TileMaterialLighting } from './tile-material-lighting';
 import { distanceToObb, makeWorldObb, screenSpaceError } from './tile-math';
@@ -649,6 +650,8 @@ export class TileManager {
 
     private readonly resourceProvider: TileResourceProvider;
 
+    private readonly diskCache: DiskCachedTileResourceProvider | null;
+
     private readonly frameRootContent: boolean;
 
     private readonly sourceFrame?: SourceFrame;
@@ -706,6 +709,14 @@ export class TileManager {
     private preloadZoneTotal = 0;
 
     private preloadZoneBytes = 0;
+
+    private preloadZonePhase: 'ram' | 'disk' | 'done' = 'ram';
+
+    private readonly preloadZoneDiskInFlight = new Set<string>();
+
+    private readonly preloadZoneDiskFailed = new Set<string>();
+
+    private preloadZoneDiskAbort: AbortController | null = null;
 
     private dynamicSseMode: 'off' | 'walk' | 'vr' = 'off';
 
@@ -1063,6 +1074,7 @@ export class TileManager {
         this.onChange = options.onChange;
         this.onWarning = options.onWarning ?? (() => {});
         this.resourceProvider = options.resourceProvider ?? networkTileResourceProvider;
+        this.diskCache = this.resourceProvider instanceof DiskCachedTileResourceProvider ? this.resourceProvider : null;
         this.frameRootContent = options.frameRootContent ?? false;
         this.sourceFrame = options.sourceFrame;
         this.materialLighting = new TileMaterialLighting(options.forceUnlit ?? false, options.forceLit ?? false);
@@ -1099,6 +1111,7 @@ export class TileManager {
      * @param url - Адрес tileset.json.
      */
     async load(url: string) {
+        this.diskCache?.setRootTilesetUrl(url);
         const json = await fetchTilesetJson(url, this.resourceProvider);
         if (this.disposed) {
             return;
@@ -2060,7 +2073,9 @@ export class TileManager {
                     if (content) {
                         const ended = performance.now();
                         this.walkingLoadSeconds += (Math.min(8, (ended - started) / 1000) - this.walkingLoadSeconds) * 0.2;
-                        this.recordNetworkSample(content.bytes, started, ended);
+                        if (!content.fromDisk) {
+                            this.recordNetworkSample(content.bytes, started, ended);
+                        }
                     }
                     this.attachContent(tile, content);
                     this.diagnosticTrace?.event(content ? 'content-ready' : 'content-cancelled', tile);
@@ -2685,6 +2700,7 @@ export class TileManager {
      */
     setDynamicSseMode(mode: 'off' | 'walk' | 'vr') {
         this.dynamicSseMode = mode;
+        this.diskCache?.setWriteThrough(mode === 'vr' || !!this.preloadZone);
     }
 
     /**
@@ -3047,9 +3063,37 @@ export class TileManager {
     }
 
     /**
+     * Snapshot of persistent Quest 3 flash disk cache statistics for the current tileset.
+     *
+     * @returns Disk cache stats, or `null` if disk caching is not attached.
+     */
+    getDiskCacheStats(): DiskCacheStats | null {
+        return this.diskCache ? this.diskCache.getStats() : null;
+    }
+
+    /**
+     * Clear all tiles cached on local flash storage for the current tileset.
+     */
+    async clearDiskCache(): Promise<void> {
+        this.preloadZoneDiskAbort?.abort();
+        this.preloadZoneDiskAbort = null;
+        this.preloadZoneDiskInFlight.clear();
+        this.preloadZoneDiskFailed.clear();
+        if (this.preloadZone && this.preloadZonePhase !== 'ram') {
+            this.preloadZonePhase = 'ram';
+            this.preloadZoneDone = false;
+            this.preloadZoneTargetDepth = 5;
+            this.preloadZoneCompletedDepth = 0;
+        }
+        await this.diskCache?.clear();
+        this.onChange();
+    }
+
+    /**
      * Set or clear a user-selected XZ preload zone (full vertical column from ground to roof/domes).
-     * Tiles intersecting this zone are preloaded breadth-first layer-by-layer into Quest 3 RAM
-     * (up to the boosted 192 MB / 640-tile cap) and pinned against eviction.
+     * Phase A loads breadth-first into Quest 3 GPU RAM (up to 192 MB / 640 tiles) while writing
+     * through to flash storage; Phase B continues deeper levels straight to flash storage (up to
+     * ~2 GB) without consuming VRAM so walking anywhere in the zone streams locally in ~15 ms.
      *
      * @param zone - World-space XZ rectangle, or `null` to clear and release pinned tiles.
      */
@@ -3057,12 +3101,18 @@ export class TileManager {
         if (!zone) {
             this.preloadZone = null;
             this.preloadZonePinned.clear();
+            this.preloadZoneDiskAbort?.abort();
+            this.preloadZoneDiskAbort = null;
+            this.preloadZoneDiskInFlight.clear();
+            this.preloadZoneDiskFailed.clear();
+            this.preloadZonePhase = 'ram';
             this.preloadZoneTargetDepth = 5;
             this.preloadZoneCompletedDepth = 0;
             this.preloadZoneDone = false;
             this.preloadZoneReady = 0;
             this.preloadZoneTotal = 0;
             this.preloadZoneBytes = 0;
+            this.diskCache?.setWriteThrough(this.dynamicSseMode === 'vr');
             this.onChange();
             return;
         }
@@ -3079,38 +3129,73 @@ export class TileManager {
         }
         this.preloadZone = { minX, maxX, minZ, maxZ };
         this.preloadZonePinned.clear();
+        this.preloadZoneDiskAbort?.abort();
+        this.preloadZoneDiskAbort = new AbortController();
+        this.preloadZoneDiskInFlight.clear();
+        this.preloadZoneDiskFailed.clear();
+        this.preloadZonePhase = 'ram';
         this.preloadZoneTargetDepth = 5;
         this.preloadZoneCompletedDepth = 0;
         this.preloadZoneDone = false;
         this.preloadZoneReady = 0;
         this.preloadZoneTotal = 0;
         this.preloadZoneBytes = 0;
+        this.diskCache?.setWriteThrough(true);
         this.onChange();
     }
 
     /**
-     * Current VR map preload zone progress snapshot.
+     * Current VR map preload zone progress snapshot (RAM + Quest 3 flash disk cache).
      *
-     * @returns Status object with active/done flags, completed LOD depth, counts, and byte usage.
+     * @returns Status object with active/done/phase flags, depth, counts, and byte usage.
      */
     getPreloadZoneStatus(): {
         active: boolean;
         done: boolean;
+        phase: 'ram' | 'disk' | 'done';
         depth: number;
         ready: number;
         total: number;
         bytes: number;
         budgetBytes: number;
+        diskAvailable: boolean;
+        diskBytes: number;
+        diskBudgetBytes: number;
         } {
+        const disk = this.diskCache?.getStats();
         return {
             active: !!this.preloadZone,
             done: this.preloadZoneDone,
+            phase: this.preloadZoneDone ? 'done' : this.preloadZonePhase,
             depth: Math.max(this.preloadZoneCompletedDepth, this.preloadZoneTargetDepth),
             ready: this.preloadZoneReady,
             total: this.preloadZoneTotal,
             bytes: this.preloadZoneBytes,
-            budgetBytes: this.cacheByteBudget()
+            budgetBytes: this.cacheByteBudget(),
+            diskAvailable: Boolean(disk?.available),
+            diskBytes: disk?.bytes ?? 0,
+            diskBudgetBytes: disk?.budgetBytes ?? 0
         };
+    }
+
+    private launchDiskPrefetch(uri: string) {
+        if (!this.diskCache || this.preloadZoneDiskInFlight.has(uri) || this.preloadZoneDiskFailed.has(uri)) return;
+        const abort = this.preloadZoneDiskAbort ?? (this.preloadZoneDiskAbort = new AbortController());
+        const signal = abort.signal;
+        this.preloadZoneDiskInFlight.add(uri);
+        const started = performance.now();
+        this.diskCache.prefetchToDisk(uri, signal).then((fetchedBytes) => {
+            if (fetchedBytes > 0) {
+                this.recordNetworkSample(fetchedBytes, started, performance.now());
+            }
+        }).catch((err) => {
+            if (!(err instanceof DOMException && err.name === 'AbortError')) {
+                this.preloadZoneDiskFailed.add(uri);
+            }
+        }).finally(() => {
+            this.preloadZoneDiskInFlight.delete(uri);
+            if (!this.disposed) this.onChange();
+        });
     }
 
     private stepPreloadZone(cachedBytes: number, byteBudget: number) {
@@ -3131,9 +3216,36 @@ export class TileManager {
 
         if (this.preloadZoneDone) return;
 
-        const budgetFull = zoneLoadedBytes >= byteBudget * 0.88 || zoneLoadedTiles >= maxTilesCap - 24;
-        const maxNew = (!budgetFull && this.queue.pending < 64) ? 12 : 0;
-        let issued = 0;
+        const diskStats = this.diskCache?.getStats() ?? null;
+        const diskCanAccept = Boolean(
+            diskStats &&
+            diskStats.available &&
+            !diskStats.quotaExhausted &&
+            diskStats.bytes < diskStats.budgetBytes * 0.96
+        );
+        const ramFull = zoneLoadedBytes >= byteBudget * 0.88 || zoneLoadedTiles >= maxTilesCap - 24;
+
+        if (this.preloadZonePhase === 'ram' && ramFull) {
+            if (diskCanAccept) {
+                this.preloadZonePhase = 'disk';
+            } else {
+                this.preloadZonePhase = 'done';
+                this.preloadZoneDone = true;
+                return;
+            }
+        }
+        if (this.preloadZonePhase === 'disk' && !diskCanAccept) {
+            this.preloadZonePhase = 'done';
+            this.preloadZoneDone = true;
+            return;
+        }
+
+        const diskMode = this.preloadZonePhase === 'disk';
+        const maxNewRam = (!diskMode && this.queue.pending < 64) ? 12 : 0;
+        const maxNewMeta = this.queue.pending < 64 ? 8 : 0;
+        const maxDiskInFlight = 4;
+        let issuedRam = 0;
+        let issuedMeta = 0;
         let total = 0;
         let ready = 0;
         let unfinished = 0;
@@ -3146,16 +3258,16 @@ export class TileManager {
             if (tile.externalTilesetUri && !tile.externalRoot) {
                 total++;
                 unfinished++;
-                if (tile.state === TILE_UNLOADED && issued < maxNew) {
+                if (tile.state === TILE_UNLOADED && issuedMeta < maxNewMeta) {
                     tile.lastUsedFrame = this.frame;
                     tile.inFrustum = true;
                     tile.error = Math.max(tile.error, 200);
                     this.requestExternalTileset(tile);
-                    this.preloadZonePinned.add(tile);
-                    issued++;
+                    if (!diskMode) this.preloadZonePinned.add(tile);
+                    issuedMeta++;
                 } else if (tile.state === TILE_QUEUED || tile.state === TILE_LOADING) {
                     tile.lastUsedFrame = this.frame;
-                    this.preloadZonePinned.add(tile);
+                    if (!diskMode) this.preloadZonePinned.add(tile);
                 }
                 return;
             }
@@ -3171,24 +3283,42 @@ export class TileManager {
 
             if (tile.contentUris.length > 0 && tile.depth <= targetDepth) {
                 total++;
-                if (tile.state === TILE_READY && tile.entity) {
-                    ready++;
-                    this.preloadZonePinned.add(tile);
-                } else if (tile.state === TILE_QUEUED || tile.state === TILE_LOADING) {
-                    unfinished++;
-                    tile.lastUsedFrame = this.frame;
-                    this.preloadZonePinned.add(tile);
-                } else if (tile.state === TILE_UNLOADED) {
-                    unfinished++;
-                    if (issued < maxNew) {
-                        tile.lastUsedFrame = this.frame;
-                        tile.inFrustum = true;
-                        tile.central = false;
-                        // Prioritize shallower levels first so the entire zone sharpens uniformly.
-                        tile.error = Math.max(25, 250 - tile.depth * 12);
-                        this.requestContent(tile);
+                if (!diskMode) {
+                    if (tile.state === TILE_READY && tile.entity) {
+                        ready++;
                         this.preloadZonePinned.add(tile);
-                        issued++;
+                    } else if (tile.state === TILE_QUEUED || tile.state === TILE_LOADING) {
+                        unfinished++;
+                        tile.lastUsedFrame = this.frame;
+                        this.preloadZonePinned.add(tile);
+                    } else if (tile.state === TILE_UNLOADED) {
+                        unfinished++;
+                        if (issuedRam < maxNewRam) {
+                            tile.lastUsedFrame = this.frame;
+                            tile.inFrustum = true;
+                            tile.central = false;
+                            // Prioritize shallower levels first so the entire zone sharpens uniformly.
+                            tile.error = Math.max(25, 250 - tile.depth * 12);
+                            this.requestContent(tile);
+                            this.preloadZonePinned.add(tile);
+                            issuedRam++;
+                        }
+                    }
+                } else if (this.diskCache) {
+                    // Phase B: stream deeper tiles directly to Quest 3 flash storage with zero GPU upload.
+                    let tileMissingDisk = false;
+                    for (let i = 0; i < tile.contentUris.length; i++) {
+                        const uri = tile.contentUris[i];
+                        if (this.diskCache.hasCached(uri) || this.preloadZoneDiskFailed.has(uri)) continue;
+                        tileMissingDisk = true;
+                        if (this.preloadZoneDiskInFlight.size < maxDiskInFlight) {
+                            this.launchDiskPrefetch(uri);
+                        }
+                    }
+                    if (!tileMissingDisk) {
+                        ready++;
+                    } else {
+                        unfinished++;
                     }
                 }
             }
@@ -3206,15 +3336,12 @@ export class TileManager {
         this.preloadZoneReady = ready;
         this.preloadZoneTotal = Math.max(total, ready);
 
-        if (budgetFull) {
-            this.preloadZoneDone = true;
-            return;
-        }
         if (total > 0 && unfinished === 0) {
             this.preloadZoneCompletedDepth = targetDepth;
             if (hasDeeper && targetDepth < 13) {
                 this.preloadZoneTargetDepth = targetDepth + 1;
             } else {
+                this.preloadZonePhase = 'done';
                 this.preloadZoneDone = true;
             }
         }
@@ -4282,6 +4409,10 @@ export class TileManager {
     destroy() {
         this.lodFade.clear();
         this.overviewProtectedTiles.clear();
+        this.preloadZoneDiskAbort?.abort();
+        this.preloadZoneDiskAbort = null;
+        this.preloadZoneDiskInFlight.clear();
+        this.preloadZoneDiskFailed.clear();
         if (this.disposed) return;
         this.disposed = true;
         this.debugPickedTile = null;

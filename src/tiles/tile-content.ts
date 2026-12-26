@@ -13,6 +13,7 @@ import {
     StandardMaterial, Texture, Vec3, type AppBase, type ContainerResource
 } from 'playcanvas';
 
+import { DISK_CACHE_HEADER } from './tile-disk-cache';
 import { networkTileResourceProvider, type TileResourceProvider } from './tile-resource';
 import { readEmbeddedHdr, type EmbeddedHdrDocument, type EmbeddedHdrSurface } from '../hdr/embedded';
 import { HdrSurface } from '../hdr/surface';
@@ -31,6 +32,8 @@ export type TileContentResult = {
     bytes: number;
     /** True when tile imagery uses linear HDR pixels (RGBA16F / BC6H). */
     isHdr?: boolean;
+    /** True when all tile parts were served from local flash disk cache instead of network. */
+    fromDisk?: boolean;
     /** Optional disposer for procedural meshes/materials/textures outside AssetRegistry. */
     cleanup?: () => void;
 };
@@ -300,6 +303,7 @@ export async function loadTileContent(
             if (!response.ok) {
                 throw new Error(`HTTP ${response.status} на ${uri}`);
             }
+            const fromDisk = response.headers.get(DISK_CACHE_HEADER) === 'disk';
             let buffer = await readBounded(response, 1024 * 1024 * 1024);
             token.controller?.signal.throwIfAborted();
             const bytes = buffer.byteLength;
@@ -308,7 +312,7 @@ export async function loadTileContent(
                 const { entity, cleanup: releaseTile } = buildH3drTileEntity(app, buffer);
                 extraCleanups.push(releaseTile);
                 created.push(entity);
-                return { entity, rtcCenter: null as Vec3 | null, bytes, isHdr: true };
+                return { entity, rtcCenter: null as Vec3 | null, bytes, isHdr: true, fromDisk };
             }
 
             let rtcCenter: Vec3 | null = null;
@@ -333,7 +337,7 @@ export async function loadTileContent(
                 extraCleanups.push(() => surface.destroy());
                 isHdr = true;
             }
-            return { entity, rtcCenter, bytes, isHdr };
+            return { entity, rtcCenter, bytes, isHdr, fromDisk };
         }));
 
         const parts = completed.map((part) => {
@@ -347,6 +351,7 @@ export async function loadTileContent(
 
         const bytes = parts.reduce((sum, part) => sum + part.bytes, 0);
         const isHdr = parts.some(part => part.isHdr);
+        const fromDisk = parts.length > 0 && parts.every(part => part.fromDisk);
         const root = new Entity('tileContent');
         const zUpToYUp = gltfUpAxisTransform().invert();
         parts.forEach(({ entity, rtcCenter }) => {
@@ -369,6 +374,7 @@ export async function loadTileContent(
             assets,
             bytes,
             isHdr,
+            fromDisk,
             cleanup: extraCleanups.length ? () => extraCleanups.forEach(fn => fn()) : undefined
         };
     } catch (err) {
