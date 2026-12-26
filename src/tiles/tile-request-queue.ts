@@ -146,6 +146,16 @@ export class TileRequestQueue {
     }
 
     /**
+     * Adjust maximum concurrent tile fetches/decodes (e.g. lower in VR to prevent main-thread
+     * GLB parse and WebGL texture upload hitches).
+     *
+     * @param limit - New concurrency cap (>= 1).
+     */
+    setMaxConcurrent(limit: number) {
+        this.maxConcurrent = Math.max(1, Math.floor(limit));
+    }
+
+    /**
      * Поставить загрузку в очередь без сортировки, когда все слоты заняты.
      *
      * @param entry - Тайл и функция загрузки.
