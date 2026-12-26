@@ -1771,7 +1771,12 @@ export class TileManager {
         const threshold = this.errorTarget(tile.distance) * zoneBoost * (tile.wasRefined ? 1 - releaseHysteresis : 1 + HYSTERESIS);
         // Structural/external nodes have no drawable fallback of their own. Their children
         // must be visited even when the wrapper's geometricError is zero.
-        const needsDetail = tile.contentUris.length === 0 || tile.error > threshold;
+        // Inside an active preloaded zone whose finer cover is ALREADY ready in RAM, always refine
+        // into those preloaded tiles (within 150 m or whenever this skipped intermediate node is
+        // unloaded) so the building never falls back to blurry L5.
+        const forcePreloadedBranch = zoneBranchReady && tile.refine === 'REPLACE' &&
+            (tile.state !== TILE_READY || tile.distance < 150);
+        const needsDetail = tile.contentUris.length === 0 || tile.error > threshold || forcePreloadedBranch;
 
         // Уточняем по экранной ошибке (near/крупные — раньше), но при изоляции не глубже
         // выбранного уровня. Так на больших сценах далёкие/мелкие фрагменты не грузятся
@@ -3293,101 +3298,137 @@ export class TileManager {
         this.preloadZoneBytes = zoneLoadedBytes;
 
         // Yield most Wi-Fi bandwidth to live gaze / interior room tiles when they are loading,
-        // while still keeping 1 gentle trickle slot so the preload zone never stalls at 0%.
+        // while still keeping gentle trickle slots so the preload zone never stalls.
         const eyesBusy = this.frameHasPendingVisibleTiles;
-        const maxNewMeta = (!this.preloadZoneDone && this.queue.pending < 48) ? (eyesBusy ? 2 : 8) : 0;
+        const maxNewMeta = (!this.preloadZoneDone && this.queue.pending < 48) ? (eyesBusy ? 3 : 10) : 0;
         let issuedMeta = 0;
         let metaPending = 0;
-        let maxLeafDepth = 0;
+        let maxTreeDepth = 0;
         let zoneMinY = Number.POSITIVE_INFINITY;
         let zoneMaxY = Number.NEGATIVE_INFINITY;
-        const targetLeaves: Tile[] = [];
 
-        this.preloadZoneReadyAncestors.clear();
-
-        // Single pass: expand metadata down to leaves, collect only final target leaves (no wasted
-        // intermediate REPLACE .glb layers), track tight Y bounds, and mark ready ancestors so
-        // visit() can jump straight to loaded leaves without holes or intermediate fetches.
-        const walkZone = (tile: Tile): { covered: boolean; hasLeaf: boolean } => {
-            if (!this.intersectsClipBox(tile) || !this.tileIntersectsPreloadZone(tile)) {
-                return { covered: true, hasLeaf: false };
+        // Pass 1: expand any unexpanded external .json tilesets or implicit .subtree masks inside
+        // the selected zone (tiny KB metadata) and measure the exact tree depth + tight Y bounds.
+        const expandMetadata = (tile: Tile) => {
+            if (!this.intersectsClipBox(tile) || !this.tileIntersectsPreloadZone(tile)) return;
+            if (tile.depth > maxTreeDepth) maxTreeDepth = tile.depth;
+            if (tile.obb && tile.contentUris.length > 0 && tile.depth >= 5) {
+                const ax = tile.obb.halfAxes;
+                const ey = Math.abs(ax[0].y) + Math.abs(ax[1].y) + Math.abs(ax[2].y);
+                const lo = tile.obb.center.y - ey;
+                const hi = tile.obb.center.y + ey;
+                if (lo < zoneMinY) zoneMinY = lo;
+                if (hi > zoneMaxY) zoneMaxY = hi;
             }
-
             if (tile.externalTilesetUri && !tile.externalRoot) {
                 metaPending++;
                 if (!this.preloadZoneDone && tile.state === TILE_UNLOADED && issuedMeta < maxNewMeta) {
-                    tile.error = Math.max(tile.error, 15);
+                    tile.error = Math.max(tile.error, 20);
                     this.requestExternalTileset(tile);
                     this.preloadZonePinned.add(tile);
                     issuedMeta++;
                 } else if (tile.state === TILE_QUEUED || tile.state === TILE_LOADING) {
                     this.preloadZonePinned.add(tile);
                 }
-                return { covered: false, hasLeaf: true };
+                return;
             }
-
             if (tile.implicit && !tile.implicit.expanded) {
                 metaPending++;
                 if (!this.preloadZoneDone && !tile.implicit.pending && issuedMeta < maxNewMeta) {
                     this.expandImplicit(tile, true);
                     issuedMeta++;
                 }
-                return { covered: false, hasLeaf: true };
+                return;
             }
-
             const children = tile.externalRoot ? [tile.externalRoot] : tile.children;
-            const zoneChildren: Tile[] = [];
             for (let i = 0; i < children.length; i++) {
-                const c = children[i];
-                if (this.intersectsClipBox(c) && this.tileIntersectsPreloadZone(c)) {
-                    zoneChildren.push(c);
-                }
+                expandMetadata(children[i]);
             }
-
-            const isTargetLeaf = zoneChildren.length === 0 || tile.depth >= 13;
-            const includeSelf = tile.contentUris.length > 0 && (isTargetLeaf || tile.refine === 'ADD');
-
-            if (includeSelf) {
-                targetLeaves.push(tile);
-                if (tile.depth > maxLeafDepth) maxLeafDepth = tile.depth;
-                if (tile.obb) {
-                    const ax = tile.obb.halfAxes;
-                    const ey = Math.abs(ax[0].y) + Math.abs(ax[1].y) + Math.abs(ax[2].y);
-                    const lo = tile.obb.center.y - ey;
-                    const hi = tile.obb.center.y + ey;
-                    if (lo < zoneMinY) zoneMinY = lo;
-                    if (hi > zoneMaxY) zoneMaxY = hi;
-                }
-            }
-
-            if (!isTargetLeaf) {
-                let allChildrenCovered = true;
-                let anyChildLeaf = false;
-                for (let i = 0; i < zoneChildren.length; i++) {
-                    const res = walkZone(zoneChildren[i]);
-                    if (!res.covered) allChildrenCovered = false;
-                    if (res.hasLeaf) anyChildLeaf = true;
-                }
-                if (allChildrenCovered && anyChildLeaf && tile.refine === 'REPLACE') {
-                    this.preloadZoneReadyAncestors.add(tile);
-                }
-                const selfOk = !includeSelf || (tile.state === TILE_READY && !!tile.entity);
-                return { covered: allChildrenCovered && selfOk, hasLeaf: anyChildLeaf || includeSelf };
-            }
-
-            const selfReady = tile.contentUris.length === 0 || (tile.state === TILE_READY && !!tile.entity);
-            return { covered: selfReady, hasLeaf: tile.contentUris.length > 0 };
         };
 
-        walkZone(this.rootTile);
-
-        if (maxLeafDepth > 0) this.preloadZoneCompletedDepth = maxLeafDepth;
+        expandMetadata(this.rootTile);
         if (zoneMaxY > zoneMinY) {
             this.preloadZoneMinY = zoneMinY;
             this.preloadZoneMaxY = zoneMaxY;
         }
 
-        if (this.preloadZoneDone) return;
+        // Helper: collect the exact 100% cover of the selected zone capped at `depthCap`
+        // (no wasted intermediate REPLACE .glb layers — only nodes at depthCap or natural shallower leaves).
+        const collectCover = (depthCap: number, markReadyAncestors: boolean): Tile[] => {
+            const out: Tile[] = [];
+            const walk = (tile: Tile): { covered: boolean; hasLeaf: boolean } => {
+                if (!this.intersectsClipBox(tile) || !this.tileIntersectsPreloadZone(tile)) {
+                    return { covered: true, hasLeaf: false };
+                }
+                if ((tile.externalTilesetUri && !tile.externalRoot) || (tile.implicit && !tile.implicit.expanded)) {
+                    return { covered: false, hasLeaf: true };
+                }
+                const children = tile.externalRoot ? [tile.externalRoot] : tile.children;
+                const zoneChildren: Tile[] = [];
+                for (let i = 0; i < children.length; i++) {
+                    const c = children[i];
+                    if (this.intersectsClipBox(c) && this.tileIntersectsPreloadZone(c)) {
+                        zoneChildren.push(c);
+                    }
+                }
+                const isTarget = zoneChildren.length === 0 || tile.depth >= depthCap;
+                const includeSelf = tile.contentUris.length > 0 && (isTarget || tile.refine === 'ADD');
+                if (includeSelf) out.push(tile);
+
+                if (!isTarget) {
+                    let allCovered = true;
+                    let anyLeaf = false;
+                    for (let i = 0; i < zoneChildren.length; i++) {
+                        const res = walk(zoneChildren[i]);
+                        if (!res.covered) allCovered = false;
+                        if (res.hasLeaf) anyLeaf = true;
+                    }
+                    if (markReadyAncestors && allCovered && anyLeaf && tile.refine === 'REPLACE') {
+                        this.preloadZoneReadyAncestors.add(tile);
+                    }
+                    const selfOk = !includeSelf || (tile.state === TILE_READY && !!tile.entity);
+                    return { covered: allCovered && selfOk, hasLeaf: anyLeaf || includeSelf };
+                }
+                const selfReady = tile.contentUris.length === 0 || (tile.state === TILE_READY && !!tile.entity);
+                return { covered: selfReady, hasLeaf: tile.contentUris.length > 0 };
+            };
+            walk(this.rootTile!);
+            return out;
+        };
+
+        // Pick the deepest level whose 100% cover fits cleanly inside Quest 3 RAM (≤ 520 tiles),
+        // e.g. L11 (286 tiles, ~18s) for a full cathedral or L12 (~190 tiles) for a small chapel,
+        // avoiding a 6,000-tile L13/L14 trap while keeping full razor-sharp coverage in RAM.
+        const maxDepthCap = Math.min(13, Math.max(5, maxTreeDepth));
+        const ramTileLimit = Math.min(520, Math.max(120, maxTilesCap - 120));
+        let ramDepth = Math.min(5, maxDepthCap);
+        for (let d = ramDepth; d <= maxDepthCap; d++) {
+            const count = collectCover(d, false).length;
+            if (count <= ramTileLimit) {
+                ramDepth = d;
+            } else {
+                break;
+            }
+        }
+
+        // Rebuild ready-ancestor flags for the RAM cover every frame so visit() jumps directly
+        // into loaded RAM leaves with zero holes and zero intermediate L6..L10 downloads.
+        this.preloadZoneReadyAncestors.clear();
+        const ramTargets = collectCover(ramDepth, true);
+
+        if (this.preloadZoneDone) {
+            this.preloadZoneCompletedDepth = ramDepth;
+            return;
+        }
+
+        // While external metadata is still expanding (usually < 1-2 s), wait before downloading
+        // coarse pre-expansion nodes so we jump straight to the true ramDepth leaves.
+        if (metaPending > 0) {
+            this.preloadZoneReady = 0;
+            this.preloadZoneTotal = Math.max(metaPending, ramTargets.length);
+            this.preloadZoneCompletedDepth = ramDepth;
+            return;
+        }
 
         const diskStats = this.diskCache?.getStats() ?? null;
         const diskCanAccept = Boolean(
@@ -3398,44 +3439,93 @@ export class TileManager {
         );
         const ramFull = zoneLoadedBytes >= byteBudget * 0.88 || zoneLoadedTiles >= maxTilesCap - 24;
 
-        if (this.preloadZonePhase === 'ram' && ramFull) {
-            if (diskCanAccept) {
+        // Check if Phase A (100% RAM cover at ramDepth) is complete or RAM reached budget.
+        let ramReady = 0;
+        let ramUnfinished = 0;
+        const ramToLoad: Tile[] = [];
+        for (let i = 0; i < ramTargets.length; i++) {
+            const tile = ramTargets[i];
+            if (tile.state === TILE_READY && tile.entity) {
+                ramReady++;
+                this.preloadZonePinned.add(tile);
+            } else if (tile.state === TILE_QUEUED || tile.state === TILE_LOADING) {
+                ramUnfinished++;
+                this.preloadZonePinned.add(tile);
+            } else if (tile.state === TILE_UNLOADED) {
+                ramUnfinished++;
+                ramToLoad.push(tile);
+            }
+        }
+
+        // Phase B (Quest 3 flash disk): one level deeper than RAM (ramDepth + 1, e.g. L12 = 6.4 cm),
+        // capped at 2,400 tiles so ultra-detail streams to local flash in ~1-2 min without stalling.
+        const hasDiskExtraLevel = ramDepth < maxDepthCap;
+        const diskDepth = hasDiskExtraLevel ? ramDepth + 1 : ramDepth;
+        const MAX_DISK_PHASE_TILES = 2400;
+
+        if (this.preloadZonePhase === 'ram' && (ramUnfinished === 0 || ramFull)) {
+            if (diskCanAccept && hasDiskExtraLevel) {
                 this.preloadZonePhase = 'disk';
-            } else {
+            } else if (ramUnfinished === 0 || ramFull) {
+                this.preloadZoneCompletedDepth = ramDepth;
+                this.preloadZoneReady = ramReady;
+                this.preloadZoneTotal = Math.max(ramTargets.length, ramReady);
                 this.preloadZonePhase = 'done';
                 this.preloadZoneDone = true;
                 return;
             }
         }
         if (this.preloadZonePhase === 'disk' && !diskCanAccept) {
+            this.preloadZoneCompletedDepth = ramDepth;
             this.preloadZonePhase = 'done';
             this.preloadZoneDone = true;
             return;
         }
 
-        // Prioritize leaves closest to the player so the nearest facade sharpens first.
         const camPos = this.view.cameraPos;
         const diskMode = this.preloadZonePhase === 'disk';
-        const maxNewRam = (!diskMode && this.queue.pending < 64) ? (eyesBusy ? 2 : 10) : 0;
-        const maxDiskInFlight = eyesBusy ? 1 : 4;
-        let ready = 0;
-        let unfinished = 0;
-        const toLoad: Tile[] = [];
 
-        for (let i = 0; i < targetLeaves.length; i++) {
-            const tile = targetLeaves[i];
-            if (!diskMode) {
-                if (tile.state === TILE_READY && tile.entity) {
-                    ready++;
-                    this.preloadZonePinned.add(tile);
-                } else if (tile.state === TILE_QUEUED || tile.state === TILE_LOADING) {
-                    unfinished++;
-                    this.preloadZonePinned.add(tile);
-                } else if (tile.state === TILE_UNLOADED) {
-                    unfinished++;
-                    toLoad.push(tile);
-                }
-            } else if (this.diskCache) {
+        if (!diskMode) {
+            const maxNewRam = this.queue.pending < 64 ? (eyesBusy ? 2 : 10) : 0;
+            if (ramToLoad.length > 1) {
+                ramToLoad.sort((a, b) => {
+                    const da = a.obb ? distanceToObb(a.obb, camPos) : 0;
+                    const db = b.obb ? distanceToObb(b.obb, camPos) : 0;
+                    return da - db;
+                });
+            }
+            let issuedRam = 0;
+            for (let i = 0; i < ramToLoad.length && issuedRam < maxNewRam; i++) {
+                const tile = ramToLoad[i];
+                // Never force inFrustum/central/lastUsedFrame so live gaze & interior tiles always
+                // sort strictly ahead; pass force=true so interactiveLoading never drops preload tiles.
+                tile.error = Math.max(tile.error, 12);
+                this.requestContent(tile, true);
+                this.preloadZonePinned.add(tile);
+                issuedRam++;
+            }
+            this.preloadZoneCompletedDepth = ramDepth;
+            this.preloadZoneReady = ramReady;
+            this.preloadZoneTotal = Math.max(ramTargets.length, ramReady);
+            return;
+        }
+
+        // Phase B: stream ultra-detail (ramDepth + 1) straight to Quest 3 flash storage (zero GPU upload).
+        if (this.diskCache) {
+            let diskTargets = collectCover(diskDepth, false);
+            if (diskTargets.length > MAX_DISK_PHASE_TILES) {
+                diskTargets.sort((a, b) => {
+                    const da = a.obb ? distanceToObb(a.obb, camPos) : 0;
+                    const db = b.obb ? distanceToObb(b.obb, camPos) : 0;
+                    return da - db;
+                });
+                diskTargets = diskTargets.slice(0, MAX_DISK_PHASE_TILES);
+            }
+            let diskReady = 0;
+            let diskUnfinished = 0;
+            const diskToLoad: Tile[] = [];
+            for (let i = 0; i < diskTargets.length; i++) {
+                const tile = diskTargets[i];
                 let missingDisk = false;
                 for (let u = 0; u < tile.contentUris.length; u++) {
                     const uri = tile.contentUris[u];
@@ -3445,37 +3535,22 @@ export class TileManager {
                     }
                 }
                 if (!missingDisk) {
-                    ready++;
+                    diskReady++;
                 } else {
-                    unfinished++;
-                    toLoad.push(tile);
+                    diskUnfinished++;
+                    diskToLoad.push(tile);
                 }
             }
-        }
-
-        if (toLoad.length > 1) {
-            toLoad.sort((a, b) => {
-                const da = a.obb ? distanceToObb(a.obb, camPos) : 0;
-                const db = b.obb ? distanceToObb(b.obb, camPos) : 0;
-                return da - db;
-            });
-        }
-
-        if (!diskMode) {
-            let issuedRam = 0;
-            for (let i = 0; i < toLoad.length && issuedRam < maxNewRam; i++) {
-                const tile = toLoad[i];
-                // Never force inFrustum/central/lastUsedFrame so live gaze & interior tiles always
-                // sort strictly ahead; pass force=true so interactiveLoading never drops preload tiles
-                // after admitCandidatesOfFrame() has already run for this frame.
-                tile.error = Math.max(tile.error, 12);
-                this.requestContent(tile, true);
-                this.preloadZonePinned.add(tile);
-                issuedRam++;
+            if (diskToLoad.length > 1) {
+                diskToLoad.sort((a, b) => {
+                    const da = a.obb ? distanceToObb(a.obb, camPos) : 0;
+                    const db = b.obb ? distanceToObb(b.obb, camPos) : 0;
+                    return da - db;
+                });
             }
-        } else if (this.diskCache && maxDiskInFlight > 0) {
-            for (let i = 0; i < toLoad.length && this.preloadZoneDiskInFlight.size < maxDiskInFlight; i++) {
-                const tile = toLoad[i];
+            const maxDiskInFlight = eyesBusy ? 1 : 4;
+            for (let i = 0; i < diskToLoad.length && this.preloadZoneDiskInFlight.size < maxDiskInFlight; i++) {
+                const tile = diskToLoad[i];
                 for (let u = 0; u < tile.contentUris.length && this.preloadZoneDiskInFlight.size < maxDiskInFlight; u++) {
                     const uri = tile.contentUris[u];
                     if (!this.diskCache.hasCached(uri) && !this.preloadZoneDiskFailed.has(uri)) {
@@ -3483,14 +3558,13 @@ export class TileManager {
                     }
                 }
             }
-        }
-
-        this.preloadZoneReady = ready;
-        this.preloadZoneTotal = Math.max(targetLeaves.length + metaPending, ready);
-
-        if (metaPending === 0 && targetLeaves.length > 0 && unfinished === 0) {
-            this.preloadZonePhase = 'done';
-            this.preloadZoneDone = true;
+            this.preloadZoneCompletedDepth = diskDepth;
+            this.preloadZoneReady = diskReady;
+            this.preloadZoneTotal = Math.max(diskTargets.length, diskReady);
+            if (diskTargets.length > 0 && diskUnfinished === 0) {
+                this.preloadZonePhase = 'done';
+                this.preloadZoneDone = true;
+            }
         }
     }
 
