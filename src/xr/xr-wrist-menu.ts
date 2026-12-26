@@ -105,6 +105,7 @@ type MenuStateSnapshot = {
     heightOffset: number;
     dominantHand: XrDominantHand;
     haze: boolean;
+    dustMotes: boolean;
     antiAliasing: 'standard' | 'high';
     frameRate: 'auto' | 72 | 90 | 120;
     activeFrameRate: number;
@@ -1657,6 +1658,7 @@ export class XrWristMenu {
             heightOffset: this.opts.getHeightOffset(),
             dominantHand: obs.get('xr.dominantHand') === 'left' ? 'left' : 'right',
             haze: obs.get('xr.haze') !== false,
+            dustMotes: obs.get('xr.dustMotes') === true,
             antiAliasing: obs.get('xr.antiAliasing') === 'high' ? 'high' : 'standard',
             frameRate: (() => {
                 const raw = obs.get('xr.frameRate');
@@ -1763,7 +1765,7 @@ export class XrWristMenu {
             if (activeSec === 'sky') {
                 let n = 1; // Background HDRI/Color
                 if (!isHdriSky && !isGallery) n += 1; // Solid color swatches
-                if (s.mode === 'vr' && !isGallery) n += 1; // Horizon Haze
+                if (s.mode === 'vr' && !isGallery) n += 2; // Horizon Haze + Floating Dust Motes
                 if (s.skyboxOptions.length > 0) n += 1;
                 if (s.skyboxAvailable && s.mode === 'vr' && s.skyboxBackground === 'Infinite Sphere') n += 1;
                 if (s.skyboxAvailable) n += 1;
@@ -2578,6 +2580,14 @@ export class XrWristMenu {
                         tr('Вкл', 'On', '开'), tr('Выкл', 'Off', '关'), s.haze, s.accent,
                         () => obs.set('xr.haze', true),
                         () => obs.set('xr.haze', false)
+                    );
+                    dy += rowH + gap;
+                    this.drawSegmentedRow(
+                        ctx, 'dust-toggle', innerX, dy, innerW, rowH, 'sky',
+                        tr('Пылинки в воздухе', 'Dust Motes', '空气微尘'),
+                        tr('Вкл', 'On', '开'), tr('Выкл', 'Off', '关'), s.dustMotes, s.accent,
+                        () => obs.set('xr.dustMotes', true),
+                        () => obs.set('xr.dustMotes', false)
                     );
                     dy += rowH + gap;
                 }

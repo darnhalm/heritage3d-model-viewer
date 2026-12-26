@@ -163,6 +163,7 @@ import { SettingsService } from './viewer/settings-service';
 import { SurfaceFocus } from './viewer/surface-focus';
 import { TileClipBounds } from './viewer/tile-clip-bounds';
 import { XrSessionController, type XrSessionMode } from './xr/xr-controller';
+import { XrDustMotes } from './xr/xr-dust-motes';
 import { XrInteriorBackdrop } from './xr/xr-interior-backdrop';
 import { XrTileDebugOverlay } from './xr/xr-tile-debug-overlay';
 /**
@@ -1304,6 +1305,8 @@ class Viewer {
     private interiorEnclosureProbe = new InteriorEnclosureProbe();
 
     private xrInteriorBackdrop: XrInteriorBackdrop | null = null;
+
+    private xrDustMotes: XrDustMotes | null = null;
 
     private xrTileDebugOverlay: XrTileDebugOverlay | null = null;
 
@@ -2478,6 +2481,7 @@ class Viewer {
             onSessionEnd: () => {
                 this.cameraControls.enabled = this.savedCameraControlsEnabledBeforeXr;
                 this.xrInteriorBackdrop?.invalidate();
+                this.xrDustMotes?.hide();
                 this.tileManager?.stopRoomPreload();
                 this.observer.set('xr.roomPreloadRequested', false);
                 this.xrTileDebugOverlay?.hideAll();
@@ -11394,6 +11398,11 @@ class Viewer {
             backdropActive,
             effectiveInteriorRadius / Math.max(1e-6, metersPerSceneUnit)
         );
+        const dustActive = xrActive && !this.orthoCanvas && this.observer.get('xr.dustMotes') === true;
+        if (dustActive && !this.xrDustMotes) {
+            this.xrDustMotes = new XrDustMotes(this.app, this.camera);
+        }
+        this.xrDustMotes?.update(dustActive, interior, deltaTime, metersPerSceneUnit);
         if ((showDebugRays || showFocusCone) && !!this.tileManager && !this.orthoCanvas) {
             if (!this.xrTileDebugOverlay) {
                 this.xrTileDebugOverlay = new XrTileDebugOverlay(this.app, this.camera);

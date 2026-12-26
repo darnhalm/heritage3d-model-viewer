@@ -33,6 +33,7 @@ type SerializedXrPrefs = {
     sp?: number;
     dh?: string;
     hz?: number;
+    dm?: number;
     aa?: string;
     fr?: 'auto' | number;
 };
@@ -154,6 +155,9 @@ export const loadXrPrefsCookie = (observer: Observer): XrExtraPrefs => {
         if (parsed.hz === 0 || parsed.hz === 1) {
             observer.set('xr.haze', parsed.hz === 1);
         }
+        if (parsed.dm === 0 || parsed.dm === 1) {
+            observer.set('xr.dustMotes', parsed.dm === 1);
+        }
         if (parsed.aa === 'standard' || parsed.aa === 'high') {
             observer.set('xr.antiAliasing', parsed.aa);
         }
@@ -195,6 +199,7 @@ export const saveXrPrefsCookie = (observer: Observer, extra: XrExtraPrefs) => {
             sp: observer.get('xr.showPois') !== false ? 1 : 0,
             dh: observer.get('xr.dominantHand') === 'left' ? 'left' : 'right',
             hz: observer.get('xr.haze') !== false ? 1 : 0,
+            dm: observer.get('xr.dustMotes') === true ? 1 : 0,
             aa: observer.get('xr.antiAliasing') === 'high' ? 'high' : 'standard',
             fr: (() => {
                 const raw = observer.get('xr.frameRate');
