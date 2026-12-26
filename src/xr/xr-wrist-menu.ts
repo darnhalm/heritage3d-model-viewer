@@ -89,12 +89,13 @@ type MenuStateSnapshot = {
     mapOpen: boolean;
     isTileset: boolean;
     showLodStrip: boolean;
-    tileStats: { loading: number; queued: number; failed: number; depthCounts: number[] };
+    tileStats: { loading: number; queued: number; failed: number; depthCounts: number[]; netMbps: number | null };
     tileLodColor: boolean;
     tileDebug: boolean;
     tileLodFade: boolean;
     tileRays: boolean;
     tileFocusCone: boolean;
+    roomPreload: { active: boolean; done: boolean; pct: number; mb: number };
     tileDebugMode: 'lod' | 'resolution' | 'quality';
     tileFreeze: boolean;
     tilePaused: boolean;
@@ -1058,9 +1059,15 @@ export class XrWristMenu {
             const lodKey = JSON.stringify([
                 snapshot.tileStats,
                 snapshot.tilePriority,
+                snapshot.autoInteriorActive,
+                snapshot.autoInteriorRadius,
+                snapshot.autoActiveMode,
                 snapshot.tileLodColor,
                 snapshot.tileDebug,
                 snapshot.tileLodFade,
+                snapshot.tileRays,
+                snapshot.tileFocusCone,
+                snapshot.roomPreload,
                 snapshot.tileDebugMode,
                 snapshot.tileFreeze,
                 snapshot.tilePaused,
@@ -1579,7 +1586,7 @@ export class XrWristMenu {
             skyboxOptions = [];
         }
 
-        let tileStats = { loading: 0, queued: 0, failed: 0, depthCounts: [] as number[] };
+        let tileStats = { loading: 0, queued: 0, failed: 0, depthCounts: [] as number[], netMbps: null as number | null };
         try {
             const rawStats = obs.get('scene.tilesetStats');
             if (typeof rawStats === 'string' && rawStats) {
@@ -1588,11 +1595,28 @@ export class XrWristMenu {
                     loading: Number(parsedStats.loading) || 0,
                     queued: Number(parsedStats.queued) || 0,
                     failed: Number(parsedStats.failed) || 0,
-                    depthCounts: Array.isArray(parsedStats.depthCounts) ? parsedStats.depthCounts.map(n => Number(n) || 0) : []
+                    depthCounts: Array.isArray(parsedStats.depthCounts) ? parsedStats.depthCounts.map(n => Number(n) || 0) : [],
+                    netMbps: typeof parsedStats.netMbps === 'number' && Number.isFinite(parsedStats.netMbps) ? parsedStats.netMbps : null
                 };
             }
         } catch {
             // Keep default empty stats.
+        }
+
+        let roomPreload = { active: false, done: false, pct: 0, mb: 0 };
+        try {
+            const rawPreload = obs.get('xr.roomPreloadState');
+            if (typeof rawPreload === 'string' && rawPreload) {
+                const p = JSON.parse(rawPreload) as Partial<typeof roomPreload>;
+                roomPreload = {
+                    active: Boolean(p.active),
+                    done: Boolean(p.done),
+                    pct: Number(p.pct) || 0,
+                    mb: Number(p.mb) || 0
+                };
+            }
+        } catch {
+            // Keep idle preload state.
         }
 
         return {
@@ -1621,6 +1645,7 @@ export class XrWristMenu {
             tileLodFade: obs.get('xr.lodFade') !== false,
             tileRays: Boolean(obs.get('debug.tileRays')),
             tileFocusCone: Boolean(obs.get('debug.tileFocusCone')),
+            roomPreload,
             tileDebugMode: obs.get('debug.tileDebugMode') === 'resolution' ?
                 'resolution' :
                 (obs.get('debug.tileDebugMode') === 'quality' ? 'quality' : 'lod'),
@@ -2849,14 +2874,21 @@ export class XrWristMenu {
         const isoText = s.tileLodLock ? `LOD ${currentIso}` : tr('LOD: Все', 'LOD: All', 'LOD: 全部');
         ctx.fillText(isoText, isoX + isoW * 0.5, y4 + btnH * 0.5 + 1);
 
-        // Row 6: Debug visualizers — Enclosure Rays (with distances) | Foveated Center Cone Tint.
+        // Row 6: Debug visualizers + VR Room Preload — Rays | Focus Cone | Preload Room.
         const y5 = y4 + btnH + gap;
-        const halfW = (rowW - gap) / 2;
-        this.drawDockButton(ctx, 'dock-debug-rays', padX, y5, halfW, btnH, tr('Лучи (интерьер)', 'Interior Rays', '室内射线'), s.tileRays, s.accent, null, () => {
+        const preloadLabel = s.roomPreload.active ?
+            (s.roomPreload.done ?
+                `${tr('Комната', 'Room', '房间')} ✓ ${s.roomPreload.mb}${tr('МБ', 'MB', 'MB')}` :
+                `${tr('Комната', 'Room', '房间')} ${s.roomPreload.pct}%`) :
+            tr('Кэш комнаты', 'Preload Room', '预加载房间');
+        this.drawDockButton(ctx, 'dock-debug-rays', padX, y5, thirdW, btnH, tr('Лучи', 'Rays', '射线'), s.tileRays, s.accent, null, () => {
             obs.set('debug.tileRays', !s.tileRays);
         });
-        this.drawDockButton(ctx, 'dock-debug-focus', padX + halfW + gap, y5, halfW, btnH, tr('Зона взгляда', 'Focus Cone', '注视区'), s.tileFocusCone, s.accent, null, () => {
+        this.drawDockButton(ctx, 'dock-debug-focus', padX + thirdW + gap, y5, thirdW, btnH, tr('Зона взгляда', 'Focus Cone', '注视区'), s.tileFocusCone, s.accent, null, () => {
             obs.set('debug.tileFocusCone', !s.tileFocusCone);
+        });
+        this.drawDockButton(ctx, 'dock-room-preload', padX + (thirdW + gap) * 2, y5, thirdW, btnH, preloadLabel, s.roomPreload.active, s.accent, null, () => {
+            obs.set('xr.roomPreloadRequested', !s.roomPreload.active);
         });
     }
 
@@ -2908,7 +2940,7 @@ export class XrWristMenu {
         y: number,
         w: number,
         h: number,
-        stats: { loading: number; queued: number; failed: number; depthCounts: number[] },
+        stats: { loading: number; queued: number; failed: number; depthCounts: number[]; netMbps: number | null },
         debugMode: 'lod' | 'resolution' | 'quality',
         maxDepth: number,
         lang: XrLang,
@@ -2958,9 +2990,11 @@ export class XrWristMenu {
             };
         };
 
-        const labelW = 148;
+        const labelW = 132;
+        const netW = 186;
+        const netGap = 10;
         const barX = x + labelW;
-        const barW = w - labelW;
+        const barW = Math.max(80, w - labelW - netW - netGap);
 
         drawIcon(ctx, 'tiles', x + 14, y + h * 0.5, 20, streaming ? accent : TEXT_SECONDARY);
         ctx.font = '600 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
@@ -3001,6 +3035,37 @@ export class XrWristMenu {
         ctx.lineWidth = streaming ? 2 : 1.5;
         ctx.strokeStyle = stats.failed > 0 ? '#ef4444' : (streaming ? accent : BORDER);
         ctx.stroke();
+
+        // Live tile download speed & connection quality badge (right side of Row 1).
+        const netX = barX + barW + netGap;
+        const mbps = stats.netMbps;
+        const netColor = mbps === null ? TEXT_SECONDARY : (mbps < 5 ? '#f87171' : (mbps < 20 ? '#fbbf24' : '#34d399'));
+        const netTier = mbps === null ?
+            xrText(lang, 'Сеть —', 'Net —', '网络 —') :
+            (mbps < 5 ?
+                xrText(lang, 'Низк.', 'Low', '低') :
+                (mbps < 20 ? xrText(lang, 'Дост.', 'OK', '正常') : xrText(lang, 'Выс.', 'High', '高')));
+        const speedStr = mbps === null ?
+            netTier :
+            `${mbps >= 10 ? Math.round(mbps) : mbps.toFixed(1)} ${xrText(lang, 'Мб/с', 'Mbps', 'Mbps')} · ${netTier}`;
+
+        drawRoundedRect(ctx, netX, y + 4, netW, h - 8, 8);
+        ctx.fillStyle = BG_CARD;
+        ctx.fill();
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = BORDER;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(netX + 14, y + h * 0.5, 4.5, 0, Math.PI * 2);
+        ctx.fillStyle = netColor;
+        ctx.fill();
+
+        ctx.font = '600 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.fillStyle = mbps === null ? TEXT_SECONDARY : TEXT_PRIMARY;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(speedStr, netX + 25, y + h * 0.5 + 1);
     }
 
     private drawQuickTile(

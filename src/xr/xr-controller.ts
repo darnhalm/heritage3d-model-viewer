@@ -908,10 +908,15 @@ export class XrSessionController {
 
     private syncVrHaze() {
         const fog = this.opts.app.scene.fog;
-        if (this.activeMode !== 'vr' || this.galleryWall.isActive || this.opts.observer.get('xr.haze') === false) {
-            fog.type = this.galleryWall.isActive ? FOG_NONE : this.savedFogType;
-            fog.density = this.galleryWall.isActive ? 0 : this.savedFogDensity;
+        const prevType = fog.type;
+        const hazeDisabled = this.opts.observer.get('xr.haze') === false;
+        if (this.activeMode !== 'vr' || this.galleryWall.isActive || hazeDisabled) {
+            fog.type = (this.galleryWall.isActive || hazeDisabled) ? FOG_NONE : this.savedFogType;
+            fog.density = (this.galleryWall.isActive || hazeDisabled) ? 0 : this.savedFogDensity;
             fog.color.copy(this.savedFogColor);
+            if (fog.type !== prevType) {
+                this.opts.app.scene.updateShaders = true;
+            }
             return;
         }
         const units = 1 / Math.max(1e-6, this.opts.getMetersPerSceneUnit());
@@ -931,6 +936,9 @@ export class XrSessionController {
             fog.color.set(0.78, 0.72, 0.63);
         } else {
             fog.color.set(0.73, 0.77, 0.82);
+        }
+        if (fog.type !== prevType) {
+            this.opts.app.scene.updateShaders = true;
         }
     }
 
@@ -966,9 +974,13 @@ export class XrSessionController {
             wrapper.style.backgroundColor = this.savedWrapperBg;
         }
         const fog = this.opts.app.scene.fog;
+        const prevFogType = fog.type;
         fog.type = this.savedFogType;
         fog.density = this.savedFogDensity;
         fog.color.copy(this.savedFogColor);
+        if (fog.type !== prevFogType) {
+            this.opts.app.scene.updateShaders = true;
+        }
 
         for (const entry of this.savedLightShadows) {
             if (entry.light.entity) {

@@ -679,6 +679,27 @@ export class TileManager {
 
     private interiorSphereCenter = new Vec3();
 
+    /** Rolling samples of completed tile downloads for live aggregate throughput (Mbps). */
+    private netSamples: Array<{ bytes: number; startMs: number; endMs: number }> = [];
+
+    private cachedNetMbps: number | null = null;
+
+    private roomPreloadActive = false;
+
+    private roomPreloadDone = false;
+
+    private roomPreloadCenter = new Vec3();
+
+    private roomPreloadRadius = 0;
+
+    private readonly roomPreloadPinned = new Set<Tile>();
+
+    private roomPreloadReady = 0;
+
+    private roomPreloadTotal = 0;
+
+    private roomPreloadBytes = 0;
+
     private dynamicSseMode: 'off' | 'walk' | 'vr' = 'off';
 
     private readonly runningTiles = new Set<Tile>();
@@ -1559,6 +1580,9 @@ export class TileManager {
                 });
             }
         }
+        if (this.roomPreloadActive) {
+            this.stepRoomPreload(cachedBytes, byteBudget);
+        }
         const maxPending = this.effectiveMaxPendingRequests();
         if (reconcileInterior || vrActive || Number.isFinite(maxPending)) {
             // Membership, not the priority assigned at enqueue time, determines
@@ -1566,7 +1590,7 @@ export class TileManager {
             const inRegion = (tile: Tile) => this.walking.hasTarget(tile) && this.intersectsClipBox(tile) &&
                 (tile.walkPriority === 'support' || !tile.obb || distanceToObb(tile.obb, this.interiorSphereCenter) <= this.interiorSphereRadius);
             const needed = (tile: Tile) => {
-                if (tile.lastUsedFrame === this.frame || this.overviewProtectedTiles.has(tile)) return true;
+                if (tile.lastUsedFrame === this.frame || this.overviewProtectedTiles.has(tile) || this.roomPreloadPinned.has(tile)) return true;
                 if (reconcileInterior) return inRegion(tile);
                 if (vrActive) return this.frame - tile.lastUsedFrame <= VR_QUEUE_STALE_FRAMES;
                 return false;
@@ -1587,7 +1611,8 @@ export class TileManager {
                 this.runningTiles.forEach((tile) => {
                     const staleRunning = reconcileInterior ?
                         !needed(tile) :
-                        (!this.overviewProtectedTiles.has(tile) && this.frame - tile.lastUsedFrame > VR_RUNNING_STALE_FRAMES);
+                        (!this.overviewProtectedTiles.has(tile) && !this.roomPreloadPinned.has(tile) &&
+                            this.frame - tile.lastUsedFrame > VR_RUNNING_STALE_FRAMES);
                     if (staleRunning && tile.loadToken && !tile.loadToken.cancelled) {
                         tile.loadToken.cancelled = true;
                         tile.loadToken.controller?.abort();
@@ -2018,7 +2043,11 @@ export class TileManager {
                         this.diagnosticTrace?.event('content-discarded', tile);
                         return;
                     }
-                    if (content) this.walkingLoadSeconds += (Math.min(8, (performance.now() - started) / 1000) - this.walkingLoadSeconds) * 0.2;
+                    if (content) {
+                        const ended = performance.now();
+                        this.walkingLoadSeconds += (Math.min(8, (ended - started) / 1000) - this.walkingLoadSeconds) * 0.2;
+                        this.recordNetworkSample(content.bytes, started, ended);
+                    }
                     this.attachContent(tile, content);
                     this.diagnosticTrace?.event(content ? 'content-ready' : 'content-cancelled', tile);
                 } catch (err) {
@@ -2788,7 +2817,8 @@ export class TileManager {
         }
 
         const candidates = [...this.loaded].filter(tile => (!this.imageLayer || tile.depth > 1) && tile !== this.debugPickedTile &&
-            !this.recordedTiles.has(tile) && !this.walking.protectedTiles.has(tile) && !tile.selected && tile.lastUsedFrame !== this.frame);
+            !this.recordedTiles.has(tile) && !this.walking.protectedTiles.has(tile) && !this.roomPreloadPinned.has(tile) &&
+            !tile.selected && tile.lastUsedFrame !== this.frame);
         if (isVr) {
             const camPos = this.view.cameraPos;
             const roomRadius = this.interiorSphereRadius;
@@ -2888,6 +2918,7 @@ export class TileManager {
             nodesVisited: this.frameNodesVisited,
             hierarchyMs: this.hierarchyMsAccum,
             attachMs: this.attachMsAccum,
+            netMbps: this.cachedNetMbps,
             refinement: this.refinement
         };
         this.hierarchyMsAccum = 0;
@@ -2937,6 +2968,214 @@ export class TileManager {
         const meshes = new Set<MeshInstance>();
         this.walking.support.forEach(tile => this.getTileMeshInstances(tile).forEach(mesh => meshes.add(mesh)));
         return [...meshes];
+    }
+
+    /**
+     * Record one completed GLB download and recompute aggregate real-world throughput (Mbps)
+     * by merging overlapping wall-clock download intervals (avoids 6x concurrency inflation
+     * and avoids dropping to 0 when the camera is idle).
+     *
+     * @param bytes - Downloaded GLB size in bytes.
+     * @param startMs - Request start timestamp (`performance.now()`).
+     * @param endMs - Request completion timestamp (`performance.now()`).
+     */
+    private recordNetworkSample(bytes: number, startMs: number, endMs: number) {
+        if (bytes <= 0 || endMs <= startMs) return;
+        this.netSamples.push({ bytes, startMs, endMs });
+        if (this.netSamples.length > 16) {
+            this.netSamples.shift();
+        }
+        const sorted = this.netSamples.slice().sort((a, b) => a.startMs - b.startMs);
+        let totalBytes = 0;
+        let mergedMs = 0;
+        let curStart = sorted[0].startMs;
+        let curEnd = sorted[0].endMs;
+        for (let i = 0; i < sorted.length; i++) {
+            const s = sorted[i];
+            totalBytes += s.bytes;
+            if (s.startMs <= curEnd) {
+                if (s.endMs > curEnd) curEnd = s.endMs;
+            } else {
+                mergedMs += Math.max(5, curEnd - curStart);
+                curStart = s.startMs;
+                curEnd = s.endMs;
+            }
+        }
+        mergedMs += Math.max(5, curEnd - curStart);
+        if (mergedMs > 0) {
+            const mbps = (totalBytes * 8) / (mergedMs * 1000);
+            this.cachedNetMbps = Math.round(mbps * 10) / 10;
+        }
+    }
+
+    /**
+     * Start preloading all 360° high-detail tiles inside the current interior room sphere into
+     * RAM/VRAM (respecting the VR memory budget) so walking inside needs zero downloads.
+     *
+     * @param center - World-space center of the room sphere.
+     * @param radiusSceneUnits - Room sphere radius in scene units.
+     */
+    startRoomPreload(center: Vec3, radiusSceneUnits: number) {
+        if (!Number.isFinite(radiusSceneUnits) || radiusSceneUnits <= 0) return;
+        this.roomPreloadActive = true;
+        this.roomPreloadDone = false;
+        this.roomPreloadCenter.copy(center);
+        this.roomPreloadRadius = radiusSceneUnits;
+        this.roomPreloadPinned.clear();
+        this.roomPreloadReady = 0;
+        this.roomPreloadTotal = 0;
+        this.roomPreloadBytes = 0;
+        this.onChange();
+    }
+
+    /** Stop active room preloading and release pinned room tiles back to normal LRU cache. */
+    stopRoomPreload() {
+        this.roomPreloadActive = false;
+        this.roomPreloadDone = false;
+        this.roomPreloadPinned.clear();
+        this.roomPreloadReady = 0;
+        this.roomPreloadTotal = 0;
+        this.roomPreloadBytes = 0;
+    }
+
+    /**
+     * Current VR room preload progress snapshot.
+     *
+     * @returns Status object with active/done flags, tile counts, and pinned bytes.
+     */
+    getRoomPreloadStatus(): {
+        active: boolean;
+        done: boolean;
+        ready: number;
+        total: number;
+        bytes: number;
+        center: Vec3;
+        radius: number;
+        } {
+        return {
+            active: this.roomPreloadActive,
+            done: this.roomPreloadDone,
+            ready: this.roomPreloadReady,
+            total: this.roomPreloadTotal,
+            bytes: this.roomPreloadBytes,
+            center: this.roomPreloadCenter,
+            radius: this.roomPreloadRadius
+        };
+    }
+
+    private stepRoomPreload(cachedBytes: number, byteBudget: number) {
+        if (!this.rootTile || this.disposed || this.frozen || this.queue.isPaused) return;
+        const center = this.roomPreloadCenter;
+        const radius = this.roomPreloadRadius;
+        const isVr = this.xrFrustums.length > 0;
+        const effectiveMaxTiles = isVr ? Math.max(this.options.maxCachedTiles, VR_MAX_CACHED_TILES) : this.options.maxCachedTiles;
+
+        // If already done, just keep pinned tiles fresh.
+        if (this.roomPreloadDone) return;
+
+        // Stop gracefully if the room itself reaches 90% of Quest 3's safe RAM/tile cap so
+        // preloading never thrashes or pushes the headset into OOM.
+        let nonRoomBytes = 0;
+        let nonRoomTiles = 0;
+        this.loaded.forEach((t) => {
+            if (t.depth > 3 && !t.selected && t.obb && distanceToObb(t.obb, center) > radius) {
+                nonRoomBytes += t.bytes;
+                nonRoomTiles++;
+            }
+        });
+        const projectedRoomBytes = cachedBytes - nonRoomBytes;
+        const projectedRoomTiles = this.loaded.size - nonRoomTiles;
+        const budgetFull = projectedRoomBytes >= byteBudget * 0.90 || projectedRoomTiles >= effectiveMaxTiles - 10;
+
+        const maxNew = (!budgetFull && this.queue.pending < 48) ? 10 : 0;
+        let issued = 0;
+        let total = 0;
+        let ready = 0;
+        let bytes = 0;
+        let unfinished = 0;
+        const targetThreshold = this.errorTarget(0) * 1.15;
+
+        const walk = (tile: Tile) => {
+            if (!this.intersectsClipBox(tile)) return;
+            if (tile.obb && distanceToObb(tile.obb, center) > radius) return;
+
+            if (tile.externalTilesetUri && !tile.externalRoot) {
+                total++;
+                unfinished++;
+                if (tile.state === TILE_UNLOADED && issued < maxNew) {
+                    tile.lastUsedFrame = this.frame;
+                    tile.inFrustum = true;
+                    tile.error = Math.max(tile.error, 50);
+                    this.requestExternalTileset(tile);
+                    this.roomPreloadPinned.add(tile);
+                    issued++;
+                } else if (tile.state === TILE_QUEUED || tile.state === TILE_LOADING) {
+                    tile.lastUsedFrame = this.frame;
+                    this.roomPreloadPinned.add(tile);
+                }
+                return;
+            }
+
+            if (!this.interactive && tile.implicit && !tile.implicit.expanded) {
+                this.expandImplicit(tile);
+                total++;
+                unfinished++;
+                return;
+            }
+
+            const children = tile.externalRoot ? [tile.externalRoot] : tile.children;
+            // Evaluate SSE as if standing ~3.5 m from every wall/ceiling inside the room so all
+            // 360° room surfaces preload to crisp walking detail (up to depth 12).
+            const effectiveDist = Math.max(radius * 0.28, 1e-3);
+            const projErr = tile.obb ?
+                screenSpaceError(tile.geometricError, effectiveDist, this.view.sseDenominator, this.view.viewportHeight) :
+                Infinity;
+            const wantChildren = children.length > 0 && tile.depth < 12 &&
+                (tile.contentUris.length === 0 || projErr > targetThreshold);
+
+            if (tile.contentUris.length > 0 && tile.state === TILE_READY && tile.entity) {
+                this.roomPreloadPinned.add(tile);
+            }
+
+            if (wantChildren) {
+                for (let i = 0; i < children.length; i++) {
+                    walk(children[i]);
+                }
+                return;
+            }
+
+            if (tile.contentUris.length === 0) return;
+            total++;
+            if (tile.state === TILE_READY && tile.entity) {
+                ready++;
+                bytes += tile.bytes;
+                this.roomPreloadPinned.add(tile);
+            } else if (tile.state === TILE_QUEUED || tile.state === TILE_LOADING) {
+                unfinished++;
+                tile.lastUsedFrame = this.frame;
+                this.roomPreloadPinned.add(tile);
+            } else if (tile.state === TILE_UNLOADED) {
+                unfinished++;
+                if (issued < maxNew) {
+                    tile.lastUsedFrame = this.frame;
+                    tile.inFrustum = true;
+                    tile.central = false;
+                    tile.distance = effectiveDist;
+                    tile.error = Math.max(15, projErr);
+                    this.requestContent(tile);
+                    this.roomPreloadPinned.add(tile);
+                    issued++;
+                }
+            }
+        };
+
+        walk(this.rootTile);
+        this.roomPreloadReady = ready;
+        this.roomPreloadTotal = Math.max(total, ready);
+        this.roomPreloadBytes = bytes;
+        if ((total > 0 && unfinished === 0) || budgetFull) {
+            this.roomPreloadDone = true;
+        }
     }
 
     /** @returns Walking-region diagnostics, or null outside walking mode. */
@@ -3471,6 +3710,7 @@ export class TileManager {
         failed: number;
         depthCounts: number[];
         refinement: TileRefinementMode;
+        netMbps: number | null;
         } {
         return {
             ready: this.loaded.size,
@@ -3478,7 +3718,8 @@ export class TileManager {
             queued: this.queue.pending,
             failed: this.failedTilesCount,
             depthCounts: this.stats.depthCounts,
-            refinement: this.refinement
+            refinement: this.refinement,
+            netMbps: this.cachedNetMbps
         };
     }
 
