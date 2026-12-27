@@ -4067,7 +4067,7 @@ body.timeline-open #canvas-wrapper {
     cursor: pointer;
     transition: background-color 200ms ease, border-color 200ms ease, color 200ms ease, opacity 200ms ease;
 
-    &:hover:not(:disabled) {
+    &:hover:not(:disabled):not(.active) {
         background-color: rgba(56, 56, 56, 0.92);
         border-color: #686868;
         color: #ffffff;
