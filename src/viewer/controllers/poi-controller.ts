@@ -203,6 +203,7 @@ class PoiController {
 
     private shouldShowOverlay(poiCount: number) {
         if (poiCount === 0 || this.observer.get('ui.poiMarkersVisible') === false) return false;
+        if (this.observer.get('ui.spinner')) return false;
         const embed = this.observer.get('ui.embed') as { enabled?: boolean; poi?: boolean } | undefined;
         if (embed?.enabled && !embed.poi) return false;
 

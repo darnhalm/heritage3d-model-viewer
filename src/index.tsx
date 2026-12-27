@@ -1044,6 +1044,46 @@ const main = () => {
             viewer?.destroy?.();
         });
 
+        // Если хост прислал `focus-poi`/`open-poi` до того, как асинхронно догрузился
+        // тур Геоскана или внешний settings.json, буферизуем запрос и выполняем его
+        // сразу при наполнении `poi.list`.
+        let pendingPoiFocus: { id: string; number: number | null } | null = null;
+
+        const tryResolveAndFocusPoi = (id: string, number: number | null): boolean => {
+            let list: Array<{ id?: string; number?: number; trigger?: boolean; layerType?: string; shape?: unknown }> = [];
+            try {
+                const parsed = JSON.parse(String(observer.get('poi.list') ?? '[]'));
+                if (Array.isArray(parsed)) list = parsed;
+            } catch { /* ignore */ }
+
+            // Приоритет — навигация по НОМЕРУ тура (хост знает номер, но не
+            // внутренний id модели). Ищем среди обычных точек тура (триггеры и
+            // векторные слои Геоскана в тур не входят). id — фолбэк.
+            if (number !== null) {
+                const entry = list.find(p => !p.trigger && p.layerType !== 'vector' && !p.shape && p.number === number);
+                if (entry?.id) {
+                    viewer.focusPoi(entry.id);
+                    return true;
+                }
+            }
+            if (id) {
+                const entry = list.find(p => p.id === id);
+                if (entry?.id) {
+                    viewer.focusPoi(entry.id);
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        observer.on('poi.list:set', () => {
+            if (!pendingPoiFocus) return;
+            const { id, number } = pendingPoiFocus;
+            if (tryResolveAndFocusPoi(id, number)) {
+                pendingPoiFocus = null;
+            }
+        });
+
         window.addEventListener('message', (event: MessageEvent) => {
             if (!isTrustedViewerMessage(event)) return;
             const data = event.data;
@@ -1121,27 +1161,14 @@ const main = () => {
                 case 'open-poi': {
                     const id = typeof data.id === 'string' ? data.id : '';
                     const number = typeof data.number === 'number' ? data.number : null;
-                    // Приоритет — навигация по НОМЕРУ тура (хост знает номер, но не
-                    // внутренний id модели). Номер ищем среди обычных точек (триггеры
-                    // в тур не входят). id — фолбэк, если номер не передан/не найден.
-                    if (number !== null) {
-                        try {
-                            const list = JSON.parse(String(observer.get('poi.list') ?? '[]'));
-                            const entry = Array.isArray(list) ?
-                                list.find((p: { number?: number; trigger?: boolean }) => !p.trigger && p.number === number) :
-                                null;
-                            if (entry?.id) {
-                                viewer.focusPoi(entry.id);
-                                break;
-                            }
-                        } catch { /* ignore */ }
-                    }
-                    if (id) {
-                        viewer.focusPoi(id);
+                    pendingPoiFocus = null;
+                    if (!tryResolveAndFocusPoi(id, number) && (number !== null || id)) {
+                        pendingPoiFocus = { id, number };
                     }
                     break;
                 }
                 case 'clear-poi': {
+                    pendingPoiFocus = null;
                     viewer.clearFocusedPoi();
                     break;
                 }

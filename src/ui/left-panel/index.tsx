@@ -680,11 +680,11 @@ const ColorLutControl = (props: {
         </span>
         <Container class={['panel-value', 'postprocessing-lut-actions']}>
             <Button
-                class={['secondary', 'postprocessing-lut-button']}
+                class='postprocessing-lut-button'
                 text={props.name || props.loadText}
                 onClick={props.onLoad} />
             <Button
-                class={['secondary', 'postprocessing-lut-clear']}
+                class='postprocessing-lut-clear'
                 text='×'
                 enabled={!!props.name}
                 onClick={props.onClear} />
@@ -912,13 +912,13 @@ class LimitsPanel extends React.Component <{ observerData: ObserverData, setProp
                     <span title={t('Use the current camera distance as the near limit', lang)} style={{ display: 'contents' }}>
                         <Button
                             text={t('Near from view', lang)}
-                            class={['secondary', 'distance-from-view-button']}
+                            class='distance-from-view-button'
                             onClick={() => takeDistanceFromView('camera.distanceMin')} />
                     </span>
                     <span title={t('Use the current camera distance as the far limit', lang)} style={{ display: 'contents' }}>
                         <Button
                             text={t('Far from view', lang)}
-                            class={['secondary', 'distance-from-view-button']}
+                            class='distance-from-view-button'
                             onClick={() => takeDistanceFromView('camera.distanceMax')} />
                     </span>
                 </Container>

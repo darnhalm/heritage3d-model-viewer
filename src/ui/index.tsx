@@ -544,7 +544,7 @@ class App extends React.Component<{ observer: Observer }> {
         const fragmentBusy = !!(this.state?.fragment?.selecting || this.state?.fragment?.initialized ||
             this.state?.fragment?.enabled);
         const crowdedByFragment = fragmentBusy && isMobileLayout();
-        const showPoiPlayer = !xrActive && poiList.length > 0 && !(embed?.enabled && !embed?.tour) && !crowdedByFragment;
+        const showPoiPlayer = !xrActive && !this.state?.ui?.spinner && poiList.length > 0 && !(embed?.enabled && !embed?.tour) && !crowdedByFragment;
         const poiMarkersVisible = this.state.ui.poiMarkersVisible;
         const showPoiTimeline = !xrActive && !embed?.enabled && !!this.state?.poi?.enabled;
         // Переключатель проекции живёт под навигационным кубом и показывается вместе с ним.

@@ -4001,6 +4001,7 @@ class Viewer {
                 this.renderNextFrame();
             },
             'ui.poiMarkersVisible': () => this.renderNextFrame(),
+            'ui.spinner': () => this.renderNextFrame(),
             'poi.enabled': (enabled: boolean) => {
                 if (enabled) {
                     if (this.observer.get('measure.enabled')) {
@@ -8292,7 +8293,7 @@ class Viewer {
             return this.isTilesetFilename(name) || this.isThreeTzFilename(name) || this.isCopcFilename(name) || this.isTiffFilename(name) || isGeoscanUrl(f.url);
         });
         if (tilesetFile) {
-            this.loadTileset(tilesetFile, resetScene);
+            this.loadTileset(tilesetFile, resetScene, undefined, files);
             return true;
         }
 
@@ -8984,9 +8985,10 @@ class Viewer {
      * @param file - Файл tileset.json.
      * @param resetScene - Очистить сцену перед загрузкой.
      * @param representation - Authored placement in a project manifest.
+     * @param companionFiles - Companion files (such as explicit settings.json) passed alongside the tileset.
      * @returns True when the requested model became active.
      */
-    private async loadTileset(file: File, resetScene: boolean, representation?: SceneRepresentation) {
+    private async loadTileset(file: File, resetScene: boolean, representation?: SceneRepresentation, companionFiles?: Array<File>) {
         if (resetScene) {
             this.resetScene();
         }
@@ -9013,7 +9015,8 @@ class Viewer {
         this.observer.set('ui.error', null);
         this.observer.set('ui.warnings', []);
         this.clearCta();
-        if (!geoscan && !this.representationSettings) this.preloadLoadingBackgroundFromSettings(url, [file]).catch(() => {});
+        const allFiles = companionFiles && companionFiles.length > 0 ? companionFiles : [file];
+        if (!geoscan && !this.representationSettings) this.preloadLoadingBackgroundFromSettings(url, allFiles).catch(() => {});
 
         // Ловитель теней — горизонтальная плоскость по низу габаритов сцены. Под одиночной
         // моделью он на месте, а тайлсет приносит собственный рельеф: плоскость режет его
@@ -9150,8 +9153,10 @@ class Viewer {
             if (this.representationSettings) {
                 this.applyViewerSettings(this.representationSettings);
                 settingsApplied = true;
-            } else if (!geoscan) {
-                settingsApplied = await this.tryFetchAndApplySettings(url, [file]);
+            } else if (geoscan) {
+                settingsApplied = await this.settingsService.tryApplySuppliedSettings(allFiles);
+            } else {
+                settingsApplied = await this.tryFetchAndApplySettings(url, allFiles);
             }
             if (this.tileManager !== manager || loadGeneration !== this.tilesetLoadGeneration) return;
             if (representation?.sceneTransform) this.applySceneTransform(representation.sceneTransform);

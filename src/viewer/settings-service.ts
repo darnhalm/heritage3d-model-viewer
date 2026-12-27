@@ -871,6 +871,23 @@ class SettingsService {
         });
     }
 
+    /**
+     * Apply only explicitly supplied settings files (e.g. `?load=<geoscan>&load=<settings.json>`)
+     * without probing remote sidecar paths or resetting viewer defaults when none were provided.
+     *
+     * @param allFiles - Candidate files passed alongside the primary model.
+     * @returns True when a supplied settings file was applied.
+     */
+    tryApplySuppliedSettings(allFiles?: ModelFile[]): Promise<boolean> {
+        const generation = this.settingsGeneration;
+        return this.suppliedSettingsFor(allFiles).then((result) => {
+            if (generation !== this.settingsGeneration || !result) return false;
+            this.applyViewerSettings(result.data);
+            this.syncSkyboxAndLightFromObserver();
+            return true;
+        }).catch(() => false);
+    }
+
     tryFetchAndApplySettings(firstModelUrl: string, allFiles?: ModelFile[]): Promise<boolean> {
         const generation = this.settingsGeneration;
         const cacheKey = this.resolveAbsoluteHttpUrl(firstModelUrl);

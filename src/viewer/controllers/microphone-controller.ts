@@ -201,7 +201,7 @@ class MicrophoneController {
             return;
         }
 
-        const helpersVisible = !!this.observer.get('helpers.visible');
+        const helpersVisible = !!this.observer.get('helpers.visible') && !this.observer.get('ui.spinner');
         this.overlay.style.display = helpersVisible ? '' : 'none';
         if (!helpersVisible) return;
 

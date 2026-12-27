@@ -409,6 +409,7 @@ body:not(.ui-ready) #panel-left {
 }
 
 #camera-panel > .pcui-panel-content,
+#limits-panel > .pcui-panel-content,
 #sky-panel > .pcui-panel-content,
 #light-panel > .pcui-panel-content,
 #settings-panel > .pcui-panel-content,
@@ -785,8 +786,8 @@ body:not(.ui-ready) #panel-left {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 6px;
-    width: calc(100% - 8px);
-    margin: 6px 0 4px 8px;
+    width: calc(100% - 16px);
+    margin: 6px 8px 4px 8px;
     box-sizing: border-box;
     overflow: hidden;
 }
@@ -795,13 +796,14 @@ body:not(.ui-ready) #panel-left {
     width: 100%;
     min-width: 0;
     max-width: 100%;
-    margin: 0;
-    padding: 0 6px;
+    margin: 0 !important;
+    padding: 0 4px !important;
     height: 30px !important;
     min-height: 30px !important;
     line-height: 28px !important;
-    font-size: 11px;
-    font-weight: 600;
+    font-size: 11px !important;
+    font-weight: 500 !important;
+    text-align: center !important;
     border-radius: 6px;
     border: 1px solid rgba(255, 255, 255, 0.14) !important;
     background-color: rgba(255, 255, 255, 0.06) !important;
@@ -4691,6 +4693,7 @@ body.timeline-open #canvas-wrapper {
 }
 
 #camera-panel > .pcui-panel-content > .panel-option:nth-child(even),
+#limits-panel > .pcui-panel-content > .panel-option:nth-child(even),
 #sky-panel > .pcui-panel-content > .panel-option:nth-child(even),
 #light-panel > .pcui-panel-content > .panel-option:nth-child(even),
 #settings-panel > .pcui-panel-content > .panel-option:nth-child(even),
@@ -4727,9 +4730,10 @@ body.timeline-open #canvas-wrapper {
     gap: 4px;
 }
 
-.postprocessing-lut-button {
+.postprocessing-lut-button.pcui-button {
     width: 0;
     min-width: 0 !important;
+    margin: 0 !important;
     min-height: 28px !important;
     height: 28px !important;
     line-height: 26px !important;
@@ -4741,7 +4745,7 @@ body.timeline-open #canvas-wrapper {
     background-color: rgba(255, 255, 255, 0.06) !important;
     color: #f0f2f5 !important;
     font-size: 11px !important;
-    font-weight: 600;
+    font-weight: 500 !important;
     transition: background-color 0.12s ease, border-color 0.12s ease;
 
     &:hover:not(.pcui-disabled) {
@@ -4758,10 +4762,11 @@ body.timeline-open #canvas-wrapper {
     white-space: nowrap;
 }
 
-.postprocessing-lut-clear {
+.postprocessing-lut-clear.pcui-button {
     width: 28px;
     flex: 0 0 28px;
     min-width: 28px !important;
+    margin: 0 !important;
     min-height: 28px !important;
     height: 28px !important;
     line-height: 26px !important;
