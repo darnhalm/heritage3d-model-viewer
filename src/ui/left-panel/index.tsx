@@ -1453,19 +1453,19 @@ class AlignmentPanel extends React.Component <{ observerData: ObserverData, setP
                     {tileRow(t('Actions', lang), 'alignment-section-actions', [
                         target === 'model' ? tileBtn({
                             icon: 'align-icon-object-center',
-                            label: t('Align: Center', lang),
+                            label: t('Object to Center', lang),
                             tooltip: t('Object to Center', lang),
                             onClick: () => getViewer()?.setObjectToCenter?.()
                         }) : null,
                         target === 'model' || target === 'pivot' ? tileBtn({
                             icon: 'align-icon-pivot-center',
-                            label: t('Align: Pivot', lang),
+                            label: t('Pivot to center', lang),
                             tooltip: t('Pivot Point: Center to Object', lang),
                             onClick: () => getViewer()?.setObjectPivotToCenter?.()
                         }) : null,
                         target === 'pivot' ? tileBtn({
                             icon: 'align-icon-pivot-reset',
-                            label: t('Align: Reset', lang),
+                            label: t('Reset Pivot', lang),
                             tooltip: t('Reset Pivot', lang),
                             onClick: () => getViewer()?.resetObjectPivot?.()
                         }) : null,
@@ -1477,7 +1477,7 @@ class AlignmentPanel extends React.Component <{ observerData: ObserverData, setP
                         }) : null,
                         target === 'box' ? tileBtn({
                             icon: 'align-icon-box-bounds',
-                            label: t('Align: Bounds', lang),
+                            label: t('From bounds', lang),
                             tooltip: t('Box from Model Bounds', lang),
                             onClick: () => getViewer()?.setDimensionBoxFromModelBounds?.()
                         }) : null
@@ -1485,13 +1485,13 @@ class AlignmentPanel extends React.Component <{ observerData: ObserverData, setP
                     {tileRow(t('Camera', lang), 'alignment-section-camera', [
                         tileBtn({
                             icon: 'align-icon-fit',
-                            label: t('Align: Fit', lang),
+                            label: t('Fit to Screen', lang),
                             tooltip: t('Fit to Screen', lang),
                             onClick: () => getViewer()?.frameScene?.()
                         }),
                         tileBtn({
                             icon: 'align-icon-reset-view',
-                            label: t('Align: Reset', lang),
+                            label: t('Reset View', lang),
                             tooltip: t('Reset View', lang),
                             onClick: () => getViewer()?.resetCameraView?.()
                         })
@@ -1499,7 +1499,7 @@ class AlignmentPanel extends React.Component <{ observerData: ObserverData, setP
                     {tileRow(t('Scene', lang), 'alignment-section-scene', [
                         tileBtn({
                             icon: 'align-icon-reset',
-                            label: t('Align: Reset', lang),
+                            label: t('Reset Object', lang),
                             tooltip: t('Reset Object', lang),
                             extraClass: 'alignment-reset',
                             onClick: () => getViewer()?.resetObjectTransform?.()
