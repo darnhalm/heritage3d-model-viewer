@@ -92,6 +92,7 @@ export const translations: Record<Lang, Record<string, string>> = {
         'MSAA smooths polygon edges within one frame. It is automatically disabled when TAA is enabled.':
             'MSAA smooths polygon edges within one frame. It is automatically disabled when TAA is enabled.',
         'Manual distance limits': 'Manual distance limits',
+        'Show limits': 'Show limits',
         'Camera limits': 'Camera limits',
         'Tile loading order': 'Tile loading order',
         'Interior viewing': 'Interior viewing',
@@ -723,6 +724,7 @@ export const translations: Record<Lang, Record<string, string>> = {
         'MSAA smooths polygon edges within one frame. It is automatically disabled when TAA is enabled.':
             'MSAA сглаживает края полигонов внутри одного кадра. При включении TAA отключается автоматически.',
         'Manual distance limits': 'Пределы расстояния вручную',
+        'Show limits': 'Показать границы',
         'Camera limits': 'Ограничители камеры',
         'Tile loading order': 'Порядок загрузки тайлов',
         'Interior viewing': 'Просмотр интерьеров',
@@ -1354,6 +1356,7 @@ export const translations: Record<Lang, Record<string, string>> = {
         'MSAA smooths polygon edges within one frame. It is automatically disabled when TAA is enabled.':
             'MSAA 在单帧内平滑多边形边缘；启用 TAA 时会自动关闭。',
         'Manual distance limits': '手动距离限制',
+        'Show limits': '显示范围',
         'Camera limits': '相机限制',
         'Tile loading order': '瓦片加载顺序',
         'Interior viewing': '室内浏览',

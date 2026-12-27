@@ -129,6 +129,8 @@ export interface ObserverData {
         interiorRadius?: number,
         /** Задавать пределы расстояния вручную, а не от габаритов сцены. */
         distanceLimitsManual?: boolean,
+        /** Показывать 3D-хелпер ближнего и дальнего пределов расстояния вокруг точки фокуса. */
+        distanceLimitsHelper?: boolean,
         /** Ближний предел расстояния до точки вращения. */
         distanceMin?: number,
         /** Дальний предел расстояния до точки вращения. */

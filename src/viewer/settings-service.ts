@@ -287,6 +287,7 @@ class SettingsService {
             delete (camera as Record<string, unknown>).autoDof;
             delete (camera as Record<string, unknown>).dofStrength;
             delete (camera as Record<string, unknown>).dofDistance;
+            delete (camera as Record<string, unknown>).distanceLimitsHelper;
         }
         const data: Record<string, unknown> = {
             modelViewerSettingsVersion: 1,
@@ -411,6 +412,7 @@ class SettingsService {
         // и ручные значения от предыдущей держали бы камеру не там. Из файла настроек модели
         // они приедут снова, если для этой сцены заданы.
         o.set('camera.distanceLimitsManual', false);
+        o.set('camera.distanceLimitsHelper', false);
         o.set('scene.variants.colors', {});
 
         const hq = !isMobileLayout();

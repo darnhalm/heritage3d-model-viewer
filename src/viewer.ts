@@ -1073,6 +1073,9 @@ class Viewer {
     /** Translucent red fill of the production clipping volume. */
     debugFragmentBoxSolid: DebugSolid;
 
+    /** 3D rings and ruler showing camera min/max orbit distance limits around the focus point. */
+    debugDistanceLimits: DebugLines;
+
     private frozenTileCamera: FrozenTileCamera | null = null;
 
     /** Положение камеры на момент нажатия заморозки: к нему возвращаемся, когда снята перемотка. */
@@ -1987,6 +1990,7 @@ class Viewer {
         // именно бокс входит в модель. С overlay-режимом бокс лежал поверх модели целиком.
         this.debugFragmentBoxSolid = new DebugSolid(app, camera, false);
         this.debugFragmentBox = new DebugLines(app, camera);
+        this.debugDistanceLimits = new DebugLines(app, camera);
 
         // construct ministats, default off
         this.miniStats = new MiniStats(app);
@@ -3595,14 +3599,19 @@ class Viewer {
                 this.applyDistanceLimits(this.distanceLimitSceneSize);
                 this.renderNextFrame();
             },
+            'camera.distanceLimitsHelper': () => {
+                this.renderNextFrame();
+            },
             'camera.distanceMin': () => {
-                if (this.observer.get('camera.distanceLimitsManual') !== true) return;
-                this.applyDistanceLimits(this.distanceLimitSceneSize);
+                if (this.observer.get('camera.distanceLimitsManual') === true) {
+                    this.applyDistanceLimits(this.distanceLimitSceneSize);
+                }
                 this.renderNextFrame();
             },
             'camera.distanceMax': () => {
-                if (this.observer.get('camera.distanceLimitsManual') !== true) return;
-                this.applyDistanceLimits(this.distanceLimitSceneSize);
+                if (this.observer.get('camera.distanceLimitsManual') === true) {
+                    this.applyDistanceLimits(this.distanceLimitSceneSize);
+                }
                 this.renderNextFrame();
             },
             'scene.imageHd': () => this.renderNextFrame(),
@@ -10363,6 +10372,123 @@ class Viewer {
     }
 
     /** Draw the authored POI path and the independently animated virtual camera. */
+    /**
+     * Draw concentric 3D rings and a radial ruler around the orbit focus point
+     * to visualize camera near (`distanceMin`) and far (`distanceMax`) limits.
+     */
+    private drawDistanceLimitsHelper() {
+        this.debugDistanceLimits.clear();
+        const enabled = this.observer.get('camera.distanceLimitsHelper') === true;
+        const panelExpanded = document.getElementById('panel-left')?.classList.contains('expanded') ?? false;
+        if (!enabled || !panelExpanded || this.app.xr?.active || this.cameraControls.mode !== 'orbit') {
+            this.debugDistanceLimits.update();
+            return;
+        }
+
+        const focus = this.cameraControls.getFocus();
+        const camPos = this.camera.getPosition();
+        const curDist = camPos.distance(focus);
+        const manual = this.observer.get('camera.distanceLimitsManual') === true;
+        const minDist = Math.max(ZOOM_SCALE_MIN, Number(this.observer.get('camera.distanceMin')) || ZOOM_SCALE_MIN);
+        const maxDist = Math.max(minDist, Number(this.observer.get('camera.distanceMax')) || minDist);
+
+        // ABGR little-endian colors for DebugLines
+        const atMin = manual && curDist <= minDist * 1.04;
+        const atMax = manual && curDist >= maxDist * 0.96;
+        const nearRingColor = atMin ? 0xff3b4eff : 0xff4b8cff;       // red-orange at stop / warm amber
+        const nearMeridianColor = atMin ? 0xbb3b4eff : 0x884b8cff;
+        const farRingColor = atMax ? 0xffffd85a : 0xffe8b44c;        // bright cyan at stop / sky cyan
+        const farMeridianColor = atMax ? 0xbbffd85a : 0x77e8b44c;
+        const focusColor = 0xe6ffffff;
+
+        const a = new Vec3();
+        const b = new Vec3();
+        const drawRing = (radius: number, plane: 'xz' | 'xy' | 'yz', segments: number, color: number) => {
+            if (!Number.isFinite(radius) || radius <= 0) return;
+            const step = (Math.PI * 2) / segments;
+            for (let i = 0; i < segments; i++) {
+                const t0 = i * step;
+                const t1 = (i + 1) * step;
+                const c0 = Math.cos(t0) * radius;
+                const s0 = Math.sin(t0) * radius;
+                const c1 = Math.cos(t1) * radius;
+                const s1 = Math.sin(t1) * radius;
+                if (plane === 'xz') {
+                    a.set(focus.x + c0, focus.y, focus.z + s0);
+                    b.set(focus.x + c1, focus.y, focus.z + s1);
+                } else if (plane === 'xy') {
+                    a.set(focus.x + c0, focus.y + s0, focus.z);
+                    b.set(focus.x + c1, focus.y + s1, focus.z);
+                } else {
+                    a.set(focus.x, focus.y + c0, focus.z + s0);
+                    b.set(focus.x, focus.y + c1, focus.z + s1);
+                }
+                this.debugDistanceLimits.line(a, b, color);
+            }
+        };
+
+        // 1. Focus crosshair
+        const crossHalf = Math.max(0.02, Math.min(curDist * 0.035, Math.max(minDist * 0.4, maxDist * 0.05)));
+        this.debugDistanceLimits.line(a.set(focus.x - crossHalf, focus.y, focus.z), b.set(focus.x + crossHalf, focus.y, focus.z), focusColor);
+        this.debugDistanceLimits.line(a.set(focus.x, focus.y - crossHalf, focus.z), b.set(focus.x, focus.y + crossHalf, focus.z), focusColor);
+        this.debugDistanceLimits.line(a.set(focus.x, focus.y, focus.z - crossHalf), b.set(focus.x, focus.y, focus.z + crossHalf), focusColor);
+
+        // 2. Near limit sphere (equator + 2 orthogonal meridians)
+        drawRing(minDist, 'xz', 64, nearRingColor);
+        drawRing(minDist, 'xy', 64, nearMeridianColor);
+        drawRing(minDist, 'yz', 64, nearMeridianColor);
+
+        // 3. Far limit sphere (equator + 2 orthogonal meridians)
+        drawRing(maxDist, 'xz', 72, farRingColor);
+        drawRing(maxDist, 'xy', 72, farMeridianColor);
+        drawRing(maxDist, 'yz', 72, farMeridianColor);
+
+        // 4. Radial ruler in the horizontal plane from focus toward camera
+        let dirX = camPos.x - focus.x;
+        let dirZ = camPos.z - focus.z;
+        const horizLen = Math.hypot(dirX, dirZ);
+        if (horizLen > 1e-4) {
+            dirX /= horizLen;
+            dirZ /= horizLen;
+        } else {
+            dirX = 1;
+            dirZ = 0;
+        }
+        const perpX = -dirZ;
+        const perpZ = dirX;
+        const tickHalf = Math.max(crossHalf * 0.85, Math.min(maxDist * 0.025, curDist * 0.03));
+
+        // 0 -> minDist (stop zone segment)
+        this.debugDistanceLimits.line(
+            a.set(focus.x, focus.y, focus.z),
+            b.set(focus.x + dirX * minDist, focus.y, focus.z + dirZ * minDist),
+            0x774b8cff
+        );
+        // minDist -> maxDist (allowed corridor)
+        this.debugDistanceLimits.line(
+            a.set(focus.x + dirX * minDist, focus.y, focus.z + dirZ * minDist),
+            b.set(focus.x + dirX * maxDist, focus.y, focus.z + dirZ * maxDist),
+            0x99e0e8f0
+        );
+        // Perpendicular ticks at minDist, curDist, and maxDist
+        const drawTick = (dist: number, half: number, color: number) => {
+            const cx = focus.x + dirX * dist;
+            const cz = focus.z + dirZ * dist;
+            this.debugDistanceLimits.line(
+                a.set(cx - perpX * half, focus.y, cz - perpZ * half),
+                b.set(cx + perpX * half, focus.y, cz + perpZ * half),
+                color
+            );
+        };
+        drawTick(minDist, tickHalf, nearRingColor);
+        drawTick(maxDist, tickHalf, farRingColor);
+        if (curDist > 1e-4) {
+            drawTick(curDist, tickHalf * 1.35, focusColor);
+        }
+
+        this.debugDistanceLimits.update();
+    }
+
     private drawPoiObserverCamera() {
         this.debugPoiObserverCamera.clear();
         this.debugPoiObserverCameraSolid.clear();
@@ -12346,6 +12472,7 @@ class Viewer {
         this.updateTileReplayBar();
         this.drawFrozenTileCamera();
         this.drawPoiObserverCamera();
+        this.drawDistanceLimitsHelper();
 
         // Exact production clipping and its persistent oriented-box contour. Newly
         // streamed materials are discovered here before the frame is submitted.

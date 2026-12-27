@@ -564,6 +564,7 @@ class CameraPanel extends React.Component <{ observerData: ObserverData, setProp
                a.camera?.pixelScale !== b.camera?.pixelScale ||
                a.camera?.dynamicScale !== b.camera?.dynamicScale ||
                a.camera?.distanceLimitsManual !== b.camera?.distanceLimitsManual ||
+               a.camera?.distanceLimitsHelper !== b.camera?.distanceLimitsHelper ||
                a.camera?.distanceMin !== b.camera?.distanceMin ||
                a.camera?.distanceMax !== b.camera?.distanceMax ||
                a.camera?.hq !== b.camera?.hq ||
@@ -875,6 +876,7 @@ class LimitsPanel extends React.Component <{ observerData: ObserverData, setProp
         const a = nextProps.observerData;
         const b = this.props.observerData;
         return a.camera?.distanceLimitsManual !== b.camera?.distanceLimitsManual ||
+               a.camera?.distanceLimitsHelper !== b.camera?.distanceLimitsHelper ||
                a.camera?.distanceMin !== b.camera?.distanceMin ||
                a.camera?.distanceMax !== b.camera?.distanceMax ||
                a.runtime?.cameraDistance !== b.runtime?.cameraDistance ||
@@ -890,6 +892,11 @@ class LimitsPanel extends React.Component <{ observerData: ObserverData, setProp
                     label={t('Manual distance limits', lang)}
                     value={props.observerData.camera.distanceLimitsManual === true}
                     setProperty={(value: boolean) => props.setProperty('camera.distanceLimitsManual', value)}
+                />
+                <Toggle
+                    label={t('Show limits', lang)}
+                    value={props.observerData.camera.distanceLimitsHelper === true}
+                    setProperty={(value: boolean) => props.setProperty('camera.distanceLimitsHelper', value)}
                 />
                 <Numeric
                     label={t('Min distance', lang)}

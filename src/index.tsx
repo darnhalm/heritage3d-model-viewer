@@ -211,6 +211,7 @@ const observerData: ObserverData = {
         tilePriority: 'default',
         interiorRadius: 8,
         distanceLimitsManual: false,
+        distanceLimitsHelper: false,
         distanceMin: 0.01,
         distanceMax: 0,
         hq: !isMobileLayout(),
@@ -580,6 +581,7 @@ const saveOptions = (observer: Observer, name: string) => {
         // единицах одной модели для другой бессмысленно. Их место — в файле настроек модели,
         // откуда они и приезжают; общее хранилище переносило бы их между всеми моделями.
         delete camera.distanceLimitsManual;
+        delete camera.distanceLimitsHelper;
         delete camera.distanceMin;
         delete camera.distanceMax;
         // Image exposure belongs to a model, not the browser-wide preferences.
@@ -629,7 +631,7 @@ const loadOptions = (observer: Observer, name: string, skyboxUrls: Map<string, s
         'camera.colorLutName',
         // Пределы расстояния привязаны к габаритам конкретной сцены. Сохранённые от прошлой
         // модели значения удерживали бы камеру там, где для новой модели нет никакого смысла.
-        'camera.distanceLimitsManual', 'camera.distanceMin', 'camera.distanceMax',
+        'camera.distanceLimitsManual', 'camera.distanceLimitsHelper', 'camera.distanceMin', 'camera.distanceMax',
         // Режим качества на узком экране — свойство устройства, а не сохранённый выбор.
         // Телефон, заходивший до появления мобильного умолчания, иначе навсегда остаётся в
         // HD: в localStorage лежит `hq: true`, и он побеждает дефолт при каждой загрузке.
