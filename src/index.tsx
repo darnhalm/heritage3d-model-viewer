@@ -106,6 +106,11 @@ const findEmbedPlaceholder = (files: Array<{ url: string, filename?: string }>):
 };
 
 const skyboxes = [
+    // Neutral horizon & pure sky (zero distracting scenery — ideal for VR & architecture)
+    { label: 'Neutral Clear', url: './skybox/neutral_horizon_clear_1k.hdr' },
+    { label: 'Neutral Overcast', url: './skybox/neutral_horizon_overcast_1k.hdr' },
+    { label: 'Pure Sky Day', url: './skybox/pure_sky_day_2k.hdr' },
+    { label: 'Pure Sky Sunset', url: './skybox/pure_sky_sunset_2k.hdr' },
     // Studio lighting (Poly Haven, CC0)
     { label: 'Neutral Studio', url: './skybox/studio_small_08_1k.hdr' },
     { label: 'Soft Directional', url: './skybox/studio_small_09_1k.hdr' },
@@ -116,6 +121,7 @@ const skyboxes = [
     { label: 'Cool Interior', url: './skybox/blocky_photo_studio_1k.hdr' },
     { label: 'Natural Interior', url: './skybox/poly_haven_studio_1k.hdr' },
     // Outdoor lighting (Poly Haven, CC0)
+    { label: 'European Plain', url: './skybox/european_plain_2k.hdr' },
     { label: 'Sunny Day', url: './skybox/delta_2_2k.hdr' },
     { label: 'Overcast', url: './skybox/kloofendal_overcast_2k.hdr' },
     { label: 'Outdoor Shade', url: './skybox/monks_forest_2k.hdr' },
