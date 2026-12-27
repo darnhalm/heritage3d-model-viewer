@@ -26,7 +26,7 @@ import {
 } from '../../spectral-material-variants';
 import { DEFAULT_THEME_COLOR } from '../../theme';
 import { SetProperty, ObserverData, Option } from '../../types';
-import { Detail, Select, Slider, Toggle, ColorPickerControl, Numeric, NakedSlider, Vector } from '../components';
+import { Detail, Select, Slider, Toggle, ColorPickerControl, Numeric, NakedSlider } from '../components';
 import { CloseUpBlurControls } from '../components/close-up-blur-controls';
 
 /**
@@ -1297,14 +1297,11 @@ class SettingsPanel extends React.Component <{ observerData: ObserverData, setPr
     }
 }
 
-const ALIGNMENT_AXIS_PLACEHOLDERS = ['X', 'Y', 'Z'];
-
 class AlignmentPanel extends React.Component <{ observerData: ObserverData, setProperty: SetProperty, setAlignmentMode: (value: boolean) => void }> {
     shouldComponentUpdate(nextProps: Readonly<{ observerData: ObserverData; setProperty: SetProperty; setAlignmentMode: (value: boolean) => void }>): boolean {
         const keys = [
             'debug', 'scene.selectedNode', 'scene.bounds', 'scene.boundsCenter', 'scene.representations',
-            'measure.unit', 'measure.unitScale', 'dimensionBox', 'helpers',
-            'runtime.modelPosition', 'runtime.modelRotation', 'runtime.helpersCount', 'ui.language'
+            'measure.unit', 'measure.unitScale', 'dimensionBox', 'helpers', 'runtime.helpersCount', 'ui.language'
         ];
         return JSON.stringify(extract(nextProps.observerData, keys)) !== JSON.stringify(extract(this.props.observerData, keys));
     }
@@ -1323,26 +1320,43 @@ class AlignmentPanel extends React.Component <{ observerData: ObserverData, setP
         const target = debugData?.alignmentTarget ?? 'model';
         const gizmoMode = debugData?.alignmentGizmoMode ?? 'rotate';
         const helpersCount = Number(props.observerData.runtime?.helpersCount ?? 0);
-        const rawPos = props.observerData.runtime?.modelPosition;
-        const rawRot = props.observerData.runtime?.modelRotation;
-        const modelPos = Array.isArray(rawPos) && rawPos.length >= 3 ? rawPos : [0, 0, 0];
-        const modelRot = Array.isArray(rawRot) && rawRot.length >= 3 ? rawRot : [0, 0, 0];
-
-        const targetOptions = [
-            { v: 'model', t: t('Model', lang) },
-            { v: 'box', t: t('Box', lang) },
-            { v: 'pivot', t: t('Object Pivot', lang) },
-            ...(helpersCount > 0 || target === 'helper' ? [{ v: 'helper', t: t('Marker', lang) }] : [])
-        ];
-
-        const operationOptions = [
-            { v: 'move', t: t('Move', lang) },
-            ...(target === 'model' || target === 'box' ? [{ v: 'rotate', t: t('Rotate', lang) }] : []),
-            ...(target === 'box' ? [{ v: 'resize', t: t('Resize', lang) }] : [])
-        ];
-
-        const effectiveOperation = operationOptions.some(o => o.v === gizmoMode) ? gizmoMode : 'move';
         const showRepresentations = representations.length > 1 && !(props.observerData.ui?.embed?.enabled && props.observerData.ui.embed.models === false);
+
+        const tileBtn = (opts: {
+            icon: string;
+            label: string;
+            tooltip: string;
+            onClick: () => void;
+            active?: boolean;
+            disabled?: boolean;
+            extraClass?: string;
+        }) => (
+            <button
+                key={opts.icon}
+                type='button'
+                disabled={opts.disabled}
+                title={opts.tooltip}
+                className={[
+                    'alignment-tile',
+                    opts.active ? 'active' : '',
+                    opts.extraClass ?? ''
+                ].filter(Boolean).join(' ')}
+                onClick={opts.onClick}
+            >
+                <span className={`alignment-tile-icon ${opts.icon}`} aria-hidden='true' />
+                <span className='alignment-tile-label'>{opts.label}</span>
+            </button>
+        );
+
+        const tileRow = (caption: string, rowClass: string, buttons: (React.ReactElement | null)[]) => {
+            const items = buttons.filter(Boolean);
+            return items.length ? (
+                <div className={`alignment-section ${rowClass}`}>
+                    <div className='alignment-section-label'>{caption}</div>
+                    <div className='alignment-tile-grid'>{items}</div>
+                </div>
+            ) : null;
+        };
 
         return (
             <Container id='alignment-panel' class='tab-panel'>
@@ -1363,142 +1377,135 @@ class AlignmentPanel extends React.Component <{ observerData: ObserverData, setP
                         }}
                     />
                 ) : null}
-                <Select
-                    label={t('Object', lang)}
-                    type='string'
-                    options={targetOptions}
-                    value={target}
-                    setProperty={(value: string) => {
-                        if (value === 'box') {
-                            if (!dimensionBox?.initialized) {
-                                getViewer()?.setDimensionBoxFromModelBounds?.();
-                            } else {
-                                props.setProperty('dimensionBox.enabled', true);
+                <div className='alignment-toolbar'>
+                    {tileRow(t('Object', lang), 'alignment-section-target', [
+                        tileBtn({
+                            icon: 'align-icon-model',
+                            label: t('Model', lang),
+                            tooltip: t('Model', lang),
+                            active: target === 'model',
+                            onClick: () => {
+                                props.setProperty('debug.alignmentTarget', 'model');
+                                if (getViewer()?.observer?.get?.('debug.alignmentGizmoMode') === 'resize') {
+                                    props.setProperty('debug.alignmentGizmoMode', 'move');
+                                }
                             }
-                        }
-                        props.setProperty('debug.alignmentTarget', value);
-                        if (value === 'pivot' || value === 'helper') {
-                            props.setProperty('debug.alignmentGizmoMode', 'move');
-                        } else if (value === 'model' && getViewer()?.observer?.get?.('debug.alignmentGizmoMode') === 'resize') {
-                            props.setProperty('debug.alignmentGizmoMode', 'move');
-                        }
-                    }}
-                />
-                <Select
-                    label={t('Operation', lang)}
-                    type='string'
-                    options={operationOptions}
-                    value={effectiveOperation}
-                    enabled={operationOptions.length > 1}
-                    setProperty={(value: string) => props.setProperty('debug.alignmentGizmoMode', value)}
-                />
-                {target === 'model' ? (
-                    <Vector
-                        label={t('Position', lang)}
-                        dimensions={3}
-                        precision={2}
-                        step={0.1}
-                        placeholder={ALIGNMENT_AXIS_PLACEHOLDERS}
-                        value={modelPos}
-                        onChange={(val) => {
-                            if (val.length >= 3) {
-                                getViewer()?.setModelPosition?.([val[0], val[1], val[2]]);
+                        }),
+                        tileBtn({
+                            icon: 'align-icon-helper',
+                            label: t('Marker', lang),
+                            tooltip: helpersCount === 0 ? t('No active markers in scene', lang) : t('Marker', lang),
+                            active: target === 'helper',
+                            disabled: helpersCount === 0 && target !== 'helper',
+                            onClick: () => {
+                                props.setProperty('debug.alignmentTarget', 'helper');
+                                props.setProperty('debug.alignmentGizmoMode', 'move');
                             }
-                        }}
-                    />
-                ) : null}
-                {target === 'model' ? (
-                    <Vector
-                        label={t('Rotation', lang)}
-                        dimensions={3}
-                        precision={1}
-                        step={1}
-                        placeholder={ALIGNMENT_AXIS_PLACEHOLDERS}
-                        value={modelRot}
-                        onChange={(val) => {
-                            if (val.length >= 3) {
-                                getViewer()?.setModelRotation?.([val[0], val[1], val[2]]);
+                        }),
+                        tileBtn({
+                            icon: 'align-icon-box',
+                            label: t('Box', lang),
+                            tooltip: t('Dimension Box', lang),
+                            active: target === 'box',
+                            onClick: () => {
+                                if (!dimensionBox?.initialized) {
+                                    getViewer()?.setDimensionBoxFromModelBounds?.();
+                                } else {
+                                    props.setProperty('dimensionBox.enabled', true);
+                                }
+                                props.setProperty('debug.alignmentTarget', 'box');
                             }
-                        }}
-                    />
-                ) : null}
-                {target === 'model' ? (
-                    <Container class='alignment-btn-row'>
-                        <span title={t('Object to Center', lang)} style={{ display: 'contents' }}>
-                            <Button
-                                class='alignment-panel-button'
-                                text={t('Object to Center', lang)}
-                                onClick={() => getViewer()?.setObjectToCenter?.()}
-                            />
-                        </span>
-                        <span title={t('Pivot Point: Center to Object', lang)} style={{ display: 'contents' }}>
-                            <Button
-                                class='alignment-panel-button'
-                                text={t('Pivot to center', lang)}
-                                onClick={() => getViewer()?.setObjectPivotToCenter?.()}
-                            />
-                        </span>
-                    </Container>
-                ) : null}
-                {target === 'pivot' ? (
-                    <Container class='alignment-btn-row'>
-                        <span title={t('Pivot Point: Center to Object', lang)} style={{ display: 'contents' }}>
-                            <Button
-                                class='alignment-panel-button'
-                                text={t('Pivot to center', lang)}
-                                onClick={() => getViewer()?.setObjectPivotToCenter?.()}
-                            />
-                        </span>
-                        <span title={t('Reset Pivot', lang)} style={{ display: 'contents' }}>
-                            <Button
-                                class='alignment-panel-button'
-                                text={t('Reset Pivot', lang)}
-                                onClick={() => getViewer()?.resetObjectPivot?.()}
-                            />
-                        </span>
-                    </Container>
-                ) : null}
-                {target === 'box' ? (
-                    <Container class='alignment-btn-row'>
-                        <span title={t('Fit Box to Model', lang)} style={{ display: 'contents' }}>
-                            <Button
-                                class='alignment-panel-button'
-                                text={t('Fit to model', lang)}
-                                onClick={() => getViewer()?.setDimensionBoxFittedToModel?.()}
-                            />
-                        </span>
-                        <span title={t('Box from Model Bounds', lang)} style={{ display: 'contents' }}>
-                            <Button
-                                class='alignment-panel-button'
-                                text={t('From bounds', lang)}
-                                onClick={() => getViewer()?.setDimensionBoxFromModelBounds?.()}
-                            />
-                        </span>
-                    </Container>
-                ) : null}
-                <Container class={['alignment-btn-row', 'alignment-btn-row-spaced']}>
-                    <span title={t('Fit to Screen', lang)} style={{ display: 'contents' }}>
-                        <Button
-                            class='alignment-panel-button'
-                            text={t('Fit to Screen', lang)}
-                            onClick={() => getViewer()?.frameScene?.()}
-                        />
-                    </span>
-                    <span title={t('Reset View', lang)} style={{ display: 'contents' }}>
-                        <Button
-                            class='alignment-panel-button'
-                            text={t('Reset View', lang)}
-                            onClick={() => getViewer()?.resetCameraView?.()}
-                        />
-                    </span>
-                </Container>
-                <Container class={['alignment-btn-row', 'alignment-btn-row-single', 'alignment-btn-row-divider']}>
-                    <Button
-                        class='alignment-panel-button'
-                        text={t('Reset Object', lang)}
-                        onClick={() => getViewer()?.resetObjectTransform?.()}
-                    />
-                </Container>
+                        }),
+                        tileBtn({
+                            icon: 'align-icon-pivot',
+                            label: t('Align: Pivot', lang),
+                            tooltip: t('Object Pivot', lang),
+                            active: target === 'pivot',
+                            onClick: () => {
+                                props.setProperty('debug.alignmentTarget', 'pivot');
+                                props.setProperty('debug.alignmentGizmoMode', 'move');
+                            }
+                        })
+                    ])}
+                    {tileRow(t('Operation', lang), 'alignment-section-operation', [
+                        tileBtn({
+                            icon: 'align-icon-move',
+                            label: t('Align: Move', lang),
+                            tooltip: t('Move', lang),
+                            active: gizmoMode === 'move',
+                            onClick: () => props.setProperty('debug.alignmentGizmoMode', 'move')
+                        }),
+                        target === 'model' || target === 'box' ? tileBtn({
+                            icon: 'align-icon-rotate',
+                            label: t('Rotate', lang),
+                            tooltip: t('Rotate', lang),
+                            active: gizmoMode === 'rotate',
+                            onClick: () => props.setProperty('debug.alignmentGizmoMode', 'rotate')
+                        }) : null,
+                        target === 'box' ? tileBtn({
+                            icon: 'align-icon-scale',
+                            label: t('Resize', lang),
+                            tooltip: t('Resize box', lang),
+                            active: gizmoMode === 'resize',
+                            onClick: () => props.setProperty('debug.alignmentGizmoMode', 'resize')
+                        }) : null
+                    ])}
+                    {tileRow(t('Actions', lang), 'alignment-section-actions', [
+                        target === 'model' ? tileBtn({
+                            icon: 'align-icon-object-center',
+                            label: t('Align: Center', lang),
+                            tooltip: t('Object to Center', lang),
+                            onClick: () => getViewer()?.setObjectToCenter?.()
+                        }) : null,
+                        target === 'model' || target === 'pivot' ? tileBtn({
+                            icon: 'align-icon-pivot-center',
+                            label: t('Align: Pivot', lang),
+                            tooltip: t('Pivot Point: Center to Object', lang),
+                            onClick: () => getViewer()?.setObjectPivotToCenter?.()
+                        }) : null,
+                        target === 'pivot' ? tileBtn({
+                            icon: 'align-icon-pivot-reset',
+                            label: t('Align: Reset', lang),
+                            tooltip: t('Reset Pivot', lang),
+                            onClick: () => getViewer()?.resetObjectPivot?.()
+                        }) : null,
+                        target === 'box' ? tileBtn({
+                            icon: 'align-icon-box-fit',
+                            label: t('Fit to model', lang),
+                            tooltip: t('Fit Box to Model', lang),
+                            onClick: () => getViewer()?.setDimensionBoxFittedToModel?.()
+                        }) : null,
+                        target === 'box' ? tileBtn({
+                            icon: 'align-icon-box-bounds',
+                            label: t('Align: Bounds', lang),
+                            tooltip: t('Box from Model Bounds', lang),
+                            onClick: () => getViewer()?.setDimensionBoxFromModelBounds?.()
+                        }) : null
+                    ])}
+                    {tileRow(t('Camera', lang), 'alignment-section-camera', [
+                        tileBtn({
+                            icon: 'align-icon-fit',
+                            label: t('Align: Fit', lang),
+                            tooltip: t('Fit to Screen', lang),
+                            onClick: () => getViewer()?.frameScene?.()
+                        }),
+                        tileBtn({
+                            icon: 'align-icon-reset-view',
+                            label: t('Align: Reset', lang),
+                            tooltip: t('Reset View', lang),
+                            onClick: () => getViewer()?.resetCameraView?.()
+                        })
+                    ])}
+                    {tileRow(t('Scene', lang), 'alignment-section-scene', [
+                        tileBtn({
+                            icon: 'align-icon-reset',
+                            label: t('Align: Reset', lang),
+                            tooltip: t('Reset Object', lang),
+                            extraClass: 'alignment-reset',
+                            onClick: () => getViewer()?.resetObjectTransform?.()
+                        })
+                    ])}
+                </div>
             </Container>
         );
     }

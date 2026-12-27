@@ -4009,61 +4009,193 @@ body.timeline-open #canvas-wrapper {
     margin: 0 0 8px;
 }
 
-/* Native PCUI Alignment panel — matches Scene / Camera limits rows and buttons */
+/* Soft icon-with-caption Alignment tiles — matching the top left-panel tabs */
 #alignment-panel {
     margin-right: 6px;
 }
 
-#alignment-panel > .panel-option:nth-child(even) {
-    background-color: rgba(0, 0, 0, 0.1);
-}
-
-#alignment-panel .alignment-btn-row {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 6px;
-    width: calc(100% - 16px);
-    margin: 8px 8px 0 8px;
-    box-sizing: border-box;
-    overflow: hidden;
-}
-
-#alignment-panel .alignment-btn-row-spaced {
-    margin-top: 6px;
-}
-
-#alignment-panel .alignment-btn-row-single {
-    grid-template-columns: minmax(0, 1fr);
-}
-
-#alignment-panel .alignment-btn-row-divider {
-    margin-top: 10px;
-    padding-top: 10px;
-    border-top: 1px solid rgba(255, 255, 255, 0.08);
-}
-
-#alignment-panel .alignment-panel-button.pcui-button {
+#alignment-panel .alignment-toolbar {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
     width: 100%;
-    min-width: 0;
-    max-width: 100%;
-    margin: 0 !important;
-    padding: 0 6px !important;
-    height: 30px !important;
-    min-height: 30px !important;
-    line-height: 28px !important;
-    font-size: 11px !important;
-    font-weight: 500 !important;
-    text-align: center !important;
-    border-radius: 6px;
-    border: 1px solid rgba(255, 255, 255, 0.14) !important;
-    background-color: rgba(255, 255, 255, 0.06) !important;
-    color: #f0f2f5 !important;
-    transition: background-color 0.12s ease, border-color 0.12s ease;
+    box-sizing: border-box;
+    padding: 4px 4px 10px;
+}
 
-    &:hover:not(.pcui-disabled) {
-        background-color: rgba(255, 255, 255, 0.12) !important;
-        border-color: rgba(255, 255, 255, 0.24) !important;
+#alignment-panel .alignment-section {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+#alignment-panel .alignment-section-scene {
+    margin-top: 2px;
+    padding-top: 12px;
+    border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+#alignment-panel .alignment-section-label {
+    color: #9a9a9a;
+    font-size: 11px;
+    font-weight: 400;
+    line-height: 1.2;
+    padding-left: 2px;
+}
+
+#alignment-panel .alignment-tile-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+}
+
+#alignment-panel .alignment-tile {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-width: 0;
+    height: 54px;
+    padding: 5px 3px 4px;
+    box-sizing: border-box;
+    border: 1px solid #4c4c4c;
+    border-radius: 6px;
+    background-color: rgba(40, 40, 40, 0.8);
+    color: rgba(255, 255, 255, 0.82);
+    font-family: inherit;
+    cursor: pointer;
+    transition: background-color 200ms ease, border-color 200ms ease, color 200ms ease, opacity 200ms ease;
+
+    &:hover:not(:disabled) {
+        background-color: rgba(56, 56, 56, 0.92);
+        border-color: #686868;
+        color: #ffffff;
     }
+
+    &:disabled {
+        opacity: 0.34;
+        cursor: not-allowed;
+    }
+
+    &.active {
+        background-color: var(--theme-bright);
+        border-color: var(--theme-bright);
+        color: #ffffff;
+    }
+
+    &.alignment-reset {
+        color: #e6b4b4;
+
+        &:hover:not(:disabled) {
+            background-color: rgba(120, 50, 50, 0.55);
+            border-color: #c87a7a;
+            color: #ffffff;
+        }
+    }
+}
+
+#alignment-panel .alignment-tile-icon {
+    position: relative;
+    flex: 0 0 20px;
+    width: 20px;
+    height: 20px;
+
+    &::before {
+        content: '';
+        position: absolute;
+        inset: 0;
+        background-color: currentColor;
+        pointer-events: none;
+    }
+}
+
+#alignment-panel .alignment-tile-label {
+    width: 100%;
+    font-size: 10px;
+    font-weight: 400;
+    line-height: 1.15;
+    text-align: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    opacity: 0.86;
+}
+
+#alignment-panel .alignment-tile.active .alignment-tile-label {
+    font-weight: 500;
+    opacity: 1;
+}
+
+#alignment-panel .align-icon-model::before {
+    -webkit-mask: url('static/icons/alignment-model-icon.svg') no-repeat center / contain;
+    mask: url('static/icons/alignment-model-icon.svg') no-repeat center / contain;
+}
+
+#alignment-panel .align-icon-helper::before {
+    -webkit-mask: url('static/icons/alignment-helper-icon.svg') no-repeat center / contain;
+    mask: url('static/icons/alignment-helper-icon.svg') no-repeat center / contain;
+}
+
+#alignment-panel .align-icon-box::before {
+    -webkit-mask: url('static/icons/alignment-box-icon.svg') no-repeat center / contain;
+    mask: url('static/icons/alignment-box-icon.svg') no-repeat center / contain;
+}
+
+#alignment-panel .align-icon-pivot::before {
+    -webkit-mask: url('static/icons/alignment-pivot-icon.svg') no-repeat center / contain;
+    mask: url('static/icons/alignment-pivot-icon.svg') no-repeat center / contain;
+}
+
+#alignment-panel .align-icon-move::before {
+    -webkit-mask: url('static/icons/alignment-move-icon.svg') no-repeat center / contain;
+    mask: url('static/icons/alignment-move-icon.svg') no-repeat center / contain;
+}
+
+#alignment-panel .align-icon-rotate::before {
+    -webkit-mask: url('static/icons/alignment-rotate-icon.svg') no-repeat center / contain;
+    mask: url('static/icons/alignment-rotate-icon.svg') no-repeat center / contain;
+}
+
+#alignment-panel .align-icon-scale::before {
+    -webkit-mask: url('static/icons/fragment-scale-icon.svg') no-repeat center / contain;
+    mask: url('static/icons/fragment-scale-icon.svg') no-repeat center / contain;
+}
+
+#alignment-panel .align-icon-object-center::before {
+    -webkit-mask: url('static/icons/alignment-object-center-icon.svg') no-repeat center / contain;
+    mask: url('static/icons/alignment-object-center-icon.svg') no-repeat center / contain;
+}
+
+#alignment-panel .align-icon-pivot-center::before {
+    -webkit-mask: url('static/icons/alignment-pivot-center-icon.svg') no-repeat center / contain;
+    mask: url('static/icons/alignment-pivot-center-icon.svg') no-repeat center / contain;
+}
+
+#alignment-panel .align-icon-fit::before {
+    -webkit-mask: url('static/icons/fit-screen-icon.svg') no-repeat center / contain;
+    mask: url('static/icons/fit-screen-icon.svg') no-repeat center / contain;
+}
+
+#alignment-panel .align-icon-box-fit::before {
+    -webkit-mask: url('static/icons/alignment-box-fit-icon.svg') no-repeat center / contain;
+    mask: url('static/icons/alignment-box-fit-icon.svg') no-repeat center / contain;
+}
+
+#alignment-panel .align-icon-box-bounds::before,
+#alignment-panel .align-icon-pivot-reset::before {
+    -webkit-mask: url('static/icons/alignment-reset-object-icon.svg') no-repeat center / contain;
+    mask: url('static/icons/alignment-reset-object-icon.svg') no-repeat center / contain;
+}
+
+#alignment-panel .align-icon-reset-view::before {
+    -webkit-mask: url('static/icons/reset-camera-icon.svg') no-repeat center / contain;
+    mask: url('static/icons/reset-camera-icon.svg') no-repeat center / contain;
+}
+
+#alignment-panel .align-icon-reset::before {
+    -webkit-mask: url('static/icons/alignment-reset-object-icon.svg') no-repeat center / contain;
+    mask: url('static/icons/alignment-reset-object-icon.svg') no-repeat center / contain;
 }
 
 #alignment-panel .alignment-dual-row {
