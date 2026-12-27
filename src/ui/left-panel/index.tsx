@@ -1476,7 +1476,7 @@ class AlignmentPanel extends React.Component <{ observerData: ObserverData, setP
                         </span>
                     </Container>
                 ) : null}
-                <Container class='alignment-btn-row alignment-btn-row-spaced'>
+                <Container class={['alignment-btn-row', 'alignment-btn-row-spaced']}>
                     <span title={t('Fit to Screen', lang)} style={{ display: 'contents' }}>
                         <Button
                             class='alignment-panel-button'
@@ -1492,7 +1492,7 @@ class AlignmentPanel extends React.Component <{ observerData: ObserverData, setP
                         />
                     </span>
                 </Container>
-                <Container class='alignment-btn-row alignment-btn-row-single alignment-btn-row-divider'>
+                <Container class={['alignment-btn-row', 'alignment-btn-row-single', 'alignment-btn-row-divider']}>
                     <Button
                         class='alignment-panel-button'
                         text={t('Reset Object', lang)}
