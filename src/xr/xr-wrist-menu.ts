@@ -76,6 +76,7 @@ type MenuHitbox = {
 type MenuStateSnapshot = {
     lang: XrLang;
     accent: string;
+    projectName: string;
     mode: XrSessionMode;
     pinned: boolean;
     mrTabletop: boolean;
@@ -1605,6 +1606,7 @@ export class XrWristMenu {
         return {
             lang,
             accent,
+            projectName: String(obs.get('scene.projectName') ?? '').trim(),
             mode,
             pinned: this.pinned,
             mrTabletop: this.opts.isMrTabletop(),
@@ -1765,7 +1767,9 @@ export class XrWristMenu {
         const rowW = CANVAS_W - padX * 2;
         const tileGap = 8;
         const tileH = 74;
-        const topAreaEndY = 84 + tileH + 8 + tileH; // 240
+        const projectStripH = s.projectName ? 26 : 0;
+        const tilesStartY = 84 + projectStripH;
+        const topAreaEndY = tilesStartY + tileH + 8 + tileH;
         const drawerPad = 14;
         const drawerHeaderH = 26;
         const hasDrawer = activeSec === 'markup' || drawerRowCount > 0;
@@ -1992,7 +1996,28 @@ export class XrWristMenu {
             });
         }
 
-        let y = 84;
+        if (s.projectName) {
+            ctx.save();
+            ctx.font = '500 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+            ctx.fillStyle = TEXT_SECONDARY;
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            const fitTitle = (text: string, maxW: number): string => {
+                if (ctx.measureText(text).width <= maxW) return text;
+                let lo = 0;
+                let hi = text.length;
+                while (lo < hi) {
+                    const mid = (lo + hi + 1) >> 1;
+                    if (ctx.measureText(`${text.slice(0, mid)}…`).width <= maxW) lo = mid;
+                    else hi = mid - 1;
+                }
+                return `${text.slice(0, Math.max(1, lo))}…`;
+            };
+            ctx.fillText(fitTitle(s.projectName, rowW), padX, 88);
+            ctx.restore();
+        }
+
+        let y = tilesStartY;
         const renderTileRow = (tiles: QuickTileDef[]) => {
             if (tiles.length === 0) return;
             const tileW = (rowW - tileGap * (tiles.length - 1)) / tiles.length;

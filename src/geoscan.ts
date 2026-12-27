@@ -79,10 +79,12 @@ export async function prepareGeoscanFile(file: ViewerFile, lang: string, signal:
     }
     if (!response.ok) throw await responseError(response, lang);
     let datasets: Dataset[];
+    let projectName = '';
     let initialCamera: ViewerFile['geoscanInitialCamera'];
     try {
         const data = await response.json();
         datasets = data.datasets;
+        if (typeof data.name === 'string') projectName = data.name.trim();
         const camera = data.initialCamera;
         const triple = (a: unknown) => Array.isArray(a) && a.length === 3 && a.every(n => typeof n === 'number' && Number.isFinite(n));
         if (triple(camera?.position) && triple(camera.direction) && triple(camera.up) && Math.hypot(...camera.position) < 1e8) initialCamera = camera;
@@ -110,6 +112,7 @@ export async function prepareGeoscanFile(file: ViewerFile, lang: string, signal:
         url: source.href,
         filename: `${dataset.name.replace(/[\\/]/g, '_').replace(/\.(3tz|glb|json|copc\.laz|cog\.tif|geotiff|tiff|tif)$/i, '')}${suffix}`,
         geoscanType: dataset.type ?? 'CESIUM_TILES_3TZ',
+        geoscanProjectName: projectName || undefined,
         geoscanInitialCamera: initialCamera,
         geoscanLocalCoordinates: dataset.localCoordinates === true,
         resourceUrl: archive.href,

@@ -1007,6 +1007,9 @@ class InfoPanel extends React.Component <{
                                 <div className='info-disclosure-content' key={modelContentKey}>
                                     {hasModel ? (
                                         <>
+                                            {scene.projectName ? (
+                                                <Detail label={t('Project', lang)} value={scene.projectName} />
+                                            ) : null}
                                             <Detail label={t('Filename', lang)} value={scene.filenames?.join(', ') || '-'} />
                                             {variantListOptions.length > 0 ? (
                                                 <Select

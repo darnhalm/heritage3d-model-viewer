@@ -311,6 +311,7 @@ const observerData: ObserverData = {
     scene: {
         urls: [],
         filenames: [],
+        projectName: '',
         twinId: null,
         nodes: '[]',
         selectedNode: {

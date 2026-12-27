@@ -16,6 +16,7 @@ export interface File {
     resourceVersion?: string,
     loadSignal?: AbortSignal,
     geoscanType?: 'CESIUM_TILES_3TZ' | 'CESIUM_TILES' | 'COPC_LAZ' | 'RASTER_MAP_COG',
+    geoscanProjectName?: string,
     geoscanInitialCamera?: { position: [number, number, number]; direction: [number, number, number]; up: [number, number, number] },
     geoscanLocalCoordinates?: boolean,
     archiveFetch?: (input: string, init?: Parameters<typeof fetch>[1]) => Promise<Response>
@@ -268,6 +269,8 @@ export interface ObserverData {
     scene: {
         urls: string[],
         filenames: string[],
+        /** Человекочитаемое название проекта (напр. из Geoscan Cloud projectInfo.name). */
+        projectName?: string,
         // Постоянный глобально уникальный идентификатор цифрового двойника.
         // Read-only: назначается согласованным источником сайта/API, не генерируется
         // локально. При отсутствии показывается состояние «не назначен».

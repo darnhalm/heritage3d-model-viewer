@@ -3642,6 +3642,12 @@ class Viewer {
                 this.renderNextFrame();
             },
             'scene.imageHd': () => this.renderNextFrame(),
+            'scene.projectName': (name: string) => {
+                const trimmed = typeof name === 'string' ? name.trim() : '';
+                if (typeof document !== 'undefined') {
+                    document.title = trimmed ? `${trimmed} — H3D Viewer` : 'H3D Viewer';
+                }
+            },
             'scene.imageFilter': (mode: 'auto' | 'nearest' | 'linear') => {
                 this.tileManager?.setImageFilterMode(mode === 'nearest' || mode === 'linear' ? mode : 'auto');
                 this.renderNextFrame();
@@ -4662,6 +4668,7 @@ class Viewer {
         this.observer.set('fragment.enabled', false);
         this.observer.set('fragment.selecting', false);
         this.observer.set('fragment.initialized', false);
+        this.observer.set('scene.projectName', '');
         this.clearHelpers();
 
         // reset camera state first - switch back to viewer camera before destroying entities
@@ -8898,6 +8905,7 @@ class Viewer {
                     if (resetScene) {
                         this.observer.set('scene.urls', urls);
                         this.observer.set('scene.filenames', filenames);
+                        this.observer.set('scene.projectName', '');
                     } else {
                         this.observer.set('scene.urls', this.observer.get('scene.urls').concat(urls));
                         this.observer.set('scene.filenames', this.observer.get('scene.filenames').concat(filenames));
@@ -9264,6 +9272,11 @@ class Viewer {
             this.loadTimestamp = Date.now();
             this.observer.set('scene.urls', [file.url]);
             this.observer.set('scene.filenames', [entry.label]);
+            if (file.geoscanProjectName) {
+                this.observer.set('scene.projectName', file.geoscanProjectName);
+            } else if (!geoscan) {
+                this.observer.set('scene.projectName', '');
+            }
             this.observer.set('scene.nodes', JSON.stringify([{ name: entry.label, path: '', children: [] }]));
             this.observer.set('scene.tilesetLit', null);
             this.observer.set('scene.tilesetMaxDepth', manager.getTreeDepth());
@@ -9456,6 +9469,7 @@ class Viewer {
             this.observer.set('scene.urls', [url]);
             const sceneName = (file.filename ?? url).split('/').pop();
             this.observer.set('scene.filenames', [sceneName]);
+            this.observer.set('scene.projectName', file.geoscanProjectName ?? '');
 
             // Нижний ряд экранных кнопок (Инфо, «Кадрировать сцену», HD, измерения,
             // полный экран) прячется классом `empty`, когда `scene.nodes === '[]'` (см.
