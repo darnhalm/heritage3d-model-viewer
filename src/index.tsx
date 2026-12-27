@@ -1050,6 +1050,7 @@ const main = () => {
         // тур Геоскана или внешний settings.json, буферизуем запрос и выполняем его
         // сразу при наполнении `poi.list`.
         let pendingPoiFocus: { id: string; number: number | null } | null = null;
+        let helpersVisibilityExplicit = false;
 
         const tryResolveAndFocusPoi = (id: string, number: number | null): boolean => {
             let list: Array<{ id?: string; number?: number; trigger?: boolean; layerType?: string; shape?: unknown }> = [];
@@ -1134,18 +1135,61 @@ const main = () => {
                     color?: unknown;
                     icon?: unknown;
                     editable?: unknown;
+                    value?: unknown;
+                    status?: unknown;
+                    smoothingMs?: unknown;
+                    trailLength?: unknown;
+                    meta?: unknown;
                     position?: { x?: unknown; y?: unknown; z?: unknown } | unknown;
+                    geo?: { lat?: unknown; lon?: unknown; alt?: unknown } | unknown;
                 };
                 const id = typeof helper.id === 'string' ? helper.id : '';
                 if (!id) return null;
-                const p = helper.position && typeof helper.position === 'object' ?
-                    helper.position as { x?: unknown; y?: unknown; z?: unknown } :
-                    null;
-                if (!p) return null;
-                const x = Number(p.x);
-                const y = Number(p.y);
-                const z = Number(p.z);
-                if (![x, y, z].every(Number.isFinite)) return null;
+
+                let position: [number, number, number] = [Number.NaN, Number.NaN, Number.NaN];
+                let hasValidPosition = false;
+                if (helper.position && typeof helper.position === 'object') {
+                    const p = helper.position as { x?: unknown; y?: unknown; z?: unknown };
+                    const x = Number(p.x);
+                    const y = Number(p.y);
+                    const z = Number(p.z);
+                    if ([x, y, z].every(Number.isFinite)) {
+                        position = [x, y, z];
+                        hasValidPosition = true;
+                    }
+                }
+
+                let geo: { lat: number; lon: number; alt?: number } | undefined;
+                if (helper.geo && typeof helper.geo === 'object') {
+                    const g = helper.geo as { lat?: unknown; lon?: unknown; alt?: unknown };
+                    const lat = Number(g.lat);
+                    const lon = Number(g.lon);
+                    const alt = g.alt !== undefined && g.alt !== null ? Number(g.alt) : undefined;
+                    if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
+                        geo = { lat, lon, ...(alt !== undefined && Number.isFinite(alt) ? { alt } : {}) };
+                    }
+                }
+
+                if (!hasValidPosition && !geo) return null;
+
+                const rawValue = helper.value;
+                const value = (typeof rawValue === 'string' || typeof rawValue === 'number') ?
+                    String(rawValue).trim().slice(0, 64) :
+                    undefined;
+                const status: 'normal' | 'ok' | 'warn' | 'alarm' | undefined =
+                    helper.status === 'ok' || helper.status === 'warn' || helper.status === 'alarm' ?
+                        helper.status :
+                        (helper.status === 'normal' ? 'normal' : undefined);
+                const smoothingMs = typeof helper.smoothingMs === 'number' && Number.isFinite(helper.smoothingMs) ?
+                    helper.smoothingMs :
+                    undefined;
+                const trailLength = typeof helper.trailLength === 'number' && Number.isFinite(helper.trailLength) ?
+                    helper.trailLength :
+                    undefined;
+                const meta = helper.meta && typeof helper.meta === 'object' && !Array.isArray(helper.meta) ?
+                    helper.meta as Record<string, unknown> :
+                    undefined;
+
                 return {
                     id,
                     name: typeof helper.name === 'string' ? helper.name : id,
@@ -1154,7 +1198,13 @@ const main = () => {
                     color: typeof helper.color === 'string' ? helper.color : undefined,
                     icon: typeof helper.icon === 'string' ? helper.icon : undefined,
                     editable: typeof helper.editable === 'boolean' ? helper.editable : undefined,
-                    position: [x, y, z] as [number, number, number]
+                    value,
+                    status,
+                    smoothingMs,
+                    trailLength,
+                    meta,
+                    geo,
+                    position
                 };
             };
 
@@ -1270,32 +1320,45 @@ const main = () => {
                     viewer.clearMicrophones();
                     break;
                 }
-                case 'helper:set': {
+                case 'helper:set':
+                case 'marker:set': {
                     if (!isHelpersMessagingAllowed(url.searchParams)) break;
-                    const helper = parseHelper(data.helper ?? data);
-                    if (helper) viewer.setHelper(helper);
+                    const helper = parseHelper(data.helper ?? data.marker ?? data);
+                    if (helper) {
+                        if ((!helpersVisibilityExplicit && data.visible !== false) || data.visible === true) {
+                            if (!observer.get('helpers.visible')) observer.set('helpers.visible', true);
+                        }
+                        viewer.setHelper(helper);
+                    }
                     break;
                 }
-                case 'helper:set-many': {
+                case 'helper:set-many':
+                case 'marker:set-many': {
                     if (!isHelpersMessagingAllowed(url.searchParams)) break;
-                    const helpers = Array.isArray(data.helpers) ?
-                        data.helpers.map(parseHelper).filter(Boolean) :
-                        [];
+                    const list: unknown[] = Array.isArray(data.helpers) ? data.helpers : (Array.isArray(data.markers) ? data.markers : []);
+                    const helpers = list.map(parseHelper).filter((h): h is NonNullable<ReturnType<typeof parseHelper>> => h !== null);
+                    if (helpers.length > 0 && ((!helpersVisibilityExplicit && data.visible !== false) || data.visible === true)) {
+                        if (!observer.get('helpers.visible')) observer.set('helpers.visible', true);
+                    }
                     viewer.setHelpers(helpers);
                     break;
                 }
-                case 'helper:clear': {
+                case 'helper:clear':
+                case 'marker:clear': {
                     if (!isHelpersMessagingAllowed(url.searchParams)) break;
                     viewer.clearHelpers(typeof data.group === 'string' ? data.group : undefined);
                     break;
                 }
-                case 'helper:visibility': {
+                case 'helper:visibility':
+                case 'marker:visibility': {
                     if (!isHelpersMessagingAllowed(url.searchParams)) break;
+                    helpersVisibilityExplicit = true;
                     observer.set('helpers.visible', !!data.visible);
                     if (typeof data.group === 'string') observer.set('helpers.group', data.group);
                     break;
                 }
-                case 'helper:editable': {
+                case 'helper:editable':
+                case 'marker:editable': {
                     if (!isHelpersMessagingAllowed(url.searchParams)) break;
                     observer.set('helpers.editable', !!data.editable);
                     if (data.editable) {
@@ -1303,6 +1366,22 @@ const main = () => {
                         observer.set('debug.alignmentTarget', 'helper');
                         observer.set('debug.alignmentGizmoMode', 'move');
                     }
+                    break;
+                }
+                case 'helper:focus':
+                case 'marker:focus': {
+                    if (!isHelpersMessagingAllowed(url.searchParams)) break;
+                    const id = typeof data.id === 'string' ? data.id : '';
+                    const distance = typeof data.distance === 'number' ? data.distance : undefined;
+                    const duration = typeof data.duration === 'number' ? data.duration : undefined;
+                    if (id) viewer.focusHelper(id, distance, duration);
+                    break;
+                }
+                case 'helper:follow':
+                case 'marker:follow': {
+                    if (!isHelpersMessagingAllowed(url.searchParams)) break;
+                    const id = typeof data.id === 'string' ? data.id : null;
+                    viewer.followHelper(id);
                     break;
                 }
                 default:

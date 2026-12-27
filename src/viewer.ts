@@ -116,7 +116,7 @@ import { hasExplicitEmbedParentOrigin, isTrustedViewerMessage, postToViewerParen
 import { parseEmbedSceneView, type EmbedSceneView } from './embed-scene-view';
 import { isGeoscanUrl, loadGeoscanTour, prepareGeoscanFile } from './geoscan';
 import { convertGeoscanVectorLayers, exportPoisToGeoscanGeoJson, importGeoscanGeoJsonText, type ExportablePoiEntry } from './geoscan-geojson';
-import { convertGeoscanTour, convertGeoscanCamera } from './geoscan-tour';
+import { convertGeoscanTour, convertGeoscanCamera, geodeticToEcef, transformPoint64 } from './geoscan-tour';
 import { cubeLutToStrip, floatsToHalf, parseCubeLut } from './hdr/cube-lut';
 import { HdrDisplay } from './hdr/display';
 import { EmbeddedHdrDocument, EmbeddedHdrSurface, readEmbeddedHdr } from './hdr/embedded';
@@ -1076,6 +1076,15 @@ class Viewer {
     /** 3D rings and ruler showing camera min/max orbit distance limits around the focus point. */
     debugDistanceLimits: DebugLines;
 
+    /** 3D polyline trails for live tracked helpers / digital twin markers. */
+    debugHelperTrails: DebugLines;
+
+    private followedHelperId: string | null = null;
+
+    private followedHelperLastPos: Vec3 | null = null;
+
+    private pendingGeoHelpers = new Map<string, SceneHelperEntry>();
+
     private frozenTileCamera: FrozenTileCamera | null = null;
 
     /** Положение камеры на момент нажатия заморозки: к нему возвращаемся, когда снята перемотка. */
@@ -1991,6 +2000,7 @@ class Viewer {
         this.debugFragmentBoxSolid = new DebugSolid(app, camera, false);
         this.debugFragmentBox = new DebugLines(app, camera);
         this.debugDistanceLimits = new DebugLines(app, camera);
+        this.debugHelperTrails = new DebugLines(app, camera);
 
         // construct ministats, default off
         this.miniStats = new MiniStats(app);
@@ -2338,7 +2348,21 @@ class Viewer {
         this.microphoneController = new MicrophoneController({
             canvas: this.canvas,
             observer: this.observer,
-            onSelect: id => this.selectHelper(id)
+            onSelect: id => this.selectHelper(id),
+            onClick: (helper, pos) => {
+                postToViewerParent({
+                    type: 'helper:clicked',
+                    id: helper.id,
+                    name: helper.name,
+                    group: helper.group ?? null,
+                    helperType: helper.type ?? null,
+                    value: helper.value ?? null,
+                    status: helper.status ?? 'normal',
+                    position: { x: pos.x, y: pos.y, z: pos.z },
+                    geo: helper.geo ?? null,
+                    meta: helper.meta ?? null
+                });
+            }
         });
         this.selectionController = new SelectionController({
             canvas: this.canvas,
@@ -7034,23 +7058,93 @@ class Viewer {
         return entity;
     }
 
+    /**
+     * Resolve WGS84 geographic coordinates (`lat`, `lon`, `alt`) into viewer world space
+     * using the active georeferenced tileset's `sourceToWorld` transform.
+     *
+     * @param geo - Geodetic coordinates in WGS84.
+     * @param geo.lat - Latitude in degrees.
+     * @param geo.lon - Longitude in degrees.
+     * @param geo.alt - Optional ellipsoidal altitude in metres.
+     * @returns World-space `[x, y, z]` tuple, or `null` if no georeferenced tileset is active.
+     */
+    resolveHelperGeoPosition(geo: { lat: number; lon: number; alt?: number }): [number, number, number] | null {
+        if (!this.tileManager) return null;
+        if (!Number.isFinite(geo.lat) || !Number.isFinite(geo.lon)) return null;
+        const alt = Number.isFinite(geo.alt) ? Number(geo.alt) : 0;
+        const ecef = geodeticToEcef([geo.lon, geo.lat, alt]);
+        const world = transformPoint64(this.tileManager.getSourceToWorldTransform64(), ecef);
+        if (![world.x, world.y, world.z].every(Number.isFinite)) return null;
+        return [world.x, world.y, world.z];
+    }
+
+    private flushPendingGeoHelpers() {
+        if (!this.tileManager || this.pendingGeoHelpers.size === 0) return;
+        const pending = [...this.pendingGeoHelpers.values()];
+        this.pendingGeoHelpers.clear();
+        pending.forEach(entry => this.setHelper(entry));
+    }
+
     setHelper(helper: SceneHelperEntry) {
-        const entity = this.getOrCreateHelperEntity(helper.id);
-        entity.setLocalPosition(helper.position[0], helper.position[1], helper.position[2]);
-        this.microphoneController?.setHelper(helper);
+        let resolved = helper;
+        if (helper.geo) {
+            const worldPos = this.resolveHelperGeoPosition(helper.geo);
+            if (worldPos) {
+                this.pendingGeoHelpers.delete(helper.id);
+                resolved = { ...helper, position: worldPos };
+            } else {
+                // Buffer until a georeferenced tileset loads; fall back to explicit position if valid.
+                this.pendingGeoHelpers.set(helper.id, helper);
+                if (!helper.position.every(Number.isFinite)) return;
+            }
+        } else {
+            this.pendingGeoHelpers.delete(helper.id);
+        }
+        const entity = this.getOrCreateHelperEntity(resolved.id);
+        entity.setLocalPosition(resolved.position[0], resolved.position[1], resolved.position[2]);
+        this.microphoneController?.setHelper(resolved);
         this.renderNextFrame();
     }
 
     setHelpers(helpers: SceneHelperEntry[]) {
         const activeIds = new Set(helpers.map(helper => helper.id));
-        helpers.forEach(helper => this.setHelper(helper));
+        const resolvedList: SceneHelperEntry[] = [];
+        helpers.forEach((helper) => {
+            if (helper.geo) {
+                const worldPos = this.resolveHelperGeoPosition(helper.geo);
+                if (worldPos) {
+                    this.pendingGeoHelpers.delete(helper.id);
+                    const resolved = { ...helper, position: worldPos };
+                    const entity = this.getOrCreateHelperEntity(resolved.id);
+                    entity.setLocalPosition(worldPos[0], worldPos[1], worldPos[2]);
+                    resolvedList.push(resolved);
+                } else {
+                    this.pendingGeoHelpers.set(helper.id, helper);
+                    if (helper.position.every(Number.isFinite)) {
+                        const entity = this.getOrCreateHelperEntity(helper.id);
+                        entity.setLocalPosition(helper.position[0], helper.position[1], helper.position[2]);
+                        resolvedList.push(helper);
+                    }
+                }
+            } else {
+                this.pendingGeoHelpers.delete(helper.id);
+                const entity = this.getOrCreateHelperEntity(helper.id);
+                entity.setLocalPosition(helper.position[0], helper.position[1], helper.position[2]);
+                resolvedList.push(helper);
+            }
+        });
         [...this.helperEntities.entries()].forEach(([id, entity]) => {
             if (!activeIds.has(id)) {
                 entity.destroy();
                 this.helperEntities.delete(id);
+                this.pendingGeoHelpers.delete(id);
             }
         });
-        this.microphoneController?.setHelpers(helpers);
+        if (this.followedHelperId && !activeIds.has(this.followedHelperId)) {
+            this.followedHelperId = null;
+            this.followedHelperLastPos = null;
+        }
+        this.microphoneController?.setHelpers(resolvedList);
         this.renderNextFrame();
     }
 
@@ -7060,6 +7154,7 @@ class Viewer {
             if (!group || helper?.group === group || helper?.type === group) {
                 entity.destroy();
                 this.helperEntities.delete(id);
+                this.pendingGeoHelpers.delete(id);
             }
         });
         this.microphoneController?.clearHelpers(group);
@@ -7067,8 +7162,107 @@ class Viewer {
             this.activeHelperId = null;
             this.observer.set('helpers.activeId', '');
         }
+        if (this.followedHelperId && !this.helperEntities.has(this.followedHelperId)) {
+            this.followedHelperId = null;
+            this.followedHelperLastPos = null;
+        }
         this.setAlignmentGizmoMode(this.observer.get('debug.alignmentGizmoMode') ?? 'rotate');
         this.renderNextFrame();
+    }
+
+    /**
+     * Smoothly fly the orbit camera to focus on a live helper / tracked object.
+     *
+     * @param id - Helper identifier.
+     * @param distance - Optional target viewing distance from the helper.
+     * @param duration - Fly-to duration in seconds.
+     */
+    focusHelper(id: string, distance?: number, duration = 0.8) {
+        const targetPos = this.microphoneController?.getHelperDisplayPosition(id);
+        if (!targetPos || this.cameraControls.mode !== 'orbit') return;
+        const camPos = this.cameraControls.getPosition();
+        const dir = camPos.clone().sub(targetPos);
+        const curDist = dir.length();
+        if (curDist > 1e-4) {
+            dir.mulScalar(1 / curDist);
+        } else {
+            dir.set(0.6, 0.5, 0.6).normalize();
+        }
+        const bounds = this.tileManager ? this.tileManager.bounds : this.dynamicSceneBounds;
+        const sceneRadius = Math.max(0.5, bounds?.halfExtents.length() ?? 2);
+        const targetDist = (typeof distance === 'number' && Number.isFinite(distance) && distance > 0) ?
+            distance :
+            Math.max(0.5, Math.min(curDist > 1e-4 ? curDist : sceneRadius * 0.5, sceneRadius * 0.35));
+        const nextCamPos = targetPos.clone().addScaled(dir, targetDist);
+        const safeDuration = Number.isFinite(duration) ? Math.max(0, Math.min(5, duration)) : 0.8;
+        this.flyToCameraView({
+            position: [nextCamPos.x, nextCamPos.y, nextCamPos.z],
+            focus: [targetPos.x, targetPos.y, targetPos.z],
+            fov: this.camera.camera.fov
+        }, safeDuration);
+    }
+
+    /**
+     * Continuously pan the orbit camera along with a moving helper while preserving orbit angle and zoom.
+     *
+     * @param id - Helper identifier to follow, or `null` / empty string to stop following.
+     */
+    followHelper(id: string | null) {
+        const nextId = typeof id === 'string' && id.trim() ? id.trim() : null;
+        this.followedHelperId = nextId;
+        this.followedHelperLastPos = nextId ?
+            (this.microphoneController?.getHelperDisplayPosition(nextId) ?? null) :
+            null;
+        this.renderNextFrame();
+    }
+
+    private updateFollowedHelper() {
+        if (!this.followedHelperId || this.cameraControls.mode !== 'orbit' || this.app.xr?.active) return;
+        const current = this.microphoneController?.getHelperDisplayPosition(this.followedHelperId);
+        if (!current) {
+            this.followedHelperId = null;
+            this.followedHelperLastPos = null;
+            return;
+        }
+        if (!this.followedHelperLastPos) {
+            this.followedHelperLastPos = current.clone();
+            return;
+        }
+        const dx = current.x - this.followedHelperLastPos.x;
+        const dy = current.y - this.followedHelperLastPos.y;
+        const dz = current.z - this.followedHelperLastPos.z;
+        if (dx * dx + dy * dy + dz * dz > 1e-10) {
+            const nextFocus = this.cameraControls.getFocus().clone().add(new Vec3(dx, dy, dz));
+            const nextPos = this.cameraControls.getPosition().clone().add(new Vec3(dx, dy, dz));
+            this.cameraControls.reset(nextFocus, nextPos);
+            this.followedHelperLastPos.copy(current);
+        }
+    }
+
+    private drawHelperTrails() {
+        this.debugHelperTrails.clear();
+        const trails = this.microphoneController?.getVisibleTrails() ?? [];
+        if (trails.length === 0) {
+            this.debugHelperTrails.update();
+            return;
+        }
+        const parseHexToAbgr = (hex: string, alphaByte: number): number => {
+            const m = /^#([0-9a-f]{6})$/i.exec(hex);
+            const rgb = m ? parseInt(m[1], 16) : 0xf5b642;
+            const r = (rgb >> 16) & 0xff;
+            const g = (rgb >> 8) & 0xff;
+            const b = rgb & 0xff;
+            return ((alphaByte & 0xff) << 24) | (b << 16) | (g << 8) | r;
+        };
+        trails.forEach(({ color, points }) => {
+            const n = points.length;
+            for (let i = 1; i < n; i++) {
+                // Fade trail smoothly from older tail (alpha ~50) to newest head (alpha ~230).
+                const alpha = Math.round(50 + (180 * i) / (n - 1));
+                this.debugHelperTrails.line(points[i - 1], points[i], parseHexToAbgr(color, alpha));
+            }
+        });
+        this.debugHelperTrails.update();
     }
 
     private getAlignmentTarget(): 'model' | 'helper' | 'box' | 'pivot' {
@@ -9203,6 +9397,7 @@ class Viewer {
             if (geoscan) {
                 this.importGeoscanTour(url, manager, loadAbortController.signal, !!file.geoscanLocalCoordinates);
             }
+            this.flushPendingGeoHelpers();
 
             // Drive the standard load progress bar smoothly to 100% until initial visible tiles
             // are on screen so users see geometry instead of an empty backdrop on open.
@@ -12530,7 +12725,12 @@ class Viewer {
         this.measurementController.updateOverlay((point: Vec3) => this.fragmentWorldToCssScreen(point));
         this.poiController.updateOverlay((point: Vec3) => this.fragmentWorldToCssScreen(point));
         this.poiShapeRenderer?.update();
+        this.updateFollowedHelper();
+        this.drawHelperTrails();
         this.microphoneController?.updateOverlay((point: Vec3) => this.fragmentWorldToCssScreen(point));
+        if (this.microphoneController?.hasActiveMotion()) {
+            this.renderNextFrame();
+        }
         this.updateScaleBar();
 
         // fit camera planes to the scene
