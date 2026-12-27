@@ -379,6 +379,12 @@ export interface ObserverData {
         viewportHeight: number,
         /** Текущее расстояние от камеры до точки вращения. */
         cameraDistance?: number,
+        /** Текущая позиция модели (sceneTransform.position) для панели выравнивания. */
+        modelPosition?: [number, number, number],
+        /** Текущий поворот модели в градусах (sceneTransform.rotation) для панели выравнивания. */
+        modelRotation?: [number, number, number],
+        /** Число активных живых маркеров/хелперов в сцене. */
+        helpersCount?: number,
         xrVrSupported?: boolean,
         xrArSupported?: boolean,
         xrActive?: boolean,

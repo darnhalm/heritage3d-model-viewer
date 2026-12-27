@@ -4009,96 +4009,266 @@ body.timeline-open #canvas-wrapper {
     margin: 0 0 8px;
 }
 
-/* Alignment icon toolbar — one labelled row per group, icons with tooltip/aria names */
-#alignment-panel .alignment-toolbar {
+/* Redesigned Alignment panel — dark-theme labelled controls with clear mode vs action hierarchy */
+#alignment-panel .alignment-stack {
     display: flex;
     flex-direction: column;
-    align-items: stretch;
-    box-sizing: border-box;
-    width: 100%;
-    padding: 8px;
     gap: 12px;
+    width: 100%;
+    box-sizing: border-box;
+    padding: 6px 4px 10px;
 }
 
-#alignment-panel .alignment-toolbar-row {
+#alignment-panel .alignment-group {
     display: flex;
-    flex-direction: row;
-    align-items: center;
-    gap: 8px;
-}
-
-/* Caption column: group names readable without hovering every icon. */
-#alignment-panel .alignment-toolbar-caption {
-    flex: 0 0 auto;
-    /* 68px keeps four 40px icons on one line inside the default 310px panel; the
-       10px caption still fits the longest label (OPERATION / ОПЕРАЦИЯ).
-       !important: a global rule forces 12px white on every .pcui-label. */
-    width: 68px;
-    /* pcui labels ship a 6px margin; it stole the 12px the fourth icon needs. */
-    margin: 0 !important;
-    color: #888 !important;
-    font-size: 10px !important;
-    line-height: 1.2;
-    letter-spacing: 0.2px !important;
-    text-transform: uppercase;
-}
-
-/* Scene reset is destructive — a rule separates it from the tools above. */
-#alignment-panel .alignment-toolbar-row-scene {
-    margin-top: 2px;
-    padding-top: 12px;
-    border-top: 1px solid rgba(255, 255, 255, 0.12);
-}
-
-#alignment-panel .alignment-toolbar-group {
-    display: flex;
-    flex-direction: row;
-    flex-wrap: wrap;
-    /* Fill the row instead of shrink-to-fit, so the fourth target icon keeps its place
-       on the first line. */
-    flex: 1 1 auto;
-    min-width: 0;
+    flex-direction: column;
     gap: 6px;
 }
 
-#alignment-panel .alignment-icon-btn {
+#alignment-panel .alignment-group-title {
+    color: rgba(255, 255, 255, 0.48);
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    padding: 0 2px;
+}
+
+#alignment-panel .alignment-grid-2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+}
+
+#alignment-panel .alignment-segment {
+    display: grid;
+    gap: 4px;
+    padding: 3px;
+    border-radius: 8px;
+    background: rgba(0, 0, 0, 0.28);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+
+    &.cols-1 {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    &.cols-2 {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    &.cols-3 {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+}
+
+#alignment-panel .alignment-btn,
+#alignment-panel .alignment-action-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    height: 32px;
+    padding: 0 9px;
+    box-sizing: border-box;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.06);
+    color: #e6ebf2;
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, opacity 0.14s ease;
+
+    &:hover:not(:disabled) {
+        background: rgba(255, 255, 255, 0.12);
+        border-color: rgba(255, 255, 255, 0.24);
+        color: #ffffff;
+    }
+
+    &:disabled {
+        opacity: 0.36;
+        cursor: not-allowed;
+    }
+}
+
+#alignment-panel .alignment-segment .alignment-btn {
+    justify-content: center;
+    height: 30px;
+    padding: 0 6px;
+    border-color: transparent;
+    background: transparent;
+    color: rgba(230, 235, 242, 0.78);
+
+    &:hover:not(:disabled) {
+        background: rgba(255, 255, 255, 0.08);
+        color: #ffffff;
+    }
+}
+
+#alignment-panel .alignment-btn.active {
+    background: rgba(var(--theme-primary-rgb), 0.22);
+    border-color: var(--theme-bright);
+    color: #ffffff;
+
+    .alignment-btn-icon {
+        color: var(--theme-bright);
+    }
+}
+
+#alignment-panel .alignment-action-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+#alignment-panel .alignment-action-btn {
+    width: 100%;
+    justify-content: flex-start;
+
+    &.danger {
+        border-color: rgba(240, 100, 100, 0.34);
+        background: rgba(180, 48, 48, 0.12);
+        color: #f4b2b2;
+
+        &:hover:not(:disabled) {
+            background: rgba(200, 56, 56, 0.26);
+            border-color: rgba(248, 128, 128, 0.65);
+            color: #ffffff;
+        }
+    }
+}
+
+#alignment-panel .alignment-group-danger {
+    margin-top: 2px;
+    padding-top: 10px;
+    border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+#alignment-panel .alignment-btn-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+#alignment-panel .alignment-btn-icon {
     position: relative;
-    flex: 0 0 auto;
-    width: 40px;
-    min-width: 40px;
-    height: 36px;
-    padding: 0;
-    /* Drop the pcui button margin: the row gap does the spacing, and the margin
-       pushed the four target icons onto a second line at the default panel width. */
-    margin: 0;
+    flex: 0 0 16px;
+    width: 16px;
+    height: 16px;
+    color: rgba(230, 235, 242, 0.82);
+
+    &::before {
+        content: '';
+        position: absolute;
+        inset: 0;
+        background-color: currentColor;
+        pointer-events: none;
+    }
 }
 
-#alignment-panel .alignment-icon-btn::before {
-    content: '';
-    position: absolute;
-    left: 50%;
-    top: 50%;
-    width: 20px;
-    height: 20px;
-    transform: translate(-50%, -50%);
-    background-color: currentColor;
-    pointer-events: none;
+#alignment-panel .alignment-numeric-block {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 7px;
+    border-radius: 7px;
+    background: rgba(0, 0, 0, 0.22);
+    border: 1px solid rgba(255, 255, 255, 0.08);
 }
 
-/* Active tool state: bright theme fill + primary ring, readable without color alone. */
-#alignment-panel .alignment-icon-btn.active {
-    background-color: var(--theme-bright);
-    box-shadow: inset 0 0 0 2px var(--theme-primary);
+#alignment-panel .alignment-numeric-label {
+    color: rgba(255, 255, 255, 0.56);
+    font-size: 10.5px;
+    font-weight: 500;
 }
 
-#alignment-panel .alignment-icon-btn.alignment-reset {
-    color: #f0a5a5;
+#alignment-panel .alignment-vec3-row,
+#alignment-panel .alignment-nudge-row {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 5px;
 }
 
-#alignment-panel .alignment-icon-btn.alignment-reset:hover {
-    background-color: rgba(120, 50, 50, 0.6);
-    border-color: #e88a8a;
-    color: #fff;
+#alignment-panel .alignment-axis-field {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    height: 26px;
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    overflow: hidden;
+
+    &:focus-within {
+        border-color: var(--theme-bright);
+    }
+
+    input {
+        width: 100%;
+        min-width: 0;
+        height: 100%;
+        padding: 0 4px;
+        border: none;
+        background: transparent;
+        color: #f0f2f5;
+        font-family: inherit;
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+        outline: none;
+        -moz-appearance: textfield;
+
+        &::-webkit-outer-spin-button,
+        &::-webkit-inner-spin-button {
+            -webkit-appearance: none;
+            margin: 0;
+        }
+    }
+}
+
+#alignment-panel .alignment-axis-tag {
+    flex: 0 0 16px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+    font-size: 10px;
+    font-weight: 700;
+    background: rgba(255, 255, 255, 0.06);
+}
+
+#alignment-panel .axis-x .alignment-axis-tag,
+#alignment-panel .alignment-nudge-btn.axis-x {
+    color: #f87171;
+}
+
+#alignment-panel .axis-y .alignment-axis-tag,
+#alignment-panel .alignment-nudge-btn.axis-y {
+    color: #4ade80;
+}
+
+#alignment-panel .axis-z .alignment-axis-tag,
+#alignment-panel .alignment-nudge-btn.axis-z {
+    color: #60a5fa;
+}
+
+#alignment-panel .alignment-nudge-btn {
+    height: 24px;
+    padding: 0 4px;
+    border-radius: 5px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: rgba(255, 255, 255, 0.05);
+    font-family: inherit;
+    font-size: 10.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+    transition: background-color 0.12s ease, border-color 0.12s ease;
+
+    &:hover {
+        background: rgba(255, 255, 255, 0.12);
+        border-color: rgba(255, 255, 255, 0.24);
+    }
 }
 
 #alignment-panel .align-icon-model::before {
@@ -4156,8 +4326,6 @@ body.timeline-open #canvas-wrapper {
     mask: url('static/icons/alignment-box-fit-icon.svg') no-repeat center / contain;
 }
 
-/* Box back to model bounds and pivot back to default reuse the reset glyph; the tooltip
-   and the row they sit in tell them apart. */
 #alignment-panel .align-icon-box-bounds::before,
 #alignment-panel .align-icon-pivot-reset::before {
     -webkit-mask: url('static/icons/alignment-reset-object-icon.svg') no-repeat center / contain;
@@ -4172,17 +4340,6 @@ body.timeline-open #canvas-wrapper {
 #alignment-panel .align-icon-reset::before {
     -webkit-mask: url('static/icons/alignment-reset-object-icon.svg') no-repeat center / contain;
     mask: url('static/icons/alignment-reset-object-icon.svg') no-repeat center / contain;
-}
-
-/* Touch: name flashed briefly under the toolbar after a tap. */
-#alignment-panel .alignment-tool-caption {
-    box-sizing: border-box;
-    width: 100%;
-    min-height: 16px;
-    padding: 0 8px 8px;
-    color: #b8c0cc;
-    font-size: 12px;
-    line-height: 1.3;
 }
 
 #alignment-panel .alignment-dual-row {

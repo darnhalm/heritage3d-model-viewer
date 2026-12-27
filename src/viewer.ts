@@ -2048,6 +2048,7 @@ class Viewer {
                 ...this.sceneTransform,
                 rotation: [eulers.x, eulers.y, eulers.z]
             };
+            this.publishAlignmentTransform();
             this.renderNextFrame();
         });
         this.rotateGizmo.on('transform:end', () => {
@@ -2063,6 +2064,7 @@ class Viewer {
                 ...this.sceneTransform,
                 rotation: [eulers.x, eulers.y, eulers.z]
             };
+            this.publishAlignmentTransform();
             this.cameraControls.enabled = true;
             this.lastAlignmentContentTransform = null;
             this.renderNextFrame();
@@ -2109,6 +2111,7 @@ class Viewer {
                     [position.x + boundsCenter.x, position.y + boundsMinY, position.z + boundsCenter.z] :
                     [position.x, position.y, position.z]
             };
+            this.publishAlignmentTransform();
             this.renderNextFrame();
         });
         this.translateGizmo.on('transform:end', () => {
@@ -6914,6 +6917,79 @@ class Viewer {
         };
     }
 
+    private publishAlignmentTransform() {
+        const round3 = (v: number) => {
+            const r = Math.round(v * 1000) / 1000;
+            return Object.is(r, -0) ? 0 : r;
+        };
+        const round1 = (v: number) => {
+            const r = Math.round(v * 10) / 10;
+            return Object.is(r, -0) ? 0 : r;
+        };
+        this.observer.set('runtime.modelPosition', [
+            round3(this.sceneTransform.position[0]),
+            round3(this.sceneTransform.position[1]),
+            round3(this.sceneTransform.position[2])
+        ]);
+        this.observer.set('runtime.modelRotation', [
+            round1(this.sceneTransform.rotation[0]),
+            round1(this.sceneTransform.rotation[1]),
+            round1(this.sceneTransform.rotation[2])
+        ]);
+    }
+
+    private publishHelpersCount() {
+        this.observer.set('runtime.helpersCount', this.helperEntities.size);
+    }
+
+    /**
+     * Set one axis of the model's alignment position and keep POIs synced.
+     *
+     * @param axis - Axis index: 0 = X, 1 = Y, 2 = Z.
+     * @param value - Target position value in scene units.
+     */
+    setModelPositionAxis(axis: 0 | 1 | 2, value: number) {
+        if (!Number.isFinite(value)) return;
+        const previousTransform = this.captureSceneContentTransform();
+        const nextPos: [number, number, number] = [...this.sceneTransform.position];
+        nextPos[axis] = value;
+        this.sceneTransform = { ...this.sceneTransform, position: nextPos };
+        this.setCenterScene(this.observer.get('centerScene'));
+        this.transformPoisBetween(previousTransform, this.captureSceneContentTransform());
+        this.publishAlignmentTransform();
+        this.renderNextFrame();
+    }
+
+    /**
+     * Set one Euler rotation axis of the model in degrees and keep POIs synced.
+     *
+     * @param axis - Axis index: 0 = X, 1 = Y, 2 = Z.
+     * @param degrees - Target angle in degrees.
+     */
+    setModelRotationAxis(axis: 0 | 1 | 2, degrees: number) {
+        if (!Number.isFinite(degrees)) return;
+        let normalized = ((degrees + 180) % 360 + 360) % 360 - 180;
+        if (normalized === -180 && degrees > 0) normalized = 180;
+        const previousTransform = this.captureSceneContentTransform();
+        const nextRot: [number, number, number] = [...this.sceneTransform.rotation];
+        nextRot[axis] = normalized;
+        this.sceneTransform = { ...this.sceneTransform, rotation: nextRot };
+        this.setCenterScene(this.observer.get('centerScene'));
+        this.transformPoisBetween(previousTransform, this.captureSceneContentTransform());
+        this.publishAlignmentTransform();
+        this.renderNextFrame();
+    }
+
+    /**
+     * Increment one Euler rotation axis of the model by `deltaDegrees` (e.g. ±90°).
+     *
+     * @param axis - Axis index: 0 = X, 1 = Y, 2 = Z.
+     * @param deltaDegrees - Angle delta in degrees.
+     */
+    nudgeModelRotation(axis: 0 | 1 | 2, deltaDegrees: number) {
+        this.setModelRotationAxis(axis, (this.sceneTransform.rotation[axis] ?? 0) + deltaDegrees);
+    }
+
     private applySceneTransform(transform: Record<string, unknown>) {
         const vec3From = (value: unknown, fallback: [number, number, number]): [number, number, number] => {
             if (!Array.isArray(value) || value.length < 3) {
@@ -6932,6 +7008,7 @@ class Viewer {
             pivotOffset: vec3From(transform.pivotOffset, [0, 0, 0])
         };
         this.setCenterScene(this.observer.get('centerScene'));
+        this.publishAlignmentTransform();
     }
 
     private resetSceneTransform() {
@@ -6944,6 +7021,7 @@ class Viewer {
         };
         this.setCenterScene(this.observer.get('centerScene'));
         this.transformPoisBetween(previousTransform, this.captureSceneContentTransform());
+        this.publishAlignmentTransform();
     }
 
     setObjectToCenter() {
@@ -6969,6 +7047,7 @@ class Viewer {
         );
         this.dirtyBounds = true;
         this.transformPoisBetween(previousTransform, this.captureSceneContentTransform());
+        this.publishAlignmentTransform();
         this.renderNextFrame();
     }
 
@@ -6997,6 +7076,7 @@ class Viewer {
         this.commitPivotTransformFromEntities();
         this.transformPoisBetween(previousTransform, this.captureSceneContentTransform());
         this.setAlignmentGizmoMode(this.observer.get('debug.alignmentGizmoMode') ?? 'rotate');
+        this.publishHelpersCount();
         this.renderNextFrame();
     }
 
@@ -7034,6 +7114,7 @@ class Viewer {
             pivotOffset
         };
         this.dirtyBounds = true;
+        this.publishAlignmentTransform();
     }
 
     /**
@@ -7103,6 +7184,7 @@ class Viewer {
         const entity = this.getOrCreateHelperEntity(resolved.id);
         entity.setLocalPosition(resolved.position[0], resolved.position[1], resolved.position[2]);
         this.microphoneController?.setHelper(resolved);
+        this.publishHelpersCount();
         this.renderNextFrame();
     }
 
@@ -7145,6 +7227,7 @@ class Viewer {
             this.followedHelperLastPos = null;
         }
         this.microphoneController?.setHelpers(resolvedList);
+        this.publishHelpersCount();
         this.renderNextFrame();
     }
 
@@ -7167,6 +7250,7 @@ class Viewer {
             this.followedHelperLastPos = null;
         }
         this.setAlignmentGizmoMode(this.observer.get('debug.alignmentGizmoMode') ?? 'rotate');
+        this.publishHelpersCount();
         this.renderNextFrame();
     }
 
@@ -7277,6 +7361,7 @@ class Viewer {
             this.observer.set('helpers.activeId', helperId ?? '');
         }
         this.setAlignmentGizmoMode(this.observer.get('debug.alignmentGizmoMode') ?? 'rotate');
+        this.publishHelpersCount();
         this.renderNextFrame();
     }
 
