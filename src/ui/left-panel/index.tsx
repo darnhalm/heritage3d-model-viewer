@@ -26,7 +26,7 @@ import {
 } from '../../spectral-material-variants';
 import { DEFAULT_THEME_COLOR } from '../../theme';
 import { SetProperty, ObserverData, Option } from '../../types';
-import { Detail, Select, Slider, Toggle, ColorPickerControl, Numeric, NakedSlider } from '../components';
+import { Detail, Select, Slider, Toggle, ColorPickerControl, Numeric, NakedSlider, Vector } from '../components';
 import { CloseUpBlurControls } from '../components/close-up-blur-controls';
 
 /**
@@ -110,6 +110,8 @@ type ViewerApi = {
     setObjectPivotToCenter?: () => void;
     resetObjectPivot?: () => void;
     resetObjectTransform?: () => void;
+    setModelPosition?: (position: [number, number, number]) => void;
+    setModelRotation?: (rotation: [number, number, number]) => void;
     setModelPositionAxis?: (axis: 0 | 1 | 2, value: number) => void;
     setModelRotationAxis?: (axis: 0 | 1 | 2, degrees: number) => void;
     nudgeModelRotation?: (axis: 0 | 1 | 2, deltaDegrees: number) => void;
@@ -1322,99 +1324,20 @@ class AlignmentPanel extends React.Component <{ observerData: ObserverData, setP
         const modelPos = props.observerData.runtime?.modelPosition ?? [0, 0, 0];
         const modelRot = props.observerData.runtime?.modelRotation ?? [0, 0, 0];
 
-        const segBtn = (opts: {
-            icon: string;
-            label: string;
-            onClick: () => void;
-            active?: boolean;
-            disabled?: boolean;
-            title?: string;
-        }) => (
-            <button
-                key={opts.icon}
-                type='button'
-                disabled={opts.disabled}
-                title={opts.title ?? opts.label}
-                className={`alignment-btn${opts.active ? ' active' : ''}`}
-                onClick={opts.onClick}
-            >
-                <span className={`alignment-btn-icon ${opts.icon}`} aria-hidden='true' />
-                <span className='alignment-btn-label'>{opts.label}</span>
-            </button>
-        );
-
-        const actionBtn = (opts: {
-            icon: string;
-            label: string;
-            onClick: () => void;
-            danger?: boolean;
-        }) => (
-            <button
-                key={opts.icon}
-                type='button'
-                title={opts.label}
-                className={`alignment-action-btn${opts.danger ? ' danger' : ''}`}
-                onClick={opts.onClick}
-            >
-                <span className={`alignment-btn-icon ${opts.icon}`} aria-hidden='true' />
-                <span className='alignment-btn-label'>{opts.label}</span>
-            </button>
-        );
-
-        const axes: Array<{ index: 0 | 1 | 2; label: 'X' | 'Y' | 'Z'; cls: string }> = [
-            { index: 0, label: 'X', cls: 'axis-x' },
-            { index: 1, label: 'Y', cls: 'axis-y' },
-            { index: 2, label: 'Z', cls: 'axis-z' }
+        const targetOptions = [
+            { v: 'model', t: t('Model', lang) },
+            { v: 'box', t: t('Box', lang) },
+            { v: 'pivot', t: t('Object Pivot', lang) },
+            ...(helpersCount > 0 || target === 'helper' ? [{ v: 'helper', t: t('Marker', lang) }] : [])
         ];
 
-        const operationButtons = [
-            segBtn({
-                icon: 'align-icon-move',
-                label: t('Move', lang),
-                active: gizmoMode === 'move',
-                onClick: () => props.setProperty('debug.alignmentGizmoMode', 'move')
-            }),
-            target === 'model' || target === 'box' ? segBtn({
-                icon: 'align-icon-rotate',
-                label: t('Rotate', lang),
-                active: gizmoMode === 'rotate',
-                onClick: () => props.setProperty('debug.alignmentGizmoMode', 'rotate')
-            }) : null,
-            target === 'box' ? segBtn({
-                icon: 'align-icon-scale',
-                label: t('Resize', lang),
-                active: gizmoMode === 'resize',
-                onClick: () => props.setProperty('debug.alignmentGizmoMode', 'resize')
-            }) : null
-        ].filter(Boolean);
+        const operationOptions = [
+            { v: 'move', t: t('Move', lang) },
+            ...(target === 'model' || target === 'box' ? [{ v: 'rotate', t: t('Rotate', lang) }] : []),
+            ...(target === 'box' ? [{ v: 'resize', t: t('Resize', lang) }] : [])
+        ];
 
-        const actionButtons = [
-            target === 'model' ? actionBtn({
-                icon: 'align-icon-object-center',
-                label: t('Object to Center', lang),
-                onClick: () => getViewer()?.setObjectToCenter?.()
-            }) : null,
-            target === 'model' || target === 'pivot' ? actionBtn({
-                icon: 'align-icon-pivot-center',
-                label: t('Pivot Point: Center to Object', lang),
-                onClick: () => getViewer()?.setObjectPivotToCenter?.()
-            }) : null,
-            target === 'pivot' ? actionBtn({
-                icon: 'align-icon-pivot-reset',
-                label: t('Reset Pivot', lang),
-                onClick: () => getViewer()?.resetObjectPivot?.()
-            }) : null,
-            target === 'box' ? actionBtn({
-                icon: 'align-icon-box-fit',
-                label: t('Fit Box to Model', lang),
-                onClick: () => getViewer()?.setDimensionBoxFittedToModel?.()
-            }) : null,
-            target === 'box' ? actionBtn({
-                icon: 'align-icon-box-bounds',
-                label: t('Box from Model Bounds', lang),
-                onClick: () => getViewer()?.setDimensionBoxFromModelBounds?.()
-            }) : null
-        ].filter(Boolean);
+        const effectiveOperation = operationOptions.some(o => o.v === gizmoMode) ? gizmoMode : 'move';
 
         return (
             <Container id='alignment-panel' class='tab-panel'>
@@ -1435,154 +1358,142 @@ class AlignmentPanel extends React.Component <{ observerData: ObserverData, setP
                         }}
                     />
                 )}
-                <div className='alignment-stack'>
-                    <div className='alignment-group'>
-                        <div className='alignment-group-title'>{t('Object', lang)}</div>
-                        <div className='alignment-grid-2'>
-                            {segBtn({
-                                icon: 'align-icon-model',
-                                label: t('Model', lang),
-                                active: target === 'model',
-                                onClick: () => {
-                                    props.setProperty('debug.alignmentTarget', 'model');
-                                    if (getViewer()?.observer?.get?.('debug.alignmentGizmoMode') === 'resize') {
-                                        props.setProperty('debug.alignmentGizmoMode', 'move');
-                                    }
+                <Select
+                    label={t('Object', lang)}
+                    type='string'
+                    options={targetOptions}
+                    value={target}
+                    setProperty={(value: string) => {
+                        if (value === 'box') {
+                            if (!dimensionBox?.initialized) {
+                                getViewer()?.setDimensionBoxFromModelBounds?.();
+                            } else {
+                                props.setProperty('dimensionBox.enabled', true);
+                            }
+                        }
+                        props.setProperty('debug.alignmentTarget', value);
+                        if (value === 'pivot' || value === 'helper') {
+                            props.setProperty('debug.alignmentGizmoMode', 'move');
+                        } else if (value === 'model' && getViewer()?.observer?.get?.('debug.alignmentGizmoMode') === 'resize') {
+                            props.setProperty('debug.alignmentGizmoMode', 'move');
+                        }
+                    }}
+                />
+                <Select
+                    label={t('Operation', lang)}
+                    type='string'
+                    options={operationOptions}
+                    value={effectiveOperation}
+                    enabled={operationOptions.length > 1}
+                    setProperty={(value: string) => props.setProperty('debug.alignmentGizmoMode', value)}
+                />
+                {target === 'model' && (
+                    <>
+                        <Vector
+                            label={t('Position', lang)}
+                            dimensions={3}
+                            precision={2}
+                            step={0.1}
+                            placeholder={['X', 'Y', 'Z']}
+                            value={modelPos}
+                            onChange={(val) => {
+                                if (val.length >= 3) {
+                                    getViewer()?.setModelPosition?.([val[0], val[1], val[2]]);
                                 }
-                            })}
-                            {segBtn({
-                                icon: 'align-icon-box',
-                                label: t('Box', lang),
-                                active: target === 'box',
-                                onClick: () => {
-                                    if (!dimensionBox?.initialized) {
-                                        getViewer()?.setDimensionBoxFromModelBounds?.();
-                                    } else {
-                                        props.setProperty('dimensionBox.enabled', true);
-                                    }
-                                    props.setProperty('debug.alignmentTarget', 'box');
+                            }}
+                        />
+                        <Vector
+                            label={t('Rotation', lang)}
+                            dimensions={3}
+                            precision={1}
+                            step={1}
+                            placeholder={['X', 'Y', 'Z']}
+                            value={modelRot}
+                            onChange={(val) => {
+                                if (val.length >= 3) {
+                                    getViewer()?.setModelRotation?.([val[0], val[1], val[2]]);
                                 }
-                            })}
-                            {segBtn({
-                                icon: 'align-icon-pivot',
-                                label: t('Pivot', lang),
-                                active: target === 'pivot',
-                                onClick: () => {
-                                    props.setProperty('debug.alignmentTarget', 'pivot');
-                                    props.setProperty('debug.alignmentGizmoMode', 'move');
-                                }
-                            })}
-                            {segBtn({
-                                icon: 'align-icon-helper',
-                                label: helpersCount > 0 ? `${t('Marker', lang)} (${helpersCount})` : t('Marker', lang),
-                                active: target === 'helper',
-                                disabled: helpersCount === 0 && target !== 'helper',
-                                title: helpersCount === 0 ? t('No active markers in scene', lang) : t('Marker', lang),
-                                onClick: () => {
-                                    props.setProperty('debug.alignmentTarget', 'helper');
-                                    props.setProperty('debug.alignmentGizmoMode', 'move');
-                                }
-                            })}
-                        </div>
-                    </div>
-
-                    <div className='alignment-group'>
-                        <div className='alignment-group-title'>{t('Tool', lang)}</div>
-                        <div className={`alignment-segment cols-${operationButtons.length}`}>
-                            {operationButtons}
-                        </div>
-                    </div>
-
-                    {target === 'model' && (
-                        <div className='alignment-group'>
-                            <div className='alignment-group-title'>{t('Transform', lang)}</div>
-                            <div className='alignment-numeric-block'>
-                                <div className='alignment-numeric-label'>{t('Position', lang)}</div>
-                                <div className='alignment-vec3-row'>
-                                    {axes.map(ax => (
-                                        <label key={`pos-${ax.label}`} className={`alignment-axis-field ${ax.cls}`}>
-                                            <span className='alignment-axis-tag'>{ax.label}</span>
-                                            <input
-                                                type='number'
-                                                step='0.1'
-                                                value={Number.isFinite(modelPos[ax.index]) ? modelPos[ax.index] : 0}
-                                                onChange={(e) => {
-                                                    const val = parseFloat(e.target.value);
-                                                    if (Number.isFinite(val)) getViewer()?.setModelPositionAxis?.(ax.index, val);
-                                                }}
-                                            />
-                                        </label>
-                                    ))}
-                                </div>
-                                <div className='alignment-numeric-label'>{`${t('Rotation', lang)} (°)`}</div>
-                                <div className='alignment-vec3-row'>
-                                    {axes.map(ax => (
-                                        <label key={`rot-${ax.label}`} className={`alignment-axis-field ${ax.cls}`}>
-                                            <span className='alignment-axis-tag'>{ax.label}</span>
-                                            <input
-                                                type='number'
-                                                step='1'
-                                                value={Number.isFinite(modelRot[ax.index]) ? modelRot[ax.index] : 0}
-                                                onChange={(e) => {
-                                                    const val = parseFloat(e.target.value);
-                                                    if (Number.isFinite(val)) getViewer()?.setModelRotationAxis?.(ax.index, val);
-                                                }}
-                                            />
-                                        </label>
-                                    ))}
-                                </div>
-                                <div className='alignment-nudge-row'>
-                                    {axes.map(ax => (
-                                        <button
-                                            key={`nudge-${ax.label}`}
-                                            type='button'
-                                            className={`alignment-nudge-btn ${ax.cls}`}
-                                            title={t('Rotate +90° (Shift for −90°)', lang)}
-                                            onClick={e => getViewer()?.nudgeModelRotation?.(ax.index, e.shiftKey ? -90 : 90)}
-                                        >
-                                            {`${ax.label} +90°`}
-                                        </button>
-                                    ))}
-                                </div>
-                            </div>
-                        </div>
-                    )}
-
-                    {actionButtons.length > 0 && (
-                        <div className='alignment-group'>
-                            <div className='alignment-group-title'>{t('Actions', lang)}</div>
-                            <div className='alignment-action-list'>
-                                {actionButtons}
-                            </div>
-                        </div>
-                    )}
-
-                    <div className='alignment-group'>
-                        <div className='alignment-group-title'>{t('Camera', lang)}</div>
-                        <div className='alignment-grid-2'>
-                            {segBtn({
-                                icon: 'align-icon-fit',
-                                label: t('Fit', lang),
-                                title: t('Fit to Screen', lang),
-                                onClick: () => getViewer()?.frameScene?.()
-                            })}
-                            {segBtn({
-                                icon: 'align-icon-reset-view',
-                                label: t('Reset View', lang),
-                                onClick: () => getViewer()?.resetCameraView?.()
-                            })}
-                        </div>
-                    </div>
-
-                    <div className='alignment-group alignment-group-danger'>
-                        {actionBtn({
-                            icon: 'align-icon-reset',
-                            label: t('Reset model transform', lang),
-                            danger: true,
-                            onClick: () => getViewer()?.resetObjectTransform?.()
-                        })}
-                    </div>
-                </div>
+                            }}
+                        />
+                    </>
+                )}
+                {target === 'model' && (
+                    <Container class='alignment-btn-row'>
+                        <span title={t('Object to Center', lang)} style={{ display: 'contents' }}>
+                            <Button
+                                class='alignment-panel-button'
+                                text={t('Object to Center', lang)}
+                                onClick={() => getViewer()?.setObjectToCenter?.()}
+                            />
+                        </span>
+                        <span title={t('Pivot Point: Center to Object', lang)} style={{ display: 'contents' }}>
+                            <Button
+                                class='alignment-panel-button'
+                                text={t('Pivot to center', lang)}
+                                onClick={() => getViewer()?.setObjectPivotToCenter?.()}
+                            />
+                        </span>
+                    </Container>
+                )}
+                {target === 'pivot' && (
+                    <Container class='alignment-btn-row'>
+                        <span title={t('Pivot Point: Center to Object', lang)} style={{ display: 'contents' }}>
+                            <Button
+                                class='alignment-panel-button'
+                                text={t('Pivot to center', lang)}
+                                onClick={() => getViewer()?.setObjectPivotToCenter?.()}
+                            />
+                        </span>
+                        <span title={t('Reset Pivot', lang)} style={{ display: 'contents' }}>
+                            <Button
+                                class='alignment-panel-button'
+                                text={t('Reset Pivot', lang)}
+                                onClick={() => getViewer()?.resetObjectPivot?.()}
+                            />
+                        </span>
+                    </Container>
+                )}
+                {target === 'box' && (
+                    <Container class='alignment-btn-row'>
+                        <span title={t('Fit Box to Model', lang)} style={{ display: 'contents' }}>
+                            <Button
+                                class='alignment-panel-button'
+                                text={t('Fit to model', lang)}
+                                onClick={() => getViewer()?.setDimensionBoxFittedToModel?.()}
+                            />
+                        </span>
+                        <span title={t('Box from Model Bounds', lang)} style={{ display: 'contents' }}>
+                            <Button
+                                class='alignment-panel-button'
+                                text={t('From bounds', lang)}
+                                onClick={() => getViewer()?.setDimensionBoxFromModelBounds?.()}
+                            />
+                        </span>
+                    </Container>
+                )}
+                <Container class='alignment-btn-row alignment-btn-row-spaced'>
+                    <span title={t('Fit to Screen', lang)} style={{ display: 'contents' }}>
+                        <Button
+                            class='alignment-panel-button'
+                            text={t('Fit to Screen', lang)}
+                            onClick={() => getViewer()?.frameScene?.()}
+                        />
+                    </span>
+                    <span title={t('Reset View', lang)} style={{ display: 'contents' }}>
+                        <Button
+                            class='alignment-panel-button'
+                            text={t('Reset View', lang)}
+                            onClick={() => getViewer()?.resetCameraView?.()}
+                        />
+                    </span>
+                </Container>
+                <Container class='alignment-btn-row alignment-btn-row-single alignment-btn-row-divider'>
+                    <Button
+                        class='alignment-panel-button'
+                        text={t('Reset Object', lang)}
+                        onClick={() => getViewer()?.resetObjectTransform?.()}
+                    />
+                </Container>
             </Container>
         );
     }

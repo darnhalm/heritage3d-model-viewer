@@ -46,14 +46,31 @@ export const Vector = (props: {
     label: string,
     value: VectorValue,
     dimensions: 2 | 3 | 4,
-    enabled?: boolean}) => {
+    precision?: number,
+    step?: number,
+    placeholder?: string[],
+    onChange?: (value: number[]) => void,
+    enabled?: boolean }) => {
+
+    const input = React.useRef<VectorInput>(null);
+    const onChangeRef = React.useRef(props.onChange);
+    onChangeRef.current = props.onChange;
 
     return <Container class='panel-option' enabled={props.enabled ?? true}>
         <PanelLabel text={props.label} />
-        <VectorInput class='panel-value'
+        <VectorInput ref={input}
+            class='panel-value'
             dimensions={props.dimensions}
             value={props.value}
-            precision={7} />
+            precision={props.precision ?? 7}
+            step={props.step}
+            placeholder={props.placeholder}
+            onChange={(value: unknown) => {
+                const element = input.current?.element as unknown as { _suppressChange?: boolean };
+                if (!element?._suppressChange && Array.isArray(value)) {
+                    onChangeRef.current?.(value.map(Number));
+                }
+            }} />
     </Container>;
 };
 

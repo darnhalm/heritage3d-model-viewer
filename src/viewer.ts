@@ -6943,6 +6943,49 @@ class Viewer {
     }
 
     /**
+     * Set the model's alignment position `[x, y, z]` and keep POIs synced.
+     *
+     * @param position - Target `[x, y, z]` position in scene units.
+     */
+    setModelPosition(position: [number, number, number]) {
+        if (!position.every(Number.isFinite)) return;
+        const cur = this.sceneTransform.position;
+        if (Math.abs(cur[0] - position[0]) < 1e-6 &&
+            Math.abs(cur[1] - position[1]) < 1e-6 &&
+            Math.abs(cur[2] - position[2]) < 1e-6) return;
+        const previousTransform = this.captureSceneContentTransform();
+        this.sceneTransform = { ...this.sceneTransform, position: [...position] };
+        this.setCenterScene(this.observer.get('centerScene'));
+        this.transformPoisBetween(previousTransform, this.captureSceneContentTransform());
+        this.publishAlignmentTransform();
+        this.renderNextFrame();
+    }
+
+    /**
+     * Set the model's Euler rotation `[rx, ry, rz]` in degrees and keep POIs synced.
+     *
+     * @param rotation - Target `[rx, ry, rz]` rotation in degrees.
+     */
+    setModelRotation(rotation: [number, number, number]) {
+        if (!rotation.every(Number.isFinite)) return;
+        const norm = (deg: number) => {
+            const n = ((deg + 180) % 360 + 360) % 360 - 180;
+            return n === -180 && deg > 0 ? 180 : n;
+        };
+        const nextRot: [number, number, number] = [norm(rotation[0]), norm(rotation[1]), norm(rotation[2])];
+        const cur = this.sceneTransform.rotation;
+        if (Math.abs(cur[0] - nextRot[0]) < 1e-4 &&
+            Math.abs(cur[1] - nextRot[1]) < 1e-4 &&
+            Math.abs(cur[2] - nextRot[2]) < 1e-4) return;
+        const previousTransform = this.captureSceneContentTransform();
+        this.sceneTransform = { ...this.sceneTransform, rotation: nextRot };
+        this.setCenterScene(this.observer.get('centerScene'));
+        this.transformPoisBetween(previousTransform, this.captureSceneContentTransform());
+        this.publishAlignmentTransform();
+        this.renderNextFrame();
+    }
+
+    /**
      * Set one axis of the model's alignment position and keep POIs synced.
      *
      * @param axis - Axis index: 0 = X, 1 = Y, 2 = Z.
