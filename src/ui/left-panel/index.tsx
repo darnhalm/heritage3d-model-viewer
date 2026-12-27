@@ -1297,6 +1297,8 @@ class SettingsPanel extends React.Component <{ observerData: ObserverData, setPr
     }
 }
 
+const ALIGNMENT_AXIS_PLACEHOLDERS = ['X', 'Y', 'Z'];
+
 class AlignmentPanel extends React.Component <{ observerData: ObserverData, setProperty: SetProperty, setAlignmentMode: (value: boolean) => void }> {
     shouldComponentUpdate(nextProps: Readonly<{ observerData: ObserverData; setProperty: SetProperty; setAlignmentMode: (value: boolean) => void }>): boolean {
         const keys = [
@@ -1321,8 +1323,10 @@ class AlignmentPanel extends React.Component <{ observerData: ObserverData, setP
         const target = debugData?.alignmentTarget ?? 'model';
         const gizmoMode = debugData?.alignmentGizmoMode ?? 'rotate';
         const helpersCount = Number(props.observerData.runtime?.helpersCount ?? 0);
-        const modelPos = props.observerData.runtime?.modelPosition ?? [0, 0, 0];
-        const modelRot = props.observerData.runtime?.modelRotation ?? [0, 0, 0];
+        const rawPos = props.observerData.runtime?.modelPosition;
+        const rawRot = props.observerData.runtime?.modelRotation;
+        const modelPos = Array.isArray(rawPos) && rawPos.length >= 3 ? rawPos : [0, 0, 0];
+        const modelRot = Array.isArray(rawRot) && rawRot.length >= 3 ? rawRot : [0, 0, 0];
 
         const targetOptions = [
             { v: 'model', t: t('Model', lang) },
@@ -1338,10 +1342,11 @@ class AlignmentPanel extends React.Component <{ observerData: ObserverData, setP
         ];
 
         const effectiveOperation = operationOptions.some(o => o.v === gizmoMode) ? gizmoMode : 'move';
+        const showRepresentations = representations.length > 1 && !(props.observerData.ui?.embed?.enabled && props.observerData.ui.embed.models === false);
 
         return (
             <Container id='alignment-panel' class='tab-panel'>
-                {representations.length > 1 && !(props.observerData.ui?.embed?.enabled && props.observerData.ui.embed.models === false) && (
+                {showRepresentations ? (
                     <Select
                         label={t('Representation', lang)}
                         type='string'
@@ -1357,7 +1362,7 @@ class AlignmentPanel extends React.Component <{ observerData: ObserverData, setP
                             }
                         }}
                     />
-                )}
+                ) : null}
                 <Select
                     label={t('Object', lang)}
                     type='string'
@@ -1387,37 +1392,37 @@ class AlignmentPanel extends React.Component <{ observerData: ObserverData, setP
                     enabled={operationOptions.length > 1}
                     setProperty={(value: string) => props.setProperty('debug.alignmentGizmoMode', value)}
                 />
-                {target === 'model' && (
-                    <>
-                        <Vector
-                            label={t('Position', lang)}
-                            dimensions={3}
-                            precision={2}
-                            step={0.1}
-                            placeholder={['X', 'Y', 'Z']}
-                            value={modelPos}
-                            onChange={(val) => {
-                                if (val.length >= 3) {
-                                    getViewer()?.setModelPosition?.([val[0], val[1], val[2]]);
-                                }
-                            }}
-                        />
-                        <Vector
-                            label={t('Rotation', lang)}
-                            dimensions={3}
-                            precision={1}
-                            step={1}
-                            placeholder={['X', 'Y', 'Z']}
-                            value={modelRot}
-                            onChange={(val) => {
-                                if (val.length >= 3) {
-                                    getViewer()?.setModelRotation?.([val[0], val[1], val[2]]);
-                                }
-                            }}
-                        />
-                    </>
-                )}
-                {target === 'model' && (
+                {target === 'model' ? (
+                    <Vector
+                        label={t('Position', lang)}
+                        dimensions={3}
+                        precision={2}
+                        step={0.1}
+                        placeholder={ALIGNMENT_AXIS_PLACEHOLDERS}
+                        value={modelPos}
+                        onChange={(val) => {
+                            if (val.length >= 3) {
+                                getViewer()?.setModelPosition?.([val[0], val[1], val[2]]);
+                            }
+                        }}
+                    />
+                ) : null}
+                {target === 'model' ? (
+                    <Vector
+                        label={t('Rotation', lang)}
+                        dimensions={3}
+                        precision={1}
+                        step={1}
+                        placeholder={ALIGNMENT_AXIS_PLACEHOLDERS}
+                        value={modelRot}
+                        onChange={(val) => {
+                            if (val.length >= 3) {
+                                getViewer()?.setModelRotation?.([val[0], val[1], val[2]]);
+                            }
+                        }}
+                    />
+                ) : null}
+                {target === 'model' ? (
                     <Container class='alignment-btn-row'>
                         <span title={t('Object to Center', lang)} style={{ display: 'contents' }}>
                             <Button
@@ -1434,8 +1439,8 @@ class AlignmentPanel extends React.Component <{ observerData: ObserverData, setP
                             />
                         </span>
                     </Container>
-                )}
-                {target === 'pivot' && (
+                ) : null}
+                {target === 'pivot' ? (
                     <Container class='alignment-btn-row'>
                         <span title={t('Pivot Point: Center to Object', lang)} style={{ display: 'contents' }}>
                             <Button
@@ -1452,8 +1457,8 @@ class AlignmentPanel extends React.Component <{ observerData: ObserverData, setP
                             />
                         </span>
                     </Container>
-                )}
-                {target === 'box' && (
+                ) : null}
+                {target === 'box' ? (
                     <Container class='alignment-btn-row'>
                         <span title={t('Fit Box to Model', lang)} style={{ display: 'contents' }}>
                             <Button
@@ -1470,7 +1475,7 @@ class AlignmentPanel extends React.Component <{ observerData: ObserverData, setP
                             />
                         </span>
                     </Container>
-                )}
+                ) : null}
                 <Container class='alignment-btn-row alignment-btn-row-spaced'>
                     <span title={t('Fit to Screen', lang)} style={{ display: 'contents' }}>
                         <Button
