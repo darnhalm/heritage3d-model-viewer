@@ -416,6 +416,8 @@ const observerData: ObserverData = {
         drawColor: '#ef4444',
         draftCount: 0,
         subTab: 'tours',
+        activeTour: '',
+        extraTours: [],
         timeline: {
             fps: 30
         }

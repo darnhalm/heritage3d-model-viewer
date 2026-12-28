@@ -6178,9 +6178,10 @@ class Viewer {
      * to a Geoscan Cloud / QGIS compatible `.geojson` file (`EPSG:4326`).
      *
      * @param kind - `'tour'` (`Тур.geojson`), `'vector'` (`Слой.geojson`), or `'all'` (`Разметка.geojson`).
+     * @param tourName - Optional tour name to export only that tour when `kind === 'tour'`.
      * @returns Number of exported features.
      */
-    exportPoiGeoJson(kind: 'tour' | 'vector' | 'all'): number {
+    exportPoiGeoJson(kind: 'tour' | 'vector' | 'all', tourName?: string): number {
         let pois: ExportablePoiEntry[] = [];
         try {
             const parsed = JSON.parse(String(this.observer.get('poi.list') ?? '[]'));
@@ -6188,10 +6189,15 @@ class Viewer {
         } catch {
             pois = [];
         }
+        const lang = this.observer.get('ui.language');
+        const defaultTour = lang === 'ru' ? 'Тур 1' : (lang === 'zh' ? '导览 1' : 'Tour 1');
+        const exportList = kind === 'tour' && tourName ?
+            pois.filter(p => !p.trigger && p.layerType !== 'vector' && !p.shape && (p.layer?.trim() || defaultTour) === tourName) :
+            pois;
         const sourceToWorld = this.tileManager ? this.tileManager.getSourceToWorldTransform64() : null;
         const localCoords = !!this.lastModelFile?.geoscanLocalCoordinates;
         const metersPerUnit = this.getMetersPerSceneUnit();
-        const geojson = exportPoisToGeoscanGeoJson(pois, kind, sourceToWorld, localCoords, metersPerUnit);
+        const geojson = exportPoisToGeoscanGeoJson(exportList, kind, sourceToWorld, localCoords, metersPerUnit);
         let count = 0;
         try {
             count = (JSON.parse(geojson).features ?? []).length;
@@ -6200,9 +6206,8 @@ class Viewer {
         }
         if (count === 0) return 0;
 
-        const lang = this.observer.get('ui.language');
         const basePrefix = kind === 'tour' ?
-            (lang === 'ru' ? 'Тур' : 'Tour') :
+            (tourName ? tourName.replace(/[^\p{L}\p{N}_-]+/gu, '_').slice(0, 40) : (lang === 'ru' ? 'Тур' : 'Tour')) :
             (kind === 'all' ?
                 (lang === 'ru' ? 'Разметка' : 'Markup') :
                 (lang === 'ru' ? 'Слой' : 'Layer'));
@@ -6256,17 +6261,44 @@ class Viewer {
             existing = [];
         }
         const combined = [...existing, ...entries];
-        let tourN = 0;
+        const lang = this.observer.get('ui.language');
+        const defaultTour = lang === 'ru' ? 'Тур 1' : (lang === 'zh' ? '导览 1' : 'Tour 1');
+        const tourCounts = new Map<string, number>();
         let vecN = 0;
         const renumbered = combined.map((p) => {
             if (p.trigger) return { ...p, number: 0 };
             if (p.layerType === 'vector' || !!p.shape) return { ...p, number: ++vecN };
-            return { ...p, number: ++tourN };
+            const tourKey = p.layer?.trim() || defaultTour;
+            const nextN = (tourCounts.get(tourKey) ?? 0) + 1;
+            tourCounts.set(tourKey, nextN);
+            return { ...p, number: nextN };
         });
         this.observer.set('poi.list', JSON.stringify(renumbered));
+        if (detectedType === 'tour') {
+            const firstImportedTour = entries.find(p => p.layerType !== 'vector' && !p.shape)?.layer?.trim();
+            if (firstImportedTour) {
+                this.observer.set('poi.activeTour', firstImportedTour);
+            }
+        }
         this.observer.set('poi.subTab', detectedType === 'vector' ? 'layers' : 'tours');
         this.renderNextFrame();
         return { count: entries.length, detectedType };
+    }
+
+    createPoiTour(name?: string): string {
+        return this.poiController?.createTour(name) ?? '';
+    }
+
+    setPoiTourVisibility(tourName: string, visible: boolean) {
+        this.poiController?.setTourVisibility(tourName, visible);
+    }
+
+    renamePoiTour(oldName: string, newName: string) {
+        this.poiController?.renameTour(oldName, newName);
+    }
+
+    removePoiTour(tourName: string) {
+        this.poiController?.removeTour(tourName);
     }
 
     setPoiLayerVisibility(layerName: string, visible: boolean) {
@@ -9023,13 +9055,24 @@ class Viewer {
             const added = imported.filter(point => !ids.has(point.id));
             if (!added.length) return;
             const combined = [...existing, ...added];
-            let tourN = 0;
+            const lang = this.observer.get('ui.language');
+            const defaultTour = lang === 'ru' ? 'Тур 1' : (lang === 'zh' ? '导览 1' : 'Tour 1');
+            const tourCounts = new Map<string, number>();
             let vecN = 0;
             this.observer.set('poi.list', JSON.stringify(combined.map((point: ExportablePoiEntry) => {
                 if (point.trigger) return { ...point, number: 0 };
                 if (point.layerType === 'vector' || !!point.shape) return { ...point, number: ++vecN };
-                return { ...point, number: ++tourN };
+                const tourKey = point.layer?.trim() || defaultTour;
+                const nextN = (tourCounts.get(tourKey) ?? 0) + 1;
+                tourCounts.set(tourKey, nextN);
+                return { ...point, number: nextN };
             })));
+            if (!String(this.observer.get('poi.activeTour') ?? '').trim()) {
+                const firstTourName = importedTour[0]?.layer?.trim();
+                if (firstTourName) {
+                    this.observer.set('poi.activeTour', firstTourName);
+                }
+            }
             this.renderNextFrame();
         })
         .catch((error) => {

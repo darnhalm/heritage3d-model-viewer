@@ -534,7 +534,7 @@ export function importGeoscanGeoJsonText(
                 visible: props.ac_visibility !== false,
                 duration: DEFAULT_POI_DURATION_SECONDS,
                 holdTime,
-                ...(isTourPoint ? { layerType: 'tour' as const } : { layer: layerName, layerType: 'vector' as const }),
+                ...(isTourPoint ? { layer: layerName, layerType: 'tour' as const } : { layer: layerName, layerType: 'vector' as const }),
                 ...(camera ? { camera } : {}),
                 position: point.toArray() as Triple,
                 normal: normal.toArray() as Triple

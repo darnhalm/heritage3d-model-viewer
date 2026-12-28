@@ -38,6 +38,9 @@ type PoiUiEntry = {
     duration?: number;
     holdTime?: number;
     trigger?: boolean;
+    layer?: string;
+    layerType?: 'tour' | 'vector';
+    shape?: unknown;
 };
 
 const rgbToCssColor = (color?: { r: number; g: number; b: number } | null) => {
@@ -276,9 +279,17 @@ class App extends React.Component<{ observer: Observer }> {
     private getPoiList(): PoiUiEntry[] {
         try {
             const parsed = JSON.parse(String(this.state?.poi?.list ?? '[]'));
-            // Тур-плеер показывает только обычные точки. Триггеры (привязаны к нотам)
-            // — отдельный тип, в тур/навигацию/слайдшоу не входят.
-            return Array.isArray(parsed) ? (parsed as PoiUiEntry[]).filter(p => !p.trigger) : [];
+            if (!Array.isArray(parsed)) return [];
+            // Тур-плеер показывает только обычные точки активного тура.
+            // Триггеры и векторные слои в тур/навигацию/слайдшоу не входят.
+            const tourEntries = (parsed as PoiUiEntry[]).filter(p => !p.trigger && p.layerType !== 'vector' && !p.shape);
+            if (tourEntries.length === 0) return [];
+            const lang = this.state?.ui?.language;
+            const defaultTour = lang === 'ru' ? 'Тур 1' : (lang === 'zh' ? '导览 1' : 'Tour 1');
+            const activeTour = String(this.state?.poi?.activeTour ?? '').trim() ||
+                (tourEntries[0].layer?.trim() || defaultTour);
+            const scoped = tourEntries.filter(p => (p.layer?.trim() || defaultTour) === activeTour);
+            return scoped.length > 0 ? scoped : tourEntries;
         } catch {
             return [];
         }

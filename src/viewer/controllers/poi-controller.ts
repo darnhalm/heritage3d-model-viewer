@@ -472,15 +472,42 @@ class PoiController {
         return lang === 'ru' ? 'Слой 1' : (lang === 'zh' ? '图层 1' : 'Layer 1');
     }
 
+    private getDefaultTourName(): string {
+        const lang = this.observer.get('ui.language');
+        return lang === 'ru' ? 'Тур 1' : (lang === 'zh' ? '导览 1' : 'Tour 1');
+    }
+
+    private getActiveTourName(list?: PoiEntry[]): string {
+        const explicit = String(this.observer.get('poi.activeTour') ?? '').trim();
+        if (explicit) return explicit;
+        const source = list ?? this.getPoiList();
+        const firstTour = source.find(p => !this.isVectorEntry(p));
+        if (firstTour?.layer?.trim()) return firstTour.layer.trim();
+        const extras = this.observer.get('poi.extraTours');
+        if (Array.isArray(extras) && typeof extras[0] === 'string' && extras[0].trim()) {
+            return extras[0].trim();
+        }
+        return this.getDefaultTourName();
+    }
+
+    private getExtraTours(): string[] {
+        const raw = this.observer.get('poi.extraTours');
+        return Array.isArray(raw) ? raw.filter((item): item is string => typeof item === 'string' && item.trim().length > 0) : [];
+    }
+
     private setPoiList(list: PoiEntry[]) {
-        // Тур нумеруется ТОЛЬКО по обычным точкам тура. Триггеры и векторные слои
-        // (линии/полигоны/метки слоя) не сбивают нумерацию и последовательность тура.
-        let tourN = 0;
+        // Каждый тур нумеруется отдельно (1, 2, 3…). Триггеры (0) и векторные слои
+        // (линии/полигоны/метки слоя) не сбивают нумерацию и последовательность туров.
+        const defaultTour = this.getDefaultTourName();
+        const tourCounts = new Map<string, number>();
         let vecN = 0;
         const renumbered = list.map((poi) => {
             if (poi.trigger) return { ...poi, number: 0 };
             if (this.isVectorEntry(poi)) return { ...poi, number: ++vecN };
-            return { ...poi, number: ++tourN };
+            const tourKey = poi.layer?.trim() || defaultTour;
+            const nextN = (tourCounts.get(tourKey) ?? 0) + 1;
+            tourCounts.set(tourKey, nextN);
+            return { ...poi, number: nextN };
         });
         const raw = JSON.stringify(renumbered);
         this.poiListCacheRaw = raw;
@@ -738,7 +765,11 @@ class PoiController {
     ): string {
         const list = this.getPoiList();
         const isVector = layerType === 'vector';
-        const nextNumber = list.filter(p => !p.trigger && (isVector ? this.isVectorEntry(p) : !this.isVectorEntry(p))).length + 1;
+        const activeTour = isVector ? '' : this.getActiveTourName(list);
+        const defaultTour = this.getDefaultTourName();
+        const nextNumber = isVector ?
+            list.filter(p => !p.trigger && this.isVectorEntry(p)).length + 1 :
+            list.filter(p => !p.trigger && !this.isVectorEntry(p) && (p.layer?.trim() || defaultTour) === activeTour).length + 1;
         const hex = /^#[0-9a-f]{6}$/i.test(color ?? '') ? color! : this.getDrawColor();
         const nextPoi: PoiEntry = {
             id: `poi-${Date.now()}-${nextNumber}`,
@@ -750,8 +781,11 @@ class PoiController {
             ...(!isVector && customCamera ? { camera: customCamera } : {}),
             position: [Number(point.x.toFixed(5)), Number(point.y.toFixed(5)), Number(point.z.toFixed(5))],
             normal: [Number(normal.x.toFixed(4)), Number(normal.y.toFixed(4)), Number(normal.z.toFixed(4))],
-            ...(isVector ? { layer: this.getDefaultVectorLayerName(), layerType: 'vector' as const } : { layerType: 'tour' as const })
+            ...(isVector ? { layer: this.getDefaultVectorLayerName(), layerType: 'vector' as const } : { layer: activeTour, layerType: 'tour' as const })
         };
+        if (!isVector) {
+            this.observer.set('poi.activeTour', activeTour);
+        }
         this.setActivePoi(nextPoi.id);
         this.setPoiList([...list, nextPoi]);
         return nextPoi.id;
@@ -763,7 +797,11 @@ class PoiController {
 
         const list = this.getPoiList();
         const isVectorTab = this.observer.get('poi.subTab') === 'layers';
-        const nextNumber = list.filter(p => !p.trigger && (isVectorTab ? this.isVectorEntry(p) : !this.isVectorEntry(p))).length + 1;
+        const activeTour = isVectorTab ? '' : this.getActiveTourName(list);
+        const defaultTour = this.getDefaultTourName();
+        const nextNumber = isVectorTab ?
+            list.filter(p => !p.trigger && this.isVectorEntry(p)).length + 1 :
+            list.filter(p => !p.trigger && !this.isVectorEntry(p) && (p.layer?.trim() || defaultTour) === activeTour).length + 1;
         const nextPoi: PoiEntry = {
             id: `poi-${Date.now()}-${nextNumber}`,
             number: nextNumber,
@@ -773,11 +811,85 @@ class PoiController {
             holdTime: DEFAULT_POI_HOLD_TIME_SECONDS,
             position: [placement.point.x, placement.point.y, placement.point.z],
             normal: [placement.normal.x, placement.normal.y, placement.normal.z],
-            ...(isVectorTab ? { layer: this.getDefaultVectorLayerName(), layerType: 'vector' as const } : { layerType: 'tour' as const })
+            ...(isVectorTab ? { layer: this.getDefaultVectorLayerName(), layerType: 'vector' as const } : { layer: activeTour, layerType: 'tour' as const })
         };
+        if (!isVectorTab) {
+            this.observer.set('poi.activeTour', activeTour);
+        }
         this.setActivePoi(nextPoi.id);
         this.setPoiList([...list, nextPoi]);
         return true;
+    }
+
+    createTour(customName?: string): string {
+        const lang = this.observer.get('ui.language');
+        const prefix = lang === 'ru' ? 'Тур' : (lang === 'zh' ? '导览' : 'Tour');
+        const defaultTour = this.getDefaultTourName();
+        const existingNames = new Set<string>(this.getExtraTours());
+        this.getPoiList().forEach((poi) => {
+            if (!this.isVectorEntry(poi)) {
+                existingNames.add(poi.layer?.trim() || defaultTour);
+            }
+        });
+        let name = String(customName ?? '').trim();
+        if (!name || existingNames.has(name)) {
+            let n = existingNames.size + 1;
+            while (existingNames.has(`${prefix} ${n}`)) n++;
+            name = `${prefix} ${n}`;
+        }
+        const extras = this.getExtraTours();
+        if (!extras.includes(name)) {
+            this.observer.set('poi.extraTours', [...extras, name]);
+        }
+        this.observer.set('poi.activeTour', name);
+        this.observer.set('poi.playing', false);
+        return name;
+    }
+
+    setTourVisibility(tourName: string, visible: boolean) {
+        const defaultTour = this.getDefaultTourName();
+        const updated = this.getPoiList().map((poi) => {
+            if (this.isVectorEntry(poi)) return poi;
+            const name = poi.layer?.trim() || defaultTour;
+            return name === tourName ? { ...poi, visible } : poi;
+        });
+        this.setPoiList(updated);
+    }
+
+    renameTour(oldName: string, newName: string) {
+        const trimmed = String(newName ?? '').trim().slice(0, POI_TITLE_MAX_LENGTH);
+        if (!trimmed || trimmed === oldName) return;
+        const defaultTour = this.getDefaultTourName();
+        const updated = this.getPoiList().map((poi) => {
+            if (this.isVectorEntry(poi)) return poi;
+            const name = poi.layer?.trim() || defaultTour;
+            return name === oldName ? { ...poi, layer: trimmed } : poi;
+        });
+        const extras = this.getExtraTours().map(item => (item === oldName ? trimmed : item));
+        const dedupedExtras = Array.from(new Set(extras));
+        this.observer.set('poi.extraTours', dedupedExtras);
+        if (this.observer.get('poi.activeTour') === oldName) {
+            this.observer.set('poi.activeTour', trimmed);
+        }
+        this.setPoiList(updated);
+    }
+
+    removeTour(tourName: string) {
+        const defaultTour = this.getDefaultTourName();
+        const updated = this.getPoiList().filter((poi) => {
+            if (this.isVectorEntry(poi)) return true;
+            const name = poi.layer?.trim() || defaultTour;
+            return name !== tourName;
+        });
+        const extras = this.getExtraTours().filter(item => item !== tourName);
+        this.observer.set('poi.extraTours', extras);
+        if (this.observer.get('poi.activeTour') === tourName) {
+            const firstRemaining = updated.find(p => !this.isVectorEntry(p));
+            const nextTour = firstRemaining ? (firstRemaining.layer?.trim() || defaultTour) : (extras[0] ?? '');
+            this.observer.set('poi.activeTour', nextTour);
+            this.observer.set('poi.playing', false);
+        }
+        this.setPoiList(updated);
     }
 
     setLayerVisibility(layerName: string, visible: boolean) {
@@ -1052,9 +1164,20 @@ class PoiController {
         const reordered = [...list];
         const target = reordered[targetIndex];
         const [moved] = reordered.splice(sourceIndex, 1);
-        const nextMoved = this.isVectorEntry(moved) && this.isVectorEntry(target) && moved.layer !== target.layer ?
-            { ...moved, layer: target.layer } :
-            moved;
+        const bothVector = this.isVectorEntry(moved) && this.isVectorEntry(target);
+        const bothTour = !this.isVectorEntry(moved) && !this.isVectorEntry(target);
+        const defaultTour = this.getDefaultTourName();
+        let nextMoved = moved;
+        if (bothVector && moved.layer !== target.layer) {
+            nextMoved = { ...moved, layer: target.layer };
+        } else if (bothTour) {
+            const targetTour = target.layer?.trim() || defaultTour;
+            const movedTour = moved.layer?.trim() || defaultTour;
+            if (movedTour !== targetTour) {
+                nextMoved = { ...moved, layer: targetTour };
+                this.observer.set('poi.activeTour', targetTour);
+            }
+        }
         reordered.splice(targetIndex, 0, nextMoved);
         this.setPoiList(reordered.map((poi, index) => ({
             ...poi,
@@ -1181,7 +1304,7 @@ class PoiController {
             marker.classList.toggle('poi-marker-pulse', pulseActive && (!this.pulsePoiId || this.pulsePoiId === poi.id));
 
             const screen = worldToScreen(new Vec3(poi.position[0], poi.position[1], poi.position[2]));
-            const visible = screen.z > 0 && (isVector ? poi.visible !== false : (editEnabled || poi.visible !== false));
+            const visible = screen.z > 0 && poi.visible !== false;
             this.poiScreenPositions.set(poi.id, { x: screen.x, y: screen.y, visible });
             marker.style.display = visible ? 'flex' : 'none';
             if (visible) {

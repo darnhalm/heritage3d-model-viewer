@@ -94,6 +94,7 @@ export function invertMat4x4Float64(m: SourceTransform): Float64Array | null {
 type Triple = [number, number, number];
 export type GeoscanTourPoint = {
     id: string;
+    layerName?: string;
     title: string;
     description: string;
     color: string;
@@ -313,6 +314,7 @@ const convertOrthoTourPoint = (
     return {
         id: `geoscan:${p.id}`,
         number: index,
+        ...(typeof p.layerName === 'string' && p.layerName.trim() ? { layer: p.layerName.trim() } : {}),
         title: typeof p.title === 'string' ? p.title.slice(0, 1024) : '',
         description: typeof p.description === 'string' ? p.description.slice(0, 16384) : '',
         color: typeof p.color === 'string' && /^#[0-9a-f]{6}$/i.test(p.color) ? p.color : '#ff0101',
@@ -367,6 +369,7 @@ export function convertGeoscanTour(input: unknown, sourceToWorld: SourceTransfor
         return [{
             id: `geoscan:${p.id}`,
             number: seen.size,
+            ...(typeof p.layerName === 'string' && p.layerName.trim() ? { layer: p.layerName.trim() } : {}),
             title: typeof p.title === 'string' ? p.title.slice(0, 1024) : '',
             description: typeof p.description === 'string' ? p.description.slice(0, 16384) : '',
             color: typeof p.color === 'string' && /^#[0-9a-f]{6}$/i.test(p.color) ? p.color : '#ff0101',

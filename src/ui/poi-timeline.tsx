@@ -13,6 +13,9 @@ type PoiTimelineEntry = {
     duration?: number;
     holdTime?: number;
     trigger?: boolean;
+    layer?: string;
+    layerType?: 'tour' | 'vector';
+    shape?: unknown;
     camera?: { position?: unknown; focus?: unknown; fov?: unknown };
 };
 type TimelineSegment = { poi: PoiTimelineEntry; start: number; arrival: number; end: number; duration: number; holdTime: number };
@@ -34,7 +37,12 @@ const parsePoiList = (raw: string): PoiTimelineEntry[] => {
     try {
         const parsed = JSON.parse(raw);
         return Array.isArray(parsed) ? parsed.filter((entry): entry is PoiTimelineEntry => (
-            !!entry && typeof entry === 'object' && typeof entry.id === 'string' && !entry.trigger
+            !!entry &&
+            typeof entry === 'object' &&
+            typeof entry.id === 'string' &&
+            !entry.trigger &&
+            entry.layerType !== 'vector' &&
+            !entry.shape
         )) : [];
     } catch {
         return [];
@@ -64,7 +72,20 @@ const PoiTimeline = ({ observerData, setProperty, onTogglePlay, onStop, onPrevio
     const scrubbingRef = useRef(false);
     const trackRef = useRef<HTMLDivElement>(null);
     const fps = normalizeTimelineFps(observerData.poi?.timeline?.fps);
-    const poiList = useMemo(() => parsePoiList(observerData.poi?.list ?? '[]'), [observerData.poi?.list]);
+    const allTourPois = useMemo(() => parsePoiList(observerData.poi?.list ?? '[]'), [observerData.poi?.list]);
+    const defaultTourName = lang === 'ru' ? 'Тур 1' : (lang === 'zh' ? '导览 1' : 'Tour 1');
+    const tourNames = useMemo(() => {
+        const names = new Set<string>();
+        allTourPois.forEach(p => names.add(p.layer?.trim() || defaultTourName));
+        return Array.from(names);
+    }, [allTourPois, defaultTourName]);
+    const activeTour = String(observerData.poi?.activeTour ?? '').trim() || tourNames[0] || defaultTourName;
+    const poiList = useMemo(() => {
+        if (allTourPois.length === 0) return [];
+        const scoped = allTourPois.filter(p => (p.layer?.trim() || defaultTourName) === activeTour);
+        return scoped.length > 0 ? scoped : allTourPois;
+    }, [allTourPois, activeTour, defaultTourName]);
+    const timelineTitle = tourNames.length > 1 ? `${t('POI timeline', lang)} · ${activeTour}` : t('POI timeline', lang);
     const segments = useMemo(() => {
         let cursor = 0;
         return poiList.map((poi): TimelineSegment => {
@@ -193,7 +214,7 @@ const PoiTimeline = ({ observerData, setProperty, onTogglePlay, onStop, onPrevio
 
     return <div id='poi-timeline-panel' aria-label={t('POI timeline', lang)}>
         <div className='poi-timeline-toolbar'>
-            <div className='poi-timeline-name'>{t('POI timeline', lang)}</div>
+            <div className='poi-timeline-name' title={timelineTitle}>{timelineTitle}</div>
             <div className='poi-timeline-transport'>
                 <button type='button' onClick={onPrevious} title={t('Previous POI', lang)} aria-label={t('Previous POI', lang)}><span className='material-symbols-outlined'>skip_previous</span></button>
                 <button type='button' onClick={onTogglePlay} title={playing ? t('Pause', lang) : t('Play', lang)} aria-label={playing ? t('Pause', lang) : t('Play', lang)}><span className='material-symbols-outlined'>{playing ? 'pause' : 'play_arrow'}</span></button>

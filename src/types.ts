@@ -412,6 +412,8 @@ export interface ObserverData {
         drawColor?: string,
         draftCount?: number,
         subTab?: 'tours' | 'layers',
+        activeTour?: string,
+        extraTours?: string[],
         playing?: boolean,
         /** Authoring frame rate used only to convert the POI timeline display. */
         timeline?: {
