@@ -28,8 +28,8 @@ type PoiBezierEditorArgs = {
     getPickRay: (x: number, y: number) => { origin: Vec3; direction: Vec3 };
     pickSurfaceSync: (x: number, y: number) => { point: Vec3; normal: Vec3; t: number } | null;
     worldToScreen: (point: Vec3) => Vec3;
-    onNodesChange: (nodes: PoiBezierNode[]) => void;
-    onClosePolygonDraft?: () => void;
+    onNodesChange: (nodes: PoiBezierNode[], committing: boolean) => void;
+    onFinishDraft?: () => void;
 };
 
 const roundPos = (v: Vec3): [number, number, number] => [
@@ -78,8 +78,10 @@ const intersectRayWithPlane = (
 
 /**
  * Screen-space SVG Bézier node & tangent-handle overlay for 3D & 2D vector markup.
- * Mirrors the anchor/handle editing UX from 2Dviewer's `SvgContourEditor` while operating
- * directly on 3D world-space cubic Bézier nodes projected via `worldToScreen`.
+ *
+ * Keeps rubber-band preview lines strictly in lightweight SVG DOM (zero CPU raycasting on
+ * `mousemove`) and throttles live drag updates to `requestAnimationFrame` so high-triangle
+ * 3D tilesets stay responsive at 60 FPS.
  */
 export class PoiBezierEditor {
     private canvas: HTMLCanvasElement;
@@ -92,9 +94,17 @@ export class PoiBezierEditor {
 
     private onNodesChange: PoiBezierEditorArgs['onNodesChange'];
 
-    private onClosePolygonDraft?: () => void;
+    private onFinishDraft?: () => void;
 
     private svg: SVGSVGElement | null = null;
+
+    private previewGroup: SVGGElement | null = null;
+
+    private contentGroup: SVGGElement | null = null;
+
+    private previewLine: SVGLineElement | null = null;
+
+    private closePreviewLine: SVGLineElement | null = null;
 
     private session: BezierEditorSession | null = null;
 
@@ -104,7 +114,19 @@ export class PoiBezierEditor {
 
     private dragMoved = false;
 
+    private pendingDragMove: { x: number; y: number; altKey: boolean } | null = null;
+
+    private dragRafId = 0;
+
     private lastClickInfo: { index: number; time: number } | null = null;
+
+    private hoverPos: { x: number; y: number } | null = null;
+
+    private lastAnchorScreen: { x: number; y: number } | null = null;
+
+    private firstAnchorScreen: { x: number; y: number } | null = null;
+
+    private lastRenderKey = '';
 
     private onWindowPointerMove: ((event: PointerEvent) => void) | null = null;
 
@@ -118,7 +140,7 @@ export class PoiBezierEditor {
         this.pickSurfaceSync = args.pickSurfaceSync;
         this.worldToScreen = args.worldToScreen;
         this.onNodesChange = args.onNodesChange;
-        this.onClosePolygonDraft = args.onClosePolygonDraft;
+        this.onFinishDraft = args.onFinishDraft;
         this.initSvg();
         this.bindEvents();
     }
@@ -132,30 +154,126 @@ export class PoiBezierEditor {
         return this.dragTarget !== null;
     }
 
+    /**
+     * Update the lightweight SVG rubber-band preview line while sketching (no CPU raycast).
+     *
+     * @param x - Cursor X in canvas CSS pixels.
+     * @param y - Cursor Y in canvas CSS pixels.
+     */
+    setHoverCursor(x: number, y: number) {
+        this.hoverPos = { x, y };
+        this.updatePreviewLines();
+    }
+
+    /** Hide the rubber-band preview line (e.g. when pointer leaves canvas or draft ends). */
+    clearHoverCursor() {
+        this.hoverPos = null;
+        this.updatePreviewLines();
+    }
+
     private initSvg() {
         const wrapper = this.canvas.parentElement;
         if (!wrapper) return;
         const svg = document.createElementNS(SVG_NS, 'svg');
         svg.setAttribute('class', 'poi-bezier-overlay');
         svg.style.display = 'none';
+
+        const previewGroup = document.createElementNS(SVG_NS, 'g');
+        previewGroup.setAttribute('class', 'poi-bezier-preview-layer');
+        const previewLine = document.createElementNS(SVG_NS, 'line');
+        previewLine.setAttribute('class', 'poi-bezier-preview');
+        previewLine.style.display = 'none';
+        const closePreviewLine = document.createElementNS(SVG_NS, 'line');
+        closePreviewLine.setAttribute('class', 'poi-bezier-preview close-preview');
+        closePreviewLine.style.display = 'none';
+        previewGroup.append(previewLine, closePreviewLine);
+
+        const contentGroup = document.createElementNS(SVG_NS, 'g');
+        contentGroup.setAttribute('class', 'poi-bezier-content');
+
+        svg.append(previewGroup, contentGroup);
         wrapper.appendChild(svg);
         this.svg = svg;
+        this.previewGroup = previewGroup;
+        this.contentGroup = contentGroup;
+        this.previewLine = previewLine;
+        this.closePreviewLine = closePreviewLine;
+    }
+
+    private updatePreviewLines() {
+        if (!this.previewLine || !this.closePreviewLine) return;
+        const active = !!(
+            this.session?.isDraft &&
+            this.hoverPos &&
+            this.lastAnchorScreen &&
+            !this.dragTarget
+        );
+        if (!active || !this.hoverPos || !this.lastAnchorScreen || !this.session) {
+            this.previewLine.style.display = 'none';
+            this.closePreviewLine.style.display = 'none';
+            return;
+        }
+
+        const color = this.session.color;
+        this.previewLine.style.display = '';
+        this.previewLine.style.stroke = color;
+        this.previewLine.setAttribute('x1', this.lastAnchorScreen.x.toFixed(1));
+        this.previewLine.setAttribute('y1', this.lastAnchorScreen.y.toFixed(1));
+        this.previewLine.setAttribute('x2', this.hoverPos.x.toFixed(1));
+        this.previewLine.setAttribute('y2', this.hoverPos.y.toFixed(1));
+
+        if (this.session.closed && this.session.nodes.length >= 2 && this.firstAnchorScreen) {
+            this.closePreviewLine.style.display = '';
+            this.closePreviewLine.style.stroke = color;
+            this.closePreviewLine.setAttribute('x1', this.hoverPos.x.toFixed(1));
+            this.closePreviewLine.setAttribute('y1', this.hoverPos.y.toFixed(1));
+            this.closePreviewLine.setAttribute('x2', this.firstAnchorScreen.x.toFixed(1));
+            this.closePreviewLine.setAttribute('y2', this.firstAnchorScreen.y.toFixed(1));
+        } else {
+            this.closePreviewLine.style.display = 'none';
+        }
     }
 
     private bindEvents() {
         this.onWindowPointerMove = (event: PointerEvent) => {
             if (!this.dragTarget || !this.session) return;
             const rect = this.canvas.getBoundingClientRect();
-            const x = event.clientX - rect.left;
-            const y = event.clientY - rect.top;
+            this.pendingDragMove = {
+                x: event.clientX - rect.left,
+                y: event.clientY - rect.top,
+                altKey: event.altKey
+            };
             this.dragMoved = true;
-            this.applyDrag(x, y, event.altKey);
             event.preventDefault();
+            if (!this.dragRafId) {
+                this.dragRafId = requestAnimationFrame(() => {
+                    this.dragRafId = 0;
+                    const move = this.pendingDragMove;
+                    this.pendingDragMove = null;
+                    if (move && this.dragTarget && this.session) {
+                        this.applyDrag(move.x, move.y, move.altKey);
+                    }
+                });
+            }
         };
 
         this.onWindowPointerUp = () => {
+            if (this.dragRafId) {
+                cancelAnimationFrame(this.dragRafId);
+                this.dragRafId = 0;
+            }
+            if (this.pendingDragMove && this.dragTarget && this.session) {
+                const move = this.pendingDragMove;
+                this.pendingDragMove = null;
+                this.applyDrag(move.x, move.y, move.altKey);
+            }
             if (!this.dragTarget) return;
+            const hadMove = this.dragMoved;
             this.dragTarget = null;
+            this.dragMoved = false;
+            if (hadMove && this.session) {
+                this.onNodesChange(cloneNodes(this.session.nodes), true);
+            }
         };
 
         this.onWindowKeyDown = (event: KeyboardEvent) => {
@@ -175,7 +293,7 @@ export class PoiBezierEditor {
             next.splice(this.selectedIndex, 1);
             this.selectedIndex = Math.min(this.selectedIndex, next.length - 1);
             this.session = { ...this.session, nodes: next };
-            this.onNodesChange(next);
+            this.onNodesChange(next, true);
         };
 
         window.addEventListener('pointermove', this.onWindowPointerMove);
@@ -185,6 +303,10 @@ export class PoiBezierEditor {
     }
 
     dispose() {
+        if (this.dragRafId) {
+            cancelAnimationFrame(this.dragRafId);
+            this.dragRafId = 0;
+        }
         if (this.onWindowPointerMove) {
             window.removeEventListener('pointermove', this.onWindowPointerMove);
             this.onWindowPointerMove = null;
@@ -200,6 +322,10 @@ export class PoiBezierEditor {
         }
         this.svg?.remove();
         this.svg = null;
+        this.previewGroup = null;
+        this.contentGroup = null;
+        this.previewLine = null;
+        this.closePreviewLine = null;
         this.session = null;
         this.dragTarget = null;
     }
@@ -254,7 +380,7 @@ export class PoiBezierEditor {
         }
 
         this.session = { ...this.session, nodes };
-        this.onNodesChange(nodes);
+        this.onNodesChange(nodes, false);
     }
 
     private toggleNodeSmooth(index: number) {
@@ -271,7 +397,7 @@ export class PoiBezierEditor {
             if (handles.cp2) node.cp2 = handles.cp2;
         }
         this.session = { ...this.session, nodes };
-        this.onNodesChange(nodes);
+        this.onNodesChange(nodes, true);
     }
 
     private insertMidpointNode(segmentIndex: number) {
@@ -291,7 +417,7 @@ export class PoiBezierEditor {
 
         let newNode: PoiBezierNode;
         if (a.cp2 || b.cp1) {
-            // Exact de Casteljau split at t = 0.5 so curve geometry stays identical!
+            // Exact de Casteljau split at t = 0.5 so curve geometry stays identical.
             const p1 = a.cp2 ? new Vec3(a.cp2) : p0.clone();
             const p2 = b.cp1 ? new Vec3(b.cp1) : p3.clone();
             const q0 = new Vec3().lerp(p0, p1, 0.5);
@@ -310,7 +436,6 @@ export class PoiBezierEditor {
             };
         } else {
             const mid = new Vec3().lerp(p0, p3, 0.5);
-            // Smooth midpoint by default when adding a vertex to bend a straight segment.
             const tangent = p3.clone().sub(p0);
             const tLen = tangent.length();
             newNode = {
@@ -327,7 +452,7 @@ export class PoiBezierEditor {
         nodes.splice(insertAt, 0, newNode);
         this.selectedIndex = insertAt;
         this.session = { ...this.session, nodes };
-        this.onNodesChange(nodes);
+        this.onNodesChange(nodes, true);
     }
 
     /**
@@ -336,13 +461,17 @@ export class PoiBezierEditor {
      * @param session - Active draft or selected shape session, or `null` to hide overlay.
      */
     sync(session: BezierEditorSession | null) {
-        if (!this.svg) return;
+        if (!this.svg || !this.contentGroup) return;
         if (!session || session.nodes.length === 0) {
             this.session = null;
             this.selectedIndex = null;
             this.dragTarget = null;
+            this.lastAnchorScreen = null;
+            this.firstAnchorScreen = null;
+            this.lastRenderKey = '';
             this.svg.style.display = 'none';
-            this.svg.textContent = '';
+            this.contentGroup.textContent = '';
+            this.updatePreviewLines();
             return;
         }
 
@@ -358,16 +487,56 @@ export class PoiBezierEditor {
         const rect = this.canvas.getBoundingClientRect();
         const w = Math.max(1, Math.round(rect.width));
         const h = Math.max(1, Math.round(rect.height));
-        this.svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
-        this.svg.style.display = 'block';
-        this.svg.textContent = '';
 
-        const frag = document.createDocumentFragment();
         const nodes = session.nodes;
         const n = nodes.length;
         const proj = nodes.map(node => this.worldToScreen(new Vec3(node.pos)));
+        const firstProj = proj[0];
+        const lastProj = proj[n - 1];
+        this.firstAnchorScreen = firstProj && firstProj.z > 0 ? { x: firstProj.x, y: firstProj.y } : null;
+        this.lastAnchorScreen = lastProj && lastProj.z > 0 ? { x: lastProj.x, y: lastProj.y } : null;
 
-        // 1. Midpoint insert handles (for saved shapes; skipped while actively sketching open drafts).
+        // Build compact signature to skip DOM rebuild when nothing moved on screen.
+        const sigParts: string[] = [
+            `${w}x${h}`,
+            session.key,
+            session.closed ? '1' : '0',
+            session.isDraft ? 'd' : 'e',
+            session.color,
+            String(this.selectedIndex ?? -1)
+        ];
+        const handleScreens: Array<{ cp1?: Vec3; cp2?: Vec3 }> = [];
+        for (let i = 0; i < n; i++) {
+            const p = proj[i];
+            sigParts.push(`${p.z > 0 ? `${p.x.toFixed(1)},${p.y.toFixed(1)}` : 'h'}`);
+            const hs: { cp1?: Vec3; cp2?: Vec3 } = {};
+            if (nodes[i].cp1) {
+                const s = this.worldToScreen(new Vec3(nodes[i].cp1));
+                hs.cp1 = s;
+                sigParts.push(s.z > 0 ? `${s.x.toFixed(1)},${s.y.toFixed(1)}` : 'h');
+            }
+            if (nodes[i].cp2) {
+                const s = this.worldToScreen(new Vec3(nodes[i].cp2));
+                hs.cp2 = s;
+                sigParts.push(s.z > 0 ? `${s.x.toFixed(1)},${s.y.toFixed(1)}` : 'h');
+            }
+            handleScreens.push(hs);
+        }
+        const renderKey = sigParts.join('|');
+
+        this.svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+        this.svg.style.display = 'block';
+        this.updatePreviewLines();
+
+        if (renderKey === this.lastRenderKey) {
+            return;
+        }
+        this.lastRenderKey = renderKey;
+        this.contentGroup.textContent = '';
+
+        const frag = document.createDocumentFragment();
+
+        // 1. Midpoint insert handles (for saved shapes; skipped while sketching open drafts).
         if (!session.isDraft && n >= 2) {
             const spanCount = session.closed ? n : n - 1;
             for (let i = 0; i < spanCount; i++) {
@@ -410,13 +579,11 @@ export class PoiBezierEditor {
         for (let i = 0; i < n; i++) {
             const anchorScreen = proj[i];
             if (anchorScreen.z <= 0) continue;
-            const node = nodes[i];
+            const hs = handleScreens[i];
 
             (['cp1', 'cp2'] as const).forEach((handleKey) => {
-                const tuple = node[handleKey];
-                if (!tuple) return;
-                const hScreen = this.worldToScreen(new Vec3(tuple));
-                if (hScreen.z <= 0) return;
+                const hScreen = hs[handleKey];
+                if (!hScreen || hScreen.z <= 0) return;
 
                 const line = document.createElementNS(SVG_NS, 'line');
                 line.setAttribute('class', 'poi-bezier-guide');
@@ -430,7 +597,7 @@ export class PoiBezierEditor {
                 knob.setAttribute('class', 'poi-bezier-handle');
                 knob.setAttribute('cx', hScreen.x.toFixed(1));
                 knob.setAttribute('cy', hScreen.y.toFixed(1));
-                knob.setAttribute('r', '4.5');
+                knob.setAttribute('r', '4');
                 knob.addEventListener('pointerdown', (event) => {
                     if (event.button !== 0) return;
                     event.stopPropagation();
@@ -449,6 +616,7 @@ export class PoiBezierEditor {
             if (s.z <= 0) continue;
             const isSelected = this.selectedIndex === i;
             const isFirstCloseTarget = session.isDraft && session.closed && i === 0 && n >= 3;
+            const isLastFinishTarget = session.isDraft && !session.closed && i === n - 1 && n >= 2;
             const isSmooth = !!(nodes[i].cp1 || nodes[i].cp2);
 
             const circle = document.createElementNS(SVG_NS, 'circle');
@@ -456,12 +624,13 @@ export class PoiBezierEditor {
                 'poi-bezier-anchor',
                 isSelected ? 'selected' : '',
                 isSmooth ? 'smooth' : 'corner',
-                isFirstCloseTarget ? 'close-target' : ''
+                isFirstCloseTarget ? 'close-target' : '',
+                isLastFinishTarget ? 'finish-target' : ''
             ].filter(Boolean).join(' ');
             circle.setAttribute('class', cls);
             circle.setAttribute('cx', s.x.toFixed(1));
             circle.setAttribute('cy', s.y.toFixed(1));
-            circle.setAttribute('r', isSelected || isFirstCloseTarget ? '6.5' : '5.5');
+            circle.setAttribute('r', isSelected || isFirstCloseTarget ? '6' : '5');
             circle.style.stroke = session.color;
             circle.addEventListener('pointerdown', (event) => {
                 if (event.button !== 0) return;
@@ -469,7 +638,14 @@ export class PoiBezierEditor {
                 event.preventDefault();
 
                 if (isFirstCloseTarget) {
-                    this.onClosePolygonDraft?.();
+                    this.onFinishDraft?.();
+                    return;
+                }
+
+                // Clicking the last placed node again while drawing a line finishes it (QGIS/Leaflet standard
+                // and catches the 2nd click of a double-click on the last vertex cleanly!).
+                if (isLastFinishTarget) {
+                    this.onFinishDraft?.();
                     return;
                 }
 
@@ -492,6 +668,6 @@ export class PoiBezierEditor {
             frag.appendChild(circle);
         }
 
-        this.svg.appendChild(frag);
+        this.contentGroup.appendChild(frag);
     }
 }

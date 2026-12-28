@@ -10283,8 +10283,7 @@ class Viewer {
         };
         this.orthoCanvas = new OrthoCanvas(this.canvas, this.camera, manager.orthoProfile,
             manager.getSourceToWorldTransform(), manager.bounds.center, () => this.renderNextFrame(),
-            () => this.cameraControls.enabled && !this.observer.get('measure.enabled') && !this.observer.get('fragment.selecting') &&
-                !(this.observer.get('poi.enabled') && this.observer.get('poi.drawTool') === 'stroke'),
+            () => this.cameraControls.enabled && !this.observer.get('measure.enabled') && !this.observer.get('fragment.selecting'),
             publishView);
         publishView();
         this.picker.planePick = (x, y) => this.orthoCanvas?.pick(x, y) ?? null;
@@ -13273,6 +13272,8 @@ class Viewer {
                     onExport: () => this.downloadTileDebugTrace(),
                     onScrub: (value) => {
                         const total = this.tileManager?.getRecordingDuration() ?? 0;
+                        this.tileReplayPlaying = false;
+                        this.tileReplayCursorValue = Math.max(0, Math.min(total, value));
                         this.observer.set('debug.tileReplay', value >= total ? -1 : value);
                     },
                     onRequestRender: () => this.renderNextFrame()

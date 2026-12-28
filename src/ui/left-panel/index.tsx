@@ -2086,9 +2086,7 @@ class LeftPanel extends React.Component<{ observerData: ObserverData, setPropert
         const poiSubTab: 'tours' | 'layers' = observerData?.poi?.subTab === 'layers' ? 'layers' : 'tours';
         const switchPoiSubTab = (next: 'tours' | 'layers') => {
             setProperty('poi.subTab', next);
-            if (next === 'tours') {
-                setProperty('poi.drawTool', 'pin');
-            }
+            setProperty('poi.drawTool', next === 'tours' ? 'pin' : 'none');
         };
 
         return (
@@ -2667,9 +2665,11 @@ class LeftPanel extends React.Component<{ observerData: ObserverData, setPropert
 
                         const drawTool: PoiDrawTool = subTab === 'tours' ?
                             'pin' :
-                            (observerData?.poi?.drawTool === 'stroke' || observerData?.poi?.drawTool === 'polygon' ?
+                            (observerData?.poi?.drawTool === 'pin' ||
+                             observerData?.poi?.drawTool === 'stroke' ||
+                             observerData?.poi?.drawTool === 'polygon' ?
                                 observerData.poi.drawTool :
-                                'pin');
+                                'none');
                         const curveMode: 'linear' | 'bezier' = observerData?.poi?.curveMode === 'linear' ? 'linear' : 'bezier';
                         const draftCount = Number(observerData?.poi?.draftCount ?? 0);
                         const toolHint = subTab === 'tours' ?
@@ -2678,7 +2678,9 @@ class LeftPanel extends React.Component<{ observerData: ObserverData, setPropert
                                 t('Click points to draw a line. Double-click or press Enter to finish.', lang) :
                                 (drawTool === 'polygon' ?
                                     t('Click points to outline an area. Double-click or press Enter to close.', lang) :
-                                    t('Click on the model surface to place a layer point.', lang)));
+                                    (drawTool === 'pin' ?
+                                        t('Click on the model surface to place a layer point.', lang) :
+                                        t('Select a tool above or click a shape to edit nodes.', lang))));
                         const defaultLayerName = lang === 'ru' ? 'Слой 1' : (lang === 'zh' ? '图层 1' : 'Layer 1');
                         const vectorGroups = new Map<string, PoiItem[]>();
                         vectorPois.forEach((item) => {
@@ -2717,7 +2719,7 @@ class LeftPanel extends React.Component<{ observerData: ObserverData, setPropert
                                                     key={item.id}
                                                     type='button'
                                                     className={`poi-markup-tool-btn${drawTool === item.id ? ' active' : ''}`}
-                                                    onClick={() => setProperty('poi.drawTool', item.id)}
+                                                    onClick={() => setProperty('poi.drawTool', drawTool === item.id ? 'none' : item.id)}
                                                 >
                                                     <span className='poi-markup-tool-icon'>{renderLayerGeometryIcon(item.id, 14)}</span>
                                                     <span>{item.label}</span>
@@ -2731,14 +2733,25 @@ class LeftPanel extends React.Component<{ observerData: ObserverData, setPropert
                                                     className={`poi-curve-mode-btn${curveMode === 'linear' ? ' active' : ''}`}
                                                     onClick={() => setProperty('poi.curveMode', 'linear')}
                                                 >
-                                                    {t('Straight', lang)}
+                                                    <svg width='13' height='13' viewBox='0 0 16 16' fill='none' aria-hidden='true'>
+                                                        <path d='M2.5 12.5L6.5 4.5L10.5 10.5L13.5 3.5' stroke='currentColor' strokeWidth='1.6' strokeLinecap='round' strokeLinejoin='round' />
+                                                        <circle cx='2.5' cy='12.5' r='1.5' fill='currentColor' />
+                                                        <circle cx='6.5' cy='4.5' r='1.5' fill='currentColor' />
+                                                        <circle cx='13.5' cy='3.5' r='1.5' fill='currentColor' />
+                                                    </svg>
+                                                    <span>{t('Straight', lang)}</span>
                                                 </button>
                                                 <button
                                                     type='button'
                                                     className={`poi-curve-mode-btn${curveMode === 'bezier' ? ' active' : ''}`}
                                                     onClick={() => setProperty('poi.curveMode', 'bezier')}
                                                 >
-                                                    {t('Bezier', lang)}
+                                                    <svg width='13' height='13' viewBox='0 0 16 16' fill='none' aria-hidden='true'>
+                                                        <path d='M2.5 12.5C2.5 5 13.5 11 13.5 3.5' stroke='currentColor' strokeWidth='1.6' strokeLinecap='round' />
+                                                        <circle cx='2.5' cy='12.5' r='1.5' fill='currentColor' />
+                                                        <circle cx='13.5' cy='3.5' r='1.5' fill='currentColor' />
+                                                    </svg>
+                                                    <span>{t('Bezier', lang)}</span>
                                                 </button>
                                             </div>
                                         )}

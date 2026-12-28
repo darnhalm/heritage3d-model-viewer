@@ -1,6 +1,6 @@
 import { Color, Vec3 } from 'playcanvas';
 
-export type PoiDrawTool = 'pin' | 'point' | 'stroke' | 'polygon';
+export type PoiDrawTool = 'none' | 'pin' | 'point' | 'stroke' | 'polygon';
 
 export type PoiCurveMode = 'linear' | 'bezier';
 

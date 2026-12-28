@@ -408,7 +408,7 @@ export interface ObserverData {
         enabled: boolean,
         activeId?: string,
         list: string,
-        drawTool?: 'pin' | 'stroke' | 'polygon',
+        drawTool?: 'none' | 'pin' | 'stroke' | 'polygon',
         curveMode?: 'linear' | 'bezier',
         drawColor?: string,
         draftCount?: number,

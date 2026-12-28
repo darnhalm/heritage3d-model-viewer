@@ -308,9 +308,11 @@ class TileReplayTimeline {
 
         let scrubbing = false;
         const setFromEvent = (event: PointerEvent) => {
+            const rect = area.getBoundingClientRect();
             const width = area.clientWidth - PADDING * 2;
+            const localX = event.clientX - rect.left;
             const value = Math.max(0, Math.min(this.duration,
-                (event.offsetX - PADDING) / Math.max(1, width) * this.duration));
+                (localX - PADDING) / Math.max(1, width) * this.duration));
             callbacks.onScrub(value);
         };
         area.addEventListener('pointerdown', (event: PointerEvent) => {
