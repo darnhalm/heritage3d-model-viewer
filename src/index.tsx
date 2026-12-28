@@ -413,6 +413,7 @@ const observerData: ObserverData = {
         activeId: '',
         list: '[]',
         drawTool: 'pin',
+        curveMode: 'bezier',
         drawColor: '#ef4444',
         draftCount: 0,
         subTab: 'tours',

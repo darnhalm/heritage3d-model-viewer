@@ -2670,11 +2670,12 @@ class LeftPanel extends React.Component<{ observerData: ObserverData, setPropert
                             (observerData?.poi?.drawTool === 'stroke' || observerData?.poi?.drawTool === 'polygon' ?
                                 observerData.poi.drawTool :
                                 'pin');
+                        const curveMode: 'linear' | 'bezier' = observerData?.poi?.curveMode === 'linear' ? 'linear' : 'bezier';
                         const draftCount = Number(observerData?.poi?.draftCount ?? 0);
                         const toolHint = subTab === 'tours' ?
                             t('Click on the model surface to place a POI.', lang) :
                             (drawTool === 'stroke' ?
-                                t('Hold left mouse button and draw a contour on the surface.', lang) :
+                                t('Click points to draw a line. Double-click or press Enter to finish.', lang) :
                                 (drawTool === 'polygon' ?
                                     t('Click points to outline an area. Double-click or press Enter to close.', lang) :
                                     t('Click on the model surface to place a layer point.', lang)));
@@ -2723,15 +2724,33 @@ class LeftPanel extends React.Component<{ observerData: ObserverData, setPropert
                                                 </button>
                                             ))}
                                         </div>
-                                        {drawTool === 'polygon' && draftCount > 0 && (
+                                        {(drawTool === 'stroke' || drawTool === 'polygon') && (
+                                            <div className='poi-curve-mode-row'>
+                                                <button
+                                                    type='button'
+                                                    className={`poi-curve-mode-btn${curveMode === 'linear' ? ' active' : ''}`}
+                                                    onClick={() => setProperty('poi.curveMode', 'linear')}
+                                                >
+                                                    {t('Straight', lang)}
+                                                </button>
+                                                <button
+                                                    type='button'
+                                                    className={`poi-curve-mode-btn${curveMode === 'bezier' ? ' active' : ''}`}
+                                                    onClick={() => setProperty('poi.curveMode', 'bezier')}
+                                                >
+                                                    {t('Bezier', lang)}
+                                                </button>
+                                            </div>
+                                        )}
+                                        {(drawTool === 'polygon' || drawTool === 'stroke') && draftCount > 0 && (
                                             <div className='poi-markup-draft-actions'>
-                                                {draftCount >= 3 && (
+                                                {((drawTool === 'polygon' && draftCount >= 3) || (drawTool === 'stroke' && draftCount >= 2)) && (
                                                     <button
                                                         type='button'
                                                         className='poi-markup-action-btn primary'
                                                         onClick={() => getViewer()?.finishPoiShape?.()}
                                                     >
-                                                        {t('Close Area', lang)} ({draftCount})
+                                                        {drawTool === 'polygon' ? t('Close Area', lang) : t('Finish Line', lang)} ({draftCount})
                                                     </button>
                                                 )}
                                                 <button

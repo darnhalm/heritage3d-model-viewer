@@ -11,7 +11,7 @@ import {
     type SourceTransform
 } from './geoscan-tour';
 import { DEFAULT_POI_DURATION_SECONDS, DEFAULT_POI_HOLD_TIME_SECONDS } from './poi-defaults';
-import { computeShapeAnchor, computeShapeMetrics, type PoiShape } from './poi-shape';
+import { computeShapeAnchor, computeShapeMetrics, type PoiBezierNode, type PoiShape } from './poi-shape';
 
 const WGS84_A = 6378137;
 const WGS84_E2 = 6.6943799901413165e-3;
@@ -285,6 +285,18 @@ export function exportPoisToGeoscanGeoJson(
             const worldPts = poi.shape.points.map(p => new Vec3(p[0], p[1], p[2]));
             const geoPts = worldPts.map(p => ecefToGeodetic(worldToEcefPoint(p, worldToSource, localCoordinates)));
             const metrics = computeShapeMetrics(poi.shape.kind, poi.shape.points, metersPerUnit);
+            const h3dBezier = poi.shape.bezier && poi.shape.bezier.length >= (poi.shape.kind === 'polygon' ? 3 : 2) ? {
+                nodes: poi.shape.bezier.map((node) => {
+                    const posGeo = ecefToGeodetic(worldToEcefPoint(new Vec3(node.pos[0], node.pos[1], node.pos[2]), worldToSource, localCoordinates));
+                    const cp1Geo = node.cp1 ? ecefToGeodetic(worldToEcefPoint(new Vec3(node.cp1[0], node.cp1[1], node.cp1[2]), worldToSource, localCoordinates)) : undefined;
+                    const cp2Geo = node.cp2 ? ecefToGeodetic(worldToEcefPoint(new Vec3(node.cp2[0], node.cp2[1], node.cp2[2]), worldToSource, localCoordinates)) : undefined;
+                    return {
+                        pos: posGeo,
+                        ...(cp1Geo ? { cp1: cp1Geo } : {}),
+                        ...(cp2Geo ? { cp2: cp2Geo } : {})
+                    };
+                })
+            } : undefined;
 
             if (poi.shape.kind === 'polygon' && geoPts.length >= 3) {
                 const ring = [...geoPts, geoPts[0]];
@@ -302,7 +314,8 @@ export function exportPoisToGeoscanGeoJson(
                         ac_area2d_square_meters: area,
                         ac_area_square_meters: area,
                         ac_perimeter2d_meters: perim,
-                        ac_perimeter3d_meters: perim
+                        ac_perimeter3d_meters: perim,
+                        ...(h3dBezier ? { h3d_bezier: h3dBezier } : {})
                     }
                 });
                 continue;
@@ -327,7 +340,8 @@ export function exportPoisToGeoscanGeoJson(
                     ac_length_meters: len3d,
                     ac_horizontal_length_meters: Number(horizLen.toFixed(3)),
                     ac_elevation_difference_meters: elevDiff,
-                    ac_slope_percents: slope
+                    ac_slope_percents: slope,
+                    ...(h3dBezier ? { h3d_bezier: h3dBezier } : {})
                 }
             });
             continue;
@@ -414,6 +428,27 @@ export function importGeoscanGeoJsonText(
     let tourCount = 0;
     let vectorCount = 0;
 
+    const parseImportedBezier = (props: Record<string, unknown>, minNodes: number): PoiBezierNode[] | undefined => {
+        const raw = (props.h3d_bezier as { nodes?: unknown } | undefined)?.nodes;
+        if (!Array.isArray(raw) || raw.length < minNodes) return undefined;
+        const nodes: PoiBezierNode[] = [];
+        for (const item of raw) {
+            if (!item || typeof item !== 'object') continue;
+            const rec = item as Record<string, unknown>;
+            if (!isTriple(rec.pos)) continue;
+            const anchor = wgs84ToWorld(rec.pos, sourceToWorld, localCoordinates, ortho);
+            const cp1 = isTriple(rec.cp1) ? wgs84ToWorld(rec.cp1, sourceToWorld, localCoordinates, ortho).point.toArray() as Triple : undefined;
+            const cp2 = isTriple(rec.cp2) ? wgs84ToWorld(rec.cp2, sourceToWorld, localCoordinates, ortho).point.toArray() as Triple : undefined;
+            nodes.push({
+                pos: anchor.point.toArray() as Triple,
+                normal: anchor.normal.toArray() as Triple,
+                ...(cp1 ? { cp1 } : {}),
+                ...(cp2 ? { cp2 } : {})
+            });
+        }
+        return nodes.length >= minNodes ? nodes : undefined;
+    };
+
     const pushPolygon = (ringCoords: unknown[], idx: number, props: Record<string, unknown>) => {
         const valid = ringCoords.filter(isTriple);
         const converted = valid.map(c => wgs84ToWorld(c, sourceToWorld, localCoordinates, ortho));
@@ -431,6 +466,7 @@ export function importGeoscanGeoJsonText(
             props.ac_area_square_meters : computed.areaM2;
         const lengthM = typeof props.ac_perimeter3d_meters === 'number' && Number.isFinite(props.ac_perimeter3d_meters) ?
             props.ac_perimeter3d_meters : computed.lengthM;
+        const bezier = parseImportedBezier(props, 3);
         entries.push({
             id: `geojson-${stamp}-${entries.length + 1}`,
             number: entries.length + 1,
@@ -448,6 +484,7 @@ export function importGeoscanGeoJsonText(
                 kind: 'polygon',
                 points: pointTuples,
                 normals: normalTuples,
+                ...(bezier ? { bezier } : {}),
                 lengthM,
                 areaM2
             }
@@ -470,6 +507,7 @@ export function importGeoscanGeoJsonText(
         const anchor = computeShapeAnchor(pointTuples, normalTuples);
         const lengthM = typeof props.ac_length_meters === 'number' && Number.isFinite(props.ac_length_meters) ?
             props.ac_length_meters : computed.lengthM;
+        const bezier = parseImportedBezier(props, 2);
         entries.push({
             id: `geojson-${stamp}-${entries.length + 1}`,
             number: entries.length + 1,
@@ -487,6 +525,7 @@ export function importGeoscanGeoJsonText(
                 kind: 'stroke',
                 points: pointTuples,
                 normals: normalTuples,
+                ...(bezier ? { bezier } : {}),
                 lengthM
             }
         });

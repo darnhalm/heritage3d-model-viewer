@@ -2,12 +2,27 @@ import { Color, Vec3 } from 'playcanvas';
 
 export type PoiDrawTool = 'pin' | 'point' | 'stroke' | 'polygon';
 
+export type PoiCurveMode = 'linear' | 'bezier';
+
+export type PoiBezierNode = {
+    /** World-space anchor position `[x, y, z]`. */
+    pos: [number, number, number];
+    /** Outward surface normal `[nx, ny, nz]` at this anchor. */
+    normal: [number, number, number];
+    /** Incoming cubic Bézier control handle in world coordinates. */
+    cp1?: [number, number, number];
+    /** Outgoing cubic Bézier control handle in world coordinates. */
+    cp2?: [number, number, number];
+};
+
 export type PoiShape = {
     kind: 'stroke' | 'polygon';
-    /** Ordered 3D surface vertices in world coordinates. */
+    /** Ordered 3D surface vertices in world coordinates (tessellated for render & GeoJSON). */
     points: [number, number, number][];
     /** Optional per-point outward surface normals for clean ribbon lifting. */
     normals?: [number, number, number][];
+    /** Optional cubic Bézier control nodes used for interactive curve editing. */
+    bezier?: PoiBezierNode[];
     /** Computed polyline length or polygon perimeter in calibrated scene meters. */
     lengthM?: number;
     /** Computed closed polygon area in calibrated m². */
@@ -31,6 +46,70 @@ export const POI_MARKUP_COLORS: readonly PoiColorPreset[] = [
 ];
 
 export const DEFAULT_MARKUP_COLOR = '#ef4444';
+
+const parseTripleTuple = (raw: unknown): [number, number, number] | null => {
+    if (!Array.isArray(raw) || raw.length < 3) return null;
+    const x = Number(raw[0]);
+    const y = Number(raw[1]);
+    const z = Number(raw[2]);
+    return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z) ? [x, y, z] : null;
+};
+
+const roundPos = (v: Vec3): [number, number, number] => [
+    Number(v.x.toFixed(5)),
+    Number(v.y.toFixed(5)),
+    Number(v.z.toFixed(5))
+];
+
+const roundNorm = (v: Vec3): [number, number, number] => [
+    Number(v.x.toFixed(4)),
+    Number(v.y.toFixed(4)),
+    Number(v.z.toFixed(4))
+];
+
+const pointSegmentDistSq = (p: Vec3, a: Vec3, b: Vec3): number => {
+    const abx = b.x - a.x;
+    const aby = b.y - a.y;
+    const abz = b.z - a.z;
+    const apx = p.x - a.x;
+    const apy = p.y - a.y;
+    const apz = p.z - a.z;
+    const lenSq = abx * abx + aby * aby + abz * abz;
+    if (lenSq < 1e-12) return apx * apx + apy * apy + apz * apz;
+    const t = Math.max(0, Math.min(1, (apx * abx + apy * aby + apz * abz) / lenSq));
+    const dx = apx - abx * t;
+    const dy = apy - aby * t;
+    const dz = apz - abz * t;
+    return dx * dx + dy * dy + dz * dz;
+};
+
+/**
+ * Validate and normalize an array of 3D cubic Bézier control nodes.
+ *
+ * @param raw - Untrusted parsed `bezier` array.
+ * @param minNodes - Minimum required anchor nodes (`2` for line, `3` for polygon).
+ * @returns Sanitized `PoiBezierNode[]`, or `undefined` if missing or invalid.
+ */
+export const parseBezierNodes = (raw: unknown, minNodes = 2): PoiBezierNode[] | undefined => {
+    if (!Array.isArray(raw) || raw.length < minNodes) return undefined;
+    const out: PoiBezierNode[] = [];
+    for (const item of raw) {
+        if (!item || typeof item !== 'object') continue;
+        const rec = item as Record<string, unknown>;
+        const pos = parseTripleTuple(rec.pos);
+        if (!pos) continue;
+        const normal = parseTripleTuple(rec.normal) ?? [0, 1, 0];
+        const cp1 = parseTripleTuple(rec.cp1) ?? undefined;
+        const cp2 = parseTripleTuple(rec.cp2) ?? undefined;
+        out.push({
+            pos,
+            normal,
+            ...(cp1 ? { cp1 } : {}),
+            ...(cp2 ? { cp2 } : {})
+        });
+    }
+    return out.length >= minNodes ? out : undefined;
+};
 
 /**
  * Validate and normalize a raw `shape` object parsed from `poi.list` JSON.
@@ -75,14 +154,242 @@ export const parsePoiShape = (raw: unknown): PoiShape | null => {
 
     const lengthM = typeof obj.lengthM === 'number' && Number.isFinite(obj.lengthM) && obj.lengthM >= 0 ? obj.lengthM : undefined;
     const areaM2 = typeof obj.areaM2 === 'number' && Number.isFinite(obj.areaM2) && obj.areaM2 >= 0 ? obj.areaM2 : undefined;
+    const bezier = parseBezierNodes(obj.bezier, kind === 'polygon' ? 3 : 2);
 
     return {
         kind,
         points,
         ...(normals ? { normals } : {}),
+        ...(bezier ? { bezier } : {}),
         ...(lengthM !== undefined ? { lengthM } : {}),
         ...(areaM2 !== undefined ? { areaM2 } : {})
     };
+};
+
+/**
+ * Convert an existing linear `PoiShape` (without stored Bézier handles) into editable
+ * anchor nodes so legacy and imported Geoscan polygons/lines can be edited directly.
+ *
+ * @param shape - Existing shape.
+ * @returns Editable `PoiBezierNode[]`.
+ */
+export const bezierNodesFromShape = (shape: PoiShape): PoiBezierNode[] => {
+    if (shape.bezier && shape.bezier.length >= (shape.kind === 'polygon' ? 3 : 2)) {
+        return shape.bezier.map(node => ({
+            pos: [...node.pos] as [number, number, number],
+            normal: [...node.normal] as [number, number, number],
+            ...(node.cp1 ? { cp1: [...node.cp1] as [number, number, number] } : {}),
+            ...(node.cp2 ? { cp2: [...node.cp2] as [number, number, number] } : {})
+        }));
+    }
+    return shape.points.map((pt, idx) => ({
+        pos: [...pt] as [number, number, number],
+        normal: shape.normals?.[idx] ? ([...shape.normals[idx]] as [number, number, number]) : [0, 1, 0]
+    }));
+};
+
+/**
+ * Project a world-space offset vector onto the tangent plane perpendicular to `normal`.
+ *
+ * @param offset - Displacement vector from anchor.
+ * @param normal - Unit surface normal at anchor.
+ * @returns Tangent-projected displacement vector.
+ */
+const projectOntoTangentPlane = (offset: Vec3, normal: Vec3): Vec3 => {
+    const nLenSq = normal.lengthSq();
+    if (nLenSq < 1e-8) return offset.clone();
+    const n = normal.clone().mulScalar(1 / Math.sqrt(nLenSq));
+    return offset.clone().addScaled(n, -offset.dot(n));
+};
+
+/**
+ * Compute smooth Catmull-Rom-style symmetric cubic Bézier handles for a node given its
+ * neighbors, projected cleanly onto the node's local surface tangent plane.
+ *
+ * @param nodes - Control node array.
+ * @param index - Target node index.
+ * @param closed - Whether the contour is a closed polygon.
+ * @param tension - Handle length factor (`0.28` yields natural smooth arcs).
+ * @returns `{ cp1, cp2 }` world positions (or partial at open polyline endpoints).
+ */
+export const computeSmoothNodeHandles = (
+    nodes: PoiBezierNode[],
+    index: number,
+    closed: boolean,
+    tension = 0.28
+): { cp1?: [number, number, number]; cp2?: [number, number, number] } => {
+    const n = nodes.length;
+    if (n < 2 || index < 0 || index >= n) return {};
+    const curr = new Vec3(nodes[index].pos);
+    const norm = new Vec3(nodes[index].normal);
+    const hasPrev = closed || index > 0;
+    const hasNext = closed || index < n - 1;
+    const prev = hasPrev ? new Vec3(nodes[(index - 1 + n) % n].pos) : null;
+    const next = hasNext ? new Vec3(nodes[(index + 1) % n].pos) : null;
+
+    if (prev && next) {
+        const rawTangent = next.clone().sub(prev);
+        const tangent = projectOntoTangentPlane(rawTangent, norm);
+        if (tangent.lengthSq() < 1e-10) return {};
+        tangent.normalize();
+        const dPrev = curr.distance(prev);
+        const dNext = curr.distance(next);
+        const cp1 = curr.clone().addScaled(tangent, -dPrev * tension);
+        const cp2 = curr.clone().addScaled(tangent, dNext * tension);
+        return { cp1: roundPos(cp1), cp2: roundPos(cp2) };
+    }
+    if (next) {
+        const dir = projectOntoTangentPlane(next.clone().sub(curr), norm);
+        return { cp2: roundPos(curr.clone().addScaled(dir, tension)) };
+    }
+    if (prev) {
+        const dir = projectOntoTangentPlane(prev.clone().sub(curr), norm);
+        return { cp1: roundPos(curr.clone().addScaled(dir, tension)) };
+    }
+    return {};
+};
+
+/**
+ * Evaluate a 3D cubic Bézier curve at parameter `t` in `[0, 1]`.
+ *
+ * @param p0 - Start anchor.
+ * @param p1 - Outgoing control handle from `p0`.
+ * @param p2 - Incoming control handle to `p3`.
+ * @param p3 - End anchor.
+ * @param t - Parameter `[0, 1]`.
+ * @returns Evaluated 3D world point.
+ */
+export const evaluateCubicBezier3d = (p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t: number): Vec3 => {
+    const u = 1 - t;
+    const tt = t * t;
+    const uu = u * u;
+    const uuu = uu * u;
+    const ttt = tt * t;
+    return new Vec3(
+        uuu * p0.x + 3 * uu * t * p1.x + 3 * u * tt * p2.x + ttt * p3.x,
+        uuu * p0.y + 3 * uu * t * p1.y + 3 * u * tt * p2.y + ttt * p3.y,
+        uuu * p0.z + 3 * uu * t * p1.z + 3 * u * tt * p2.z + ttt * p3.z
+    );
+};
+
+export type BezierDrapeFn = (point: Vec3, normal: Vec3) => { point: Vec3; normal: Vec3 } | null;
+
+/**
+ * Adaptively tessellate 3D cubic Bézier control nodes into linear 3D surface vertices
+ * suitable for PlayCanvas ribbon rendering and Geoscan Cloud / QGIS GeoJSON export.
+ *
+ * Straight segments (no control handles) emit 1 segment with zero redundant vertices;
+ * curved spans subdivide adaptively via de Casteljau flatness criteria (up to 16 spans)
+ * and optionally drape intermediate samples onto the 3D mesh/tiles.
+ *
+ * @param nodes - Ordered Bézier control nodes.
+ * @param closed - `true` for polygons, `false` for open lines.
+ * @param drape - Optional surface re-projection callback for intermediate curve samples.
+ * @returns Tessellated `{ points, normals }` tuples.
+ */
+export const tessellateBezierNodes = (
+    nodes: PoiBezierNode[],
+    closed: boolean,
+    drape?: BezierDrapeFn
+): { points: [number, number, number][]; normals: [number, number, number][] } => {
+    const n = nodes.length;
+    if (n === 0) return { points: [], normals: [] };
+    if (n === 1) {
+        return {
+            points: [[...nodes[0].pos]],
+            normals: [[...nodes[0].normal]]
+        };
+    }
+
+    const outPoints: [number, number, number][] = [];
+    const outNormals: [number, number, number][] = [];
+    const spanCount = closed ? n : n - 1;
+
+    const pushVertex = (pt: Vec3, norm: Vec3, force = false) => {
+        const last = outPoints[outPoints.length - 1];
+        if (!force && last && Math.hypot(pt.x - last[0], pt.y - last[1], pt.z - last[2]) < 1e-6) {
+            return;
+        }
+        outPoints.push(roundPos(pt));
+        const unit = norm.lengthSq() > 1e-8 ? norm.clone().normalize() : Vec3.UP.clone();
+        outNormals.push(roundNorm(unit));
+    };
+
+    const subdivideSpan = (
+        p0: Vec3,
+        p1: Vec3,
+        p2: Vec3,
+        p3: Vec3,
+        n0: Vec3,
+        n3: Vec3,
+        t0: number,
+        t1: number,
+        flatTolSq: number,
+        depth: number
+    ) => {
+        const d1 = pointSegmentDistSq(p1, p0, p3);
+        const d2 = pointSegmentDistSq(p2, p0, p3);
+        if (depth >= 4 || (d1 <= flatTolSq && d2 <= flatTolSq && depth >= 1)) {
+            const tm = t1;
+            const interpN = new Vec3().lerp(n0, n3, tm);
+            if (interpN.lengthSq() > 1e-8) interpN.normalize();
+            else interpN.copy(n3);
+            if (drape && tm > 0.001 && tm < 0.999) {
+                const hit = drape(p3, interpN);
+                if (hit) {
+                    pushVertex(hit.point, hit.normal);
+                    return;
+                }
+            }
+            pushVertex(p3, interpN);
+            return;
+        }
+        const q0 = new Vec3().lerp(p0, p1, 0.5);
+        const q1 = new Vec3().lerp(p1, p2, 0.5);
+        const q2 = new Vec3().lerp(p2, p3, 0.5);
+        const r0 = new Vec3().lerp(q0, q1, 0.5);
+        const r1 = new Vec3().lerp(q1, q2, 0.5);
+        const mid = new Vec3().lerp(r0, r1, 0.5);
+        const tm = (t0 + t1) * 0.5;
+        subdivideSpan(p0, q0, r0, mid, n0, n3, t0, tm, flatTolSq, depth + 1);
+        subdivideSpan(mid, r1, q2, p3, n0, n3, tm, t1, flatTolSq, depth + 1);
+    };
+
+    pushVertex(new Vec3(nodes[0].pos), new Vec3(nodes[0].normal), true);
+
+    for (let i = 0; i < spanCount; i++) {
+        const a = nodes[i];
+        const b = nodes[(i + 1) % n];
+        const p0 = new Vec3(a.pos);
+        const p3 = new Vec3(b.pos);
+        const n0 = new Vec3(a.normal);
+        const n3 = new Vec3(b.normal);
+        const isLastClosing = closed && i === spanCount - 1;
+
+        if (!a.cp2 && !b.cp1) {
+            if (!isLastClosing) {
+                pushVertex(p3, n3);
+            }
+            continue;
+        }
+
+        const p1 = a.cp2 ? new Vec3(a.cp2) : p0.clone();
+        const p2 = b.cp1 ? new Vec3(b.cp1) : p3.clone();
+        const chord = Math.max(1e-4, p0.distance(p3));
+        const tol = Math.max(1e-4, chord * 0.008);
+        subdivideSpan(p0, p1, p2, p3, n0, n3, 0, 1, tol * tol, 0);
+
+        if (isLastClosing && outPoints.length > 1) {
+            const first = outPoints[0];
+            const last = outPoints[outPoints.length - 1];
+            if (Math.hypot(last[0] - first[0], last[1] - first[1], last[2] - first[2]) < 1e-4) {
+                outPoints.pop();
+                outNormals.pop();
+            }
+        }
+    }
+
+    return { points: outPoints, normals: outNormals };
 };
 
 /**
@@ -108,22 +415,6 @@ export const hexToColor = (hex: string | undefined, out = new Color()): Color =>
         }
     }
     return out.set(0.937, 0.267, 0.267, 1);
-};
-
-const pointSegmentDistSq = (p: Vec3, a: Vec3, b: Vec3): number => {
-    const abx = b.x - a.x;
-    const aby = b.y - a.y;
-    const abz = b.z - a.z;
-    const apx = p.x - a.x;
-    const apy = p.y - a.y;
-    const apz = p.z - a.z;
-    const lenSq = abx * abx + aby * aby + abz * abz;
-    if (lenSq < 1e-12) return apx * apx + apy * apy + apz * apz;
-    const t = Math.max(0, Math.min(1, (apx * abx + apy * aby + apz * abz) / lenSq));
-    const dx = apx - abx * t;
-    const dy = apy - aby * t;
-    const dz = apz - abz * t;
-    return dx * dx + dy * dy + dz * dz;
 };
 
 /**

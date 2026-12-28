@@ -2,17 +2,23 @@ import { Observer } from '@playcanvas/observer';
 import { MeshInstance, Vec3 } from 'playcanvas';
 
 import { CachedMeshGeometry, intersectMeshTrianglesDetailed } from './mesh-raycast';
+import { PoiBezierEditor } from './poi-bezier-editor';
 import { t } from '../../i18n/translations';
 import { Picker } from '../../picker';
 import { DEFAULT_POI_DURATION_SECONDS, DEFAULT_POI_HOLD_TIME_SECONDS } from '../../poi-defaults';
 import { renderPoiMarkdown } from '../../poi-markdown';
 import {
+    bezierNodesFromShape,
     computeShapeAnchor,
     computeShapeMetrics,
+    computeSmoothNodeHandles,
     DEFAULT_MARKUP_COLOR,
     formatShapeSummary,
     parsePoiShape,
     simplifySurfaceStroke,
+    tessellateBezierNodes,
+    type PoiBezierNode,
+    type PoiCurveMode,
     type PoiDrawTool,
     type PoiShape
 } from '../../poi-shape';
@@ -94,13 +100,13 @@ class PoiController {
 
     private draft: LiveShapeDraft | null = null;
 
-    private drawingStroke = false;
+    private draftNodes: PoiBezierNode[] = [];
+
+    private bezierEditor: PoiBezierEditor | null = null;
 
     private onDblClick: ((event: MouseEvent) => void) | null = null;
 
     private onKeyDown: ((event: KeyboardEvent) => void) | null = null;
-
-    private onPointerDownCapture: ((event: PointerEvent) => void) | null = null;
 
     private poiClickDown: { clientX: number; clientY: number; canvasX: number; canvasY: number } | null = null;
 
@@ -164,6 +170,7 @@ class PoiController {
         this.onDraftChange = args.onDraftChange;
         this.renderNextFrame = args.renderNextFrame;
         this.initOverlay();
+        this.initBezierEditor();
         this.bindEvents();
         this.observer.on('poi.enabled:set', () => {
             if (this.observer.get('poi.enabled')) {
@@ -184,6 +191,137 @@ class PoiController {
         });
     }
 
+    private initBezierEditor() {
+        if (!this.worldToScreen) return;
+        this.bezierEditor = new PoiBezierEditor({
+            canvas: this.canvas,
+            getPickRay: this.getPickRay,
+            pickSurfaceSync: (x, y) => this.pickSurfaceSync(x, y),
+            worldToScreen: this.worldToScreen,
+            onNodesChange: nodes => this.handleBezierNodesEdited(nodes),
+            onClosePolygonDraft: () => this.finishActiveShape()
+        });
+    }
+
+    private getCurveMode(): PoiCurveMode {
+        return this.observer.get('poi.curveMode') === 'linear' ? 'linear' : 'bezier';
+    }
+
+    private drapeCurvePoint = (worldPoint: Vec3): { point: Vec3; normal: Vec3 } | null => {
+        if (this.picker.planePick) {
+            // In 2D ortho mode the tangent plane IS the exact canvas plane; no raycast needed.
+            return null;
+        }
+        if (!this.worldToScreen) return null;
+        const screen = this.worldToScreen(worldPoint);
+        if (screen.z <= 0) return null;
+        const hit = this.pickSurfaceSync(screen.x, screen.y);
+        if (!hit) return null;
+        // Guard against snapping onto a far background wall behind an edge/silhouette.
+        const maxDrift = Math.max(0.15, hit.t * 0.08);
+        if (hit.point.distance(worldPoint) > maxDrift) return null;
+        return { point: hit.point, normal: hit.normal };
+    };
+
+    private rebuildDraftFromNodes() {
+        if (!this.draft) return;
+        if (this.draftNodes.length === 0) {
+            this.draft = null;
+            this.emitDraft();
+            return;
+        }
+        const tess = tessellateBezierNodes(this.draftNodes, false, this.drapeCurvePoint);
+        this.draft.points = tess.points.map(p => new Vec3(p[0], p[1], p[2]));
+        this.draft.normals = tess.normals.map(n => new Vec3(n[0], n[1], n[2]));
+        this.emitDraft();
+    }
+
+    private handleBezierNodesEdited(nodes: PoiBezierNode[]) {
+        if (this.draft && this.draftNodes.length > 0) {
+            this.draftNodes = nodes;
+            this.rebuildDraftFromNodes();
+            return;
+        }
+
+        const activeId = String(this.observer.get('poi.activeId') ?? '');
+        if (!activeId) return;
+        const list = this.getPoiList();
+        const target = list.find(p => p.id === activeId);
+        if (!target?.shape) return;
+
+        const closed = target.shape.kind === 'polygon';
+        const minNodes = closed ? 3 : 2;
+        if (nodes.length < minNodes) return;
+
+        const tess = tessellateBezierNodes(nodes, closed, this.drapeCurvePoint);
+        if (tess.points.length < minNodes) return;
+
+        const metersPerUnit = this.getMetersPerSceneUnit?.() ?? (Number(this.observer.get('measure.unitScale')) || 1);
+        const metrics = computeShapeMetrics(target.shape.kind, tess.points, metersPerUnit);
+        const anchor = computeShapeAnchor(tess.points, tess.normals);
+
+        const nextShape: PoiShape = {
+            kind: target.shape.kind,
+            points: tess.points,
+            normals: tess.normals,
+            bezier: nodes,
+            lengthM: metrics.lengthM,
+            ...(metrics.areaM2 !== undefined ? { areaM2: metrics.areaM2 } : {})
+        };
+        const updated = list.map((poi) => {
+            if (poi.id !== activeId) return poi;
+            return {
+                ...poi,
+                position: anchor.position,
+                normal: anchor.normal,
+                shape: nextShape
+            };
+        });
+        this.setPoiList(updated);
+    }
+
+    private syncBezierEditor(pois: PoiEntry[]) {
+        if (!this.bezierEditor) return;
+        const editEnabled = !!this.observer.get('poi.enabled');
+        const isLayersTab = this.observer.get('poi.subTab') === 'layers';
+        if (!editEnabled || !isLayersTab) {
+            this.bezierEditor.sync(null);
+            return;
+        }
+
+        if (this.draft && this.draftNodes.length > 0) {
+            this.bezierEditor.sync({
+                key: '__draft__',
+                closed: this.draft.kind === 'polygon',
+                color: this.draft.color,
+                nodes: this.draftNodes,
+                isDraft: true
+            });
+            return;
+        }
+
+        const activeId = String(this.observer.get('poi.activeId') ?? '');
+        const activePoi = activeId ? pois.find(p => p.id === activeId && this.isVectorEntry(p) && !!p.shape && p.visible !== false) : null;
+        if (!activePoi?.shape) {
+            this.bezierEditor.sync(null);
+            return;
+        }
+
+        const parsedShape = parsePoiShape(activePoi.shape);
+        if (!parsedShape) {
+            this.bezierEditor.sync(null);
+            return;
+        }
+
+        this.bezierEditor.sync({
+            key: activePoi.id,
+            closed: parsedShape.kind === 'polygon',
+            color: activePoi.color || DEFAULT_MARKUP_COLOR,
+            nodes: bezierNodesFromShape(parsedShape),
+            isDraft: false
+        });
+    }
+
     private getDrawTool(): PoiDrawTool {
         const raw = this.observer.get('poi.drawTool');
         if (raw === 'stroke' || raw === 'polygon') return raw;
@@ -196,7 +334,8 @@ class PoiController {
     }
 
     private emitDraft() {
-        this.observer.set('poi.draftCount', this.draft ? this.draft.points.length : 0);
+        const count = this.draftNodes.length > 0 ? this.draftNodes.length : (this.draft ? this.draft.points.length : 0);
+        this.observer.set('poi.draftCount', count);
         this.onDraftChange?.(this.draft);
         this.renderNextFrame();
     }
@@ -270,23 +409,7 @@ class PoiController {
             }
 
             if (event.target !== this.canvas) return;
-
-            if (tool === 'stroke' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
-                const hit = this.pickSurfaceSync(canvasX, canvasY);
-                if (hit) {
-                    this.drawingStroke = true;
-                    this.draft = {
-                        kind: 'stroke',
-                        color: this.getDrawColor(),
-                        points: [hit.point],
-                        normals: [hit.normal]
-                    };
-                    this.emitDraft();
-                    event.preventDefault();
-                    event.stopPropagation();
-                    return;
-                }
-            }
+            if (this.bezierEditor?.isDragging) return;
 
             this.poiClickDown = {
                 clientX: event.clientX,
@@ -298,25 +421,12 @@ class PoiController {
         };
 
         this.onMouseMove = (event: MouseEvent) => {
+            if (this.bezierEditor?.isDragging) return;
             const rect = this.canvas.getBoundingClientRect();
             const canvasX = event.clientX - rect.left;
             const canvasY = event.clientY - rect.top;
 
-            if (this.drawingStroke && this.draft) {
-                const hit = this.pickSurfaceSync(canvasX, canvasY);
-                if (hit) {
-                    const last = this.draft.points[this.draft.points.length - 1];
-                    const minStep = Math.max(0.002, (hit.t || 1) * 0.003);
-                    if (!last || last.distance(hit.point) >= minStep) {
-                        this.draft.points.push(hit.point);
-                        this.draft.normals.push(hit.normal);
-                        this.emitDraft();
-                    }
-                }
-                return;
-            }
-
-            if (this.draft?.kind === 'polygon' && this.observer.get('poi.enabled')) {
+            if (this.draft && (this.draft.kind === 'polygon' || this.draft.kind === 'stroke') && this.observer.get('poi.enabled')) {
                 const hit = this.pickSurfaceSync(canvasX, canvasY);
                 this.draft.previewPoint = hit?.point ?? null;
                 this.draft.previewNormal = hit?.normal ?? null;
@@ -337,19 +447,14 @@ class PoiController {
 
         this.onMouseUp = (event: MouseEvent) => {
             if (event.button !== 0) return;
-            if (this.drawingStroke) {
-                this.drawingStroke = false;
-                this.finishActiveShape();
-                return;
-            }
             if (this.draggingPoiId) {
                 this.draggingPoiId = null;
                 this.renderNextFrame();
             }
-            if (this.poiIsPotentialClick && this.poiClickDown && this.observer.get('poi.enabled') && !this.observer.get('measure.enabled')) {
+            if (this.poiIsPotentialClick && this.poiClickDown && !this.bezierEditor?.isDragging && this.observer.get('poi.enabled') && !this.observer.get('measure.enabled')) {
                 const tool = this.getDrawTool();
-                if (tool === 'polygon') {
-                    this.addPolygonVertexAt(this.poiClickDown.canvasX, this.poiClickDown.canvasY).catch(() => {});
+                if (tool === 'polygon' || tool === 'stroke') {
+                    this.addShapeVertexAt(tool, this.poiClickDown.canvasX, this.poiClickDown.canvasY).catch(() => {});
                 } else if (tool === 'pin') {
                     this.addPoiAt(this.poiClickDown.canvasX, this.poiClickDown.canvasY).catch(() => {});
                 }
@@ -360,8 +465,11 @@ class PoiController {
 
         this.onDblClick = (event: MouseEvent) => {
             if (event.target !== this.canvas) return;
-            if (!this.observer.get('poi.enabled') || this.getDrawTool() !== 'polygon') return;
-            if (this.draft?.kind === 'polygon' && this.draft.points.length >= 3) {
+            if (!this.observer.get('poi.enabled')) return;
+            const tool = this.getDrawTool();
+            if (tool !== 'polygon' && tool !== 'stroke') return;
+            const minNodes = tool === 'polygon' ? 3 : 2;
+            if (this.draft?.kind === tool && this.draftNodes.length >= minNodes) {
                 event.preventDefault();
                 event.stopPropagation();
                 this.finishActiveShape();
@@ -373,33 +481,25 @@ class PoiController {
             const target = event.target as HTMLElement | null;
             if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
 
+            const minNodes = this.draft.kind === 'polygon' ? 3 : 2;
             if (event.key === 'Escape') {
                 event.preventDefault();
                 this.cancelActiveShape();
-            } else if (event.key === 'Enter' && this.draft.kind === 'polygon' && this.draft.points.length >= 3) {
+            } else if (event.key === 'Enter' && this.draftNodes.length >= minNodes) {
                 event.preventDefault();
                 this.finishActiveShape();
-            } else if (event.key === 'Backspace' && this.draft.kind === 'polygon' && this.draft.points.length > 0) {
+            } else if (event.key === 'Backspace' && this.draftNodes.length > 0) {
                 event.preventDefault();
-                this.draft.points.pop();
-                this.draft.normals.pop();
-                if (this.draft.points.length === 0) {
+                this.draftNodes.pop();
+                if (this.draftNodes.length === 0) {
                     this.draft = null;
+                    this.emitDraft();
+                } else {
+                    this.rebuildDraftFromNodes();
                 }
-                this.emitDraft();
             }
         };
 
-        this.onPointerDownCapture = (event: PointerEvent) => {
-            if (event.button !== 0 || event.target !== this.canvas) return;
-            if (!this.observer.get('poi.enabled') || this.observer.get('measure.enabled')) return;
-            if (this.getDrawTool() !== 'stroke') return;
-            if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
-            // Block CameraControls / OrthoCanvas left-drag orbit/pan while drawing a freehand stroke.
-            event.stopPropagation();
-        };
-
-        document.addEventListener('pointerdown', this.onPointerDownCapture, true);
         document.addEventListener('mousedown', this.onMouseDown, true);
         document.addEventListener('mousemove', this.onMouseMove);
         document.addEventListener('mouseup', this.onMouseUp);
@@ -409,10 +509,8 @@ class PoiController {
 
     dispose() {
         this.cancelActiveShape();
-        if (this.onPointerDownCapture) {
-            document.removeEventListener('pointerdown', this.onPointerDownCapture, true);
-            this.onPointerDownCapture = null;
-        }
+        this.bezierEditor?.dispose();
+        this.bezierEditor = null;
         if (this.onMouseDown) {
             document.removeEventListener('mousedown', this.onMouseDown, true);
             this.onMouseDown = null;
@@ -616,13 +714,27 @@ class PoiController {
         return { point: hit.point.clone(), normal: hit.normal.clone(), t: hit.t };
     }
 
-    private async addPolygonVertexAt(x: number, y: number) {
+    private async addShapeVertexAt(kind: 'stroke' | 'polygon', x: number, y: number) {
         const placement = this.pickSurfaceSync(x, y) ?? await this.pickPoiPlacement(x, y);
         if (!placement) return;
 
-        if (!this.draft || this.draft.kind !== 'polygon') {
+        const newNode: PoiBezierNode = {
+            pos: [
+                Number(placement.point.x.toFixed(5)),
+                Number(placement.point.y.toFixed(5)),
+                Number(placement.point.z.toFixed(5))
+            ],
+            normal: [
+                Number(placement.normal.x.toFixed(4)),
+                Number(placement.normal.y.toFixed(4)),
+                Number(placement.normal.z.toFixed(4))
+            ]
+        };
+
+        if (!this.draft || this.draft.kind !== kind) {
+            this.draftNodes = [newNode];
             this.draft = {
-                kind: 'polygon',
+                kind,
                 color: this.getDrawColor(),
                 points: [placement.point],
                 normals: [placement.normal]
@@ -632,41 +744,78 @@ class PoiController {
         }
 
         // Clicking near vertex #0 closes the polygon cleanly when >= 3 vertices exist.
-        if (this.draft.points.length >= 3 && this.worldToScreen) {
-            const firstScreen = this.worldToScreen(this.draft.points[0]);
+        if (kind === 'polygon' && this.draftNodes.length >= 3 && this.worldToScreen) {
+            const firstScreen = this.worldToScreen(new Vec3(this.draftNodes[0].pos));
             if (firstScreen.z > 0 && Math.hypot(firstScreen.x - x, firstScreen.y - y) <= 18) {
                 this.finishActiveShape();
                 return;
             }
         }
 
-        const last = this.draft.points[this.draft.points.length - 1];
-        if (last && last.distance(placement.point) < 1e-5) return;
+        const lastNode = this.draftNodes[this.draftNodes.length - 1];
+        if (lastNode && Math.hypot(
+            lastNode.pos[0] - newNode.pos[0],
+            lastNode.pos[1] - newNode.pos[1],
+            lastNode.pos[2] - newNode.pos[2]
+        ) < 1e-5) return;
 
-        this.draft.points.push(placement.point);
-        this.draft.normals.push(placement.normal);
-        this.emitDraft();
+        this.draftNodes.push(newNode);
+        if (this.getCurveMode() === 'bezier' && this.draftNodes.length >= 2) {
+            const closed = kind === 'polygon' && this.draftNodes.length >= 3;
+            const prevIdx = this.draftNodes.length - 2;
+            const currIdx = this.draftNodes.length - 1;
+            const prevHandles = computeSmoothNodeHandles(this.draftNodes, prevIdx, closed);
+            const currHandles = computeSmoothNodeHandles(this.draftNodes, currIdx, closed);
+            if (prevHandles.cp1) this.draftNodes[prevIdx].cp1 = prevHandles.cp1;
+            if (prevHandles.cp2) this.draftNodes[prevIdx].cp2 = prevHandles.cp2;
+            if (currHandles.cp1) this.draftNodes[currIdx].cp1 = currHandles.cp1;
+            if (currHandles.cp2) this.draftNodes[currIdx].cp2 = currHandles.cp2;
+        }
+        this.rebuildDraftFromNodes();
     }
 
     /** Commit the active surface stroke or polygon into `poi.list`. */
     finishActiveShape() {
         const draft = this.draft;
+        const nodes = this.draftNodes.length > 0 ? this.draftNodes.map(n => ({
+            pos: [...n.pos] as [number, number, number],
+            normal: [...n.normal] as [number, number, number],
+            ...(n.cp1 ? { cp1: [...n.cp1] as [number, number, number] } : {}),
+            ...(n.cp2 ? { cp2: [...n.cp2] as [number, number, number] } : {})
+        })) : [];
         this.draft = null;
-        this.drawingStroke = false;
+        this.draftNodes = [];
         this.emitDraft();
 
         if (!draft) return;
         const minPts = draft.kind === 'polygon' ? 3 : 2;
-        if (draft.points.length < minPts) return;
+        if (nodes.length >= minPts) {
+            const closed = draft.kind === 'polygon';
+            if (closed && this.getCurveMode() === 'bezier') {
+                // Smoothly close the final span back to node #0 if nodes #0 or last don't have closing handles yet.
+                const firstH = computeSmoothNodeHandles(nodes, 0, true);
+                if (!nodes[0].cp1 && firstH.cp1) nodes[0].cp1 = firstH.cp1;
+                if (!nodes[0].cp2 && firstH.cp2) nodes[0].cp2 = firstH.cp2;
+                const lastIdx = nodes.length - 1;
+                const lastH = computeSmoothNodeHandles(nodes, lastIdx, true);
+                if (!nodes[lastIdx].cp2 && lastH.cp2) nodes[lastIdx].cp2 = lastH.cp2;
+            }
+            const tess = tessellateBezierNodes(nodes, closed, this.drapeCurvePoint);
+            const vecPts = tess.points.map(p => new Vec3(p[0], p[1], p[2]));
+            const vecNorms = tess.normals.map(n => new Vec3(n[0], n[1], n[2]));
+            this.commitShapeAsPoi(draft.kind, vecPts, vecNorms, draft.color, undefined, nodes);
+            return;
+        }
 
+        if (draft.points.length < minPts) return;
         this.commitShapeAsPoi(draft.kind, draft.points, draft.normals, draft.color);
     }
 
     /** Discard any in-progress stroke or polygon without modifying `poi.list`. */
     cancelActiveShape() {
-        this.drawingStroke = false;
-        if (!this.draft) return;
+        if (!this.draft && this.draftNodes.length === 0) return;
         this.draft = null;
+        this.draftNodes = [];
         this.emitDraft();
     }
 
@@ -679,6 +828,7 @@ class PoiController {
      * @param rawNormals - Matching outward surface normals.
      * @param color - Hex color string.
      * @param customCamera - Optional camera view to attach.
+     * @param bezierNodes - Optional cubic Bézier control nodes (when authored with Pen-tool).
      * @returns Created POI id, or `null` if shape had too few points.
      */
     commitShapeAsPoi(
@@ -686,14 +836,15 @@ class PoiController {
         rawPoints: Vec3[],
         rawNormals: Vec3[],
         color?: string,
-        customCamera?: PoiEntry['camera']
+        customCamera?: PoiEntry['camera'],
+        bezierNodes?: PoiBezierNode[]
     ): string | null {
         const minPts = kind === 'polygon' ? 3 : 2;
         if (rawPoints.length < minPts) return null;
 
         let points: [number, number, number][];
         let normals: [number, number, number][];
-        if (kind === 'stroke') {
+        if (kind === 'stroke' && !bezierNodes) {
             let totalLen = 0;
             for (let i = 1; i < rawPoints.length; i++) {
                 totalLen += rawPoints[i].distance(rawPoints[i - 1]);
@@ -721,6 +872,7 @@ class PoiController {
             kind,
             points,
             normals,
+            ...(bezierNodes && bezierNodes.length >= minPts ? { bezier: bezierNodes } : {}),
             lengthM: metrics.lengthM,
             ...(metrics.areaM2 !== undefined ? { areaM2: metrics.areaM2 } : {})
         };
@@ -1228,6 +1380,7 @@ class PoiController {
         if (!this.overlay) return;
 
         const pois = this.getPoiList();
+        this.syncBezierEditor(pois);
         const editEnabled = !!this.observer.get('poi.enabled');
         const showOverlay = this.shouldShowOverlay(pois.length);
         this.overlay.style.display = showOverlay ? '' : 'none';
