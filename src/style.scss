@@ -1225,19 +1225,30 @@ body:not(.ui-ready) #panel-left {
 .poi-list-item {
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    padding: 8px 10px;
+    gap: 8px;
+    padding: 7px 9px;
     border-radius: 6px;
     background: rgba(0, 0, 0, 0.2);
-    transition: opacity 120ms ease, box-shadow 120ms ease, outline-color 120ms ease;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    transition: opacity 120ms ease, border-color 140ms ease, background-color 140ms ease;
+}
+
+.poi-list-item.poi-list-item-collapsed {
+    cursor: pointer;
+
+    &:hover {
+        background: rgba(255, 255, 255, 0.04);
+        border-color: rgba(255, 255, 255, 0.14);
+    }
 }
 
 .poi-list-item:focus-within {
-    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.75);
+    border-color: rgba(255, 255, 255, 0.24);
 }
 
 .poi-list-item.poi-list-item-active {
-    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.75);
+    background: rgba(0, 0, 0, 0.28);
+    border-color: rgba(255, 255, 255, 0.24);
 }
 
 .poi-list-item.poi-list-item-dragging {
@@ -1245,14 +1256,25 @@ body:not(.ui-ready) #panel-left {
 }
 
 .poi-list-item.poi-list-item-drop-target {
-    box-shadow: inset 0 0 0 1px rgba(var(--theme-primary-rgb), 0.9);
+    border-color: rgba(var(--theme-primary-rgb), 0.9);
 }
 
 .poi-list-placeholder {
-    height: 72px;
+    height: 44px;
     border-radius: 6px;
     background: rgba(var(--theme-primary-rgb), 0.12);
     box-shadow: inset 0 0 0 1px rgba(var(--theme-primary-rgb), 0.75);
+}
+
+.poi-progress-transition,
+.poi-progress-hold {
+    position: absolute;
+    top: 0;
+    left: 0;
+    height: 100%;
+    width: 0%;
+    pointer-events: none;
+    border-radius: 3px;
 }
 
 .poi-progress-transition {
@@ -1266,198 +1288,312 @@ body:not(.ui-ready) #panel-left {
 .poi-list-row {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 7px;
     width: 100%;
+    min-width: 0;
 }
 
 .poi-list-drag-handle {
-    width: 12px;
-    height: 24px;
-    flex: 0 0 12px;
+    width: 10px;
+    height: 22px;
+    flex: 0 0 10px;
     border-radius: 4px;
     cursor: grab;
-    opacity: 0.65;
+    opacity: 0.55;
     background-image: radial-gradient(circle, rgba(255, 255, 255, 0.55) 1px, transparent 1.5px);
-    background-size: 4px 6px;
+    background-size: 4px 5px;
     background-position: center;
     background-repeat: repeat-y;
 }
 
 .poi-list-badge {
-    width: 24px;
-    height: 24px;
-    flex: 0 0 24px;
+    width: 22px;
+    height: 22px;
+    flex: 0 0 22px;
     border-radius: 50%;
     background: rgba(17, 17, 17, 0.9);
-    border: 2px solid rgba(255, 255, 255, 0.9);
+    border: 2px solid rgba(255, 255, 255, 0.88);
     color: #fff;
     display: flex;
     align-items: center;
     justify-content: center;
-    font-size: 12px;
+    font-size: 11px;
     font-weight: 600;
 }
 
+.poi-list-title-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: #dfe3ea;
+    font-size: 12px;
+    line-height: 1.3;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.poi-list-cam-indicator {
+    width: 14px;
+    height: 14px;
+    flex: 0 0 14px;
+    background-color: var(--theme-bright);
+    opacity: 0.82;
+    -webkit-mask: url('static/icons/poi-capture-view.svg') no-repeat center / contain;
+    mask: url('static/icons/poi-capture-view.svg') no-repeat center / contain;
+}
+
 .poi-list-input {
-    flex: 1;
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0 !important;
 }
 
 .poi-list-input input {
     width: 100%;
     font: inherit;
-    color: #ddd;
+    color: #eceff4;
 }
 
-.poi-trigger-row .panel-option {
-    width: auto;
-    margin: 0;
-    flex: 0 0 auto;
+.poi-card-body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
 
-.poi-trigger-row .panel-label {
-    width: auto;
-    min-width: max-content;
+.poi-meta-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
 }
 
-.poi-trigger-row > .pcui-text-input {
-    flex: 1 1 auto;
+.poi-meta-field {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+}
+
+.poi-meta-label {
+    color: #b8bec8;
+    font-size: 11.5px;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.poi-color-swatch.pcui-color-input {
+    width: 30px !important;
+    min-width: 30px !important;
+    height: 20px !important;
+    margin: 0 !important;
+    border-radius: 4px;
+}
+
+.poi-trigger-toggle.pcui-boolean-input {
+    margin: 0 !important;
+}
+
+.poi-trigger-fields {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.poi-trigger-frames {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.poi-trigger-sep {
+    font-size: 10px;
+    color: rgba(255, 255, 255, 0.55);
 }
 
 .poi-list-animation-select {
     width: 100% !important;
+    margin: 0 !important;
 }
 
 .poi-list-animation-number {
     flex: 0 0 auto;
+    margin: 0 !important;
 }
 
 .poi-description-field summary {
-    padding: 5px 0;
+    padding: 2px 0;
     cursor: pointer;
-    color: #fff;
-    font-size: 12px;
+    color: #d6dbe3;
+    font-size: 11.5px;
 }
 
 .poi-list-description {
     width: 100%;
-    min-height: 72px;
+    min-height: 64px;
     box-sizing: border-box;
-    margin: 0;
+    margin: 4px 0 0 !important;
 }
 
 .poi-list-description textarea {
-    min-height: 72px;
+    min-height: 64px;
     font: inherit;
     font-size: 12px;
     line-height: 1.35;
 }
 
 .poi-list-description.pcui-focus {
-    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.75);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.35);
 }
 
-
-.poi-list-actions {
+.poi-camera-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
     width: 100%;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 8px;
 }
 
-.poi-list-actions.poi-list-actions-secondary {
-    justify-content: space-between;
-    align-items: center;
-    gap: 8px;
-}
-
-.poi-list-secondary-action {
-    display: flex;
-    flex: 1 1 0;
+.poi-cam-btn {
+    flex: 1 1 auto;
     min-width: 0;
-}
-
-.poi-list-secondary-button.pcui-button {
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 5px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.06);
+    color: #eceff4;
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 500;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 100% !important;
-    height: 44px !important;
-    min-height: 44px !important;
-    margin: 0 !important;
-    gap: 0;
-    border: none;
-    background: rgba(255, 255, 255, 0.08);
-    color: #ddd;
-    border-radius: 6px;
-    padding: 0;
-    font: inherit;
-    font-size: 0 !important;
-    line-height: 0 !important;
+    gap: 6px;
     cursor: pointer;
+    transition: background-color 140ms ease, border-color 140ms ease;
+
+    &:hover {
+        background: rgba(255, 255, 255, 0.12);
+        border-color: rgba(255, 255, 255, 0.24);
+    }
+
+    &.is-saved {
+        background: rgba(var(--theme-primary-rgb), 0.2);
+        border-color: rgba(var(--theme-bright-rgb), 0.55);
+        color: #fff;
+
+        &:hover {
+            background: rgba(var(--theme-primary-rgb), 0.3);
+        }
+    }
 }
 
-.poi-list-secondary-button-delete-view {
-    margin-left: 0;
+.poi-cam-btn-icon {
+    width: 15px;
+    height: 15px;
+    flex: 0 0 15px;
+    background-color: currentColor;
+    -webkit-mask: url('static/icons/poi-capture-view.svg') no-repeat center / contain;
+    mask: url('static/icons/poi-capture-view.svg') no-repeat center / contain;
 }
 
-.poi-list-secondary-button.is-saved {
-    background: rgba(var(--theme-primary-rgb), 0.22);
-    box-shadow: inset 0 0 0 1px rgba(var(--theme-bright-rgb), 0.5);
-    color: var(--theme-bright);
+.poi-cam-clear {
+    width: 30px;
+    height: 30px;
+    flex: 0 0 30px;
+    border-radius: 5px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.06);
+    color: #cfd5df;
+    cursor: pointer;
+    position: relative;
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+
+    &::before {
+        content: '';
+        position: absolute;
+        inset: 7px;
+        background-color: currentColor;
+        -webkit-mask: url('static/icons/poi-delete-view.svg') no-repeat center / contain;
+        mask: url('static/icons/poi-delete-view.svg') no-repeat center / contain;
+    }
+
+    &:hover {
+        background: rgba(255, 255, 255, 0.14);
+        border-color: rgba(255, 255, 255, 0.24);
+        color: #fff;
+    }
 }
 
-.poi-list-secondary-button::before {
-    content: '';
-    width: 22px;
-    height: 22px;
-    display: block;
-    flex: 0 0 22px;
-    background: url('static/icons/poi-capture-view.svg') no-repeat center / contain;
+.poi-timing-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    width: 100%;
 }
 
-.poi-list-secondary-button-delete-view::before {
-    background-image: url('static/icons/poi-delete-view.svg');
+.poi-timing-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+}
+
+.poi-timing-label {
+    width: 54px;
+    flex: 0 0 54px;
+    color: #a6adb8;
+    font-size: 11px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.poi-timing-slider-wrap {
+    position: relative;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.poi-list-duration-slider {
+    width: 100% !important;
+    margin: 0 !important;
 }
 
 .poi-list-delete {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    border: none;
-    background: rgba(255, 255, 255, 0.08);
-    color: #ddd;
-    border-radius: 6px;
-    width: 32px;
-    height: 32px;
+    flex: 0 0 26px;
+    border: 1px solid transparent;
+    background: rgba(255, 255, 255, 0.06);
+    color: #b8bec8;
+    border-radius: 5px;
+    width: 26px;
+    height: 26px;
+    min-width: 26px;
     padding: 0;
-    font: inherit;
+    margin: 0 !important;
     cursor: pointer;
-    background-image: url('static/icons/poi-delete.svg');
-    background-repeat: no-repeat;
-    background-position: center;
-    background-size: 16px;
-}
+    position: relative;
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 
-.poi-list-duration {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-    flex: 1 1 auto;
-}
+    &::before {
+        content: '';
+        position: absolute;
+        inset: 5px;
+        background-color: currentColor;
+        -webkit-mask: url('static/icons/poi-delete.svg') no-repeat center / contain;
+        mask: url('static/icons/poi-delete.svg') no-repeat center / contain;
+    }
 
-.poi-list-duration-icon {
-    width: 16px;
-    height: 16px;
-    display: block;
-    flex: 0 0 16px;
-    opacity: 0.85;
-}
-
-.poi-list-duration-slider {
-    flex: 1 1 auto;
-    min-width: 90px;
+    &:hover {
+        background: rgba(255, 255, 255, 0.14);
+        border-color: rgba(255, 255, 255, 0.22);
+        color: #fff;
+    }
 }
 
 .poi-drag-ghost {
@@ -4082,16 +4218,6 @@ body.timeline-open #canvas-wrapper {
         background-color: var(--theme-bright);
         border-color: var(--theme-bright);
         color: #ffffff;
-    }
-
-    &.alignment-reset {
-        color: #e6b4b4;
-
-        &:hover:not(:disabled) {
-            background-color: rgba(120, 50, 50, 0.55);
-            border-color: #c87a7a;
-            color: #ffffff;
-        }
     }
 }
 

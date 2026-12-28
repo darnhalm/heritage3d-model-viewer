@@ -368,7 +368,7 @@ export const NakedSelect = (props: {
 export const NakedSlider = (props: {
     value: number,
     setProperty: (value: number) => void,
-    width: number,
+    width?: number,
     precision: number,
     min: number,
     max: number,
