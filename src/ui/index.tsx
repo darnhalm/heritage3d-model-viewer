@@ -43,6 +43,80 @@ type PoiUiEntry = {
     shape?: unknown;
 };
 
+type PoiTourGroup = {
+    name: string;
+    items: PoiUiEntry[];
+};
+
+const PoiPlayerTourSwitcher = (props: {
+    tours: PoiTourGroup[];
+    activeTour: string;
+    lang?: string;
+    onSelectTour: (tourName: string) => void;
+}) => {
+    const [open, setOpen] = React.useState(false);
+    const rootRef = React.useRef<HTMLDivElement>(null);
+
+    React.useEffect(() => {
+        if (!open) return;
+        const onMouseDown = (event: MouseEvent) => {
+            const target = event.target as Node | null;
+            if (target && rootRef.current?.contains(target)) return;
+            setOpen(false);
+        };
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') setOpen(false);
+        };
+        document.addEventListener('mousedown', onMouseDown);
+        document.addEventListener('keydown', onKeyDown);
+        return () => {
+            document.removeEventListener('mousedown', onMouseDown);
+            document.removeEventListener('keydown', onKeyDown);
+        };
+    }, [open]);
+
+    if (props.tours.length <= 1) return null;
+
+    return (
+        <div className='poi-player-tour-switcher' ref={rootRef}>
+            <button
+                type='button'
+                className={`poi-player-button poi-player-tour-btn${open ? ' active' : ''}`}
+                title={`${t('Switch tour', props.lang)}: ${props.activeTour}`}
+                aria-label={t('Switch tour', props.lang)}
+                aria-haspopup='menu'
+                aria-expanded={open}
+                onClick={() => setOpen(prev => !prev)}
+            >
+                <span className='material-symbols-outlined'>format_list_bulleted</span>
+            </button>
+            {open && (
+                <div className='poi-player-tour-menu' role='menu'>
+                    {props.tours.map((tour) => {
+                        const isActive = tour.name === props.activeTour;
+                        return (
+                            <button
+                                key={tour.name}
+                                type='button'
+                                role='menuitem'
+                                className={`poi-player-tour-menu-item${isActive ? ' active' : ''}`}
+                                onClick={() => {
+                                    setOpen(false);
+                                    props.onSelectTour(tour.name);
+                                }}
+                            >
+                                <span className={`poi-player-tour-dot${isActive ? ' active' : ''}`} aria-hidden='true' />
+                                <span className='poi-player-tour-name'>{tour.name}</span>
+                                <span className='poi-player-tour-count'>{tour.items.length}</span>
+                            </button>
+                        );
+                    })}
+                </div>
+            )}
+        </div>
+    );
+};
+
 const rgbToCssColor = (color?: { r: number; g: number; b: number } | null) => {
     if (!color) return '#ffffff';
     const channel = (value: number) => Math.max(0, Math.min(255, Math.round(value * 255)));
@@ -276,24 +350,60 @@ class App extends React.Component<{ observer: Observer }> {
         this.props.observer.set(path, value);
     };
 
-    private getPoiList(): PoiUiEntry[] {
+    private getTourGroups(): PoiTourGroup[] {
         try {
             const parsed = JSON.parse(String(this.state?.poi?.list ?? '[]'));
             if (!Array.isArray(parsed)) return [];
-            // Тур-плеер показывает только обычные точки активного тура.
-            // Триггеры и векторные слои в тур/навигацию/слайдшоу не входят.
+            // Тур-плеер показывает только обычные точки. Триггеры и векторные слои
+            // в тур/навигацию/слайдшоу не входят.
             const tourEntries = (parsed as PoiUiEntry[]).filter(p => !p.trigger && p.layerType !== 'vector' && !p.shape);
             if (tourEntries.length === 0) return [];
             const lang = this.state?.ui?.language;
             const defaultTour = lang === 'ru' ? 'Тур 1' : (lang === 'zh' ? '导览 1' : 'Tour 1');
-            const activeTour = String(this.state?.poi?.activeTour ?? '').trim() ||
-                (tourEntries[0].layer?.trim() || defaultTour);
-            const scoped = tourEntries.filter(p => (p.layer?.trim() || defaultTour) === activeTour);
-            return scoped.length > 0 ? scoped : tourEntries;
+            const groups = new Map<string, PoiUiEntry[]>();
+            tourEntries.forEach((p) => {
+                const key = p.layer?.trim() || defaultTour;
+                const bucket = groups.get(key) ?? [];
+                bucket.push(p);
+                groups.set(key, bucket);
+            });
+            return [...groups.entries()].map(([name, items]) => ({ name, items }));
         } catch {
             return [];
         }
     }
+
+    private getActiveTourName(groups: PoiTourGroup[]): string {
+        if (groups.length === 0) return '';
+        const explicitActive = String(this.state?.poi?.activeTour ?? '').trim();
+        if (explicitActive && groups.some(g => g.name === explicitActive)) return explicitActive;
+        const explicitDefault = String(this.state?.poi?.defaultTour ?? '').trim();
+        if (explicitDefault && groups.some(g => g.name === explicitDefault)) return explicitDefault;
+        return groups[0].name;
+    }
+
+    private getPoiList(): PoiUiEntry[] {
+        const groups = this.getTourGroups();
+        if (groups.length === 0) return [];
+        const activeTour = this.getActiveTourName(groups);
+        return groups.find(g => g.name === activeTour)?.items ?? groups[0].items;
+    }
+
+    private selectPlayerTour = (tourName: string) => {
+        const groups = this.getTourGroups();
+        const target = groups.find(g => g.name === tourName);
+        if (!target) return;
+        const playing = !!this.props.observer.get('poi.playing');
+        if (playing) {
+            this._setStateProperty('poi.playing', false);
+        }
+        this.poiPausedElapsed = null;
+        this._setStateProperty('poi.activeTour', tourName);
+        const first = target.items[0];
+        if (first?.id) {
+            window.viewer?.focusPoi?.(String(first.id));
+        }
+    };
 
     componentDidUpdate(prevProps: Readonly<{ observer: Observer }>, prevState: Readonly<ObserverData>): void {
         const prevXrActive = !!prevState?.runtime?.xrActive;
@@ -537,7 +647,9 @@ class App extends React.Component<{ observer: Observer }> {
         if (!this.state) return null;
         const embed = this.state?.ui?.embed;
         const lang = this.state?.ui?.language;
-        const poiList = this.getPoiList();
+        const tourGroups = this.getTourGroups();
+        const activeTourName = this.getActiveTourName(tourGroups);
+        const poiList = tourGroups.find(g => g.name === activeTourName)?.items ?? (tourGroups[0]?.items ?? []);
         const activePoiId = this.state?.poi?.activeId || '';
         const activePoiIndex = poiList.findIndex(poi => String(poi.id) === activePoiId);
         const currentPoiIndex = activePoiIndex >= 0 ? activePoiIndex : (poiList.length > 0 ? 0 : -1);
@@ -739,6 +851,12 @@ class App extends React.Component<{ observer: Observer }> {
                         >
                             <span className='material-symbols-outlined'>chevron_right</span>
                         </button>
+                        <PoiPlayerTourSwitcher
+                            tours={tourGroups}
+                            activeTour={activeTourName}
+                            lang={lang}
+                            onSelectTour={this.selectPlayerTour}
+                        />
                         {(!embed?.enabled || embed.poi) && (
                             <button
                                 type='button'

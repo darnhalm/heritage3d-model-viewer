@@ -218,7 +218,7 @@ select {
     border-radius: 10px;
     background: rgba(32, 32, 32, 0.4);
     box-shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
-    overflow: hidden;
+    overflow: visible;
 }
 
 // Общий прогресс тура: фон плашки, заливаемый слева направо.
@@ -227,6 +227,7 @@ select {
     inset: 0;
     z-index: 0;
     border-radius: inherit;
+    overflow: hidden;
     pointer-events: none;
 }
 
@@ -240,9 +241,99 @@ select {
 
 // Управляющие элементы поверх фоновой заливки прогресса.
 #poi-player-overlay > .poi-player-button,
-#poi-player-overlay > .poi-player-title {
+#poi-player-overlay > .poi-player-title,
+#poi-player-overlay > .poi-player-tour-switcher {
     position: relative;
     z-index: 1;
+}
+
+.poi-player-tour-switcher {
+    display: inline-flex;
+    align-items: center;
+}
+
+.poi-player-tour-btn.active {
+    background: rgba(255, 255, 255, 0.16);
+    color: #fff;
+}
+
+.poi-player-tour-menu {
+    position: absolute;
+    top: calc(100% + 10px);
+    right: -4px;
+    min-width: 184px;
+    max-width: min(260px, calc(100vw - 32px));
+    padding: 4px;
+    border-radius: 9px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(28, 30, 34, 0.92);
+    backdrop-filter: blur(12px);
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.48);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    z-index: 40;
+}
+
+.poi-player-tour-menu-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 7px 9px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: #e4e7ee;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 0.12s ease, color 0.12s ease;
+
+    &:hover {
+        background: rgba(255, 255, 255, 0.1);
+        color: #fff;
+    }
+
+    &.active {
+        background: rgba(var(--theme-primary-rgb), 0.18);
+        color: #fff;
+    }
+}
+
+.poi-player-tour-dot {
+    width: 6px;
+    height: 6px;
+    flex: 0 0 6px;
+    border-radius: 50%;
+    border: 1.5px solid rgba(255, 255, 255, 0.32);
+    box-sizing: border-box;
+
+    &.active {
+        border-color: var(--theme-bright, #ff5b33);
+        background: var(--theme-primary, #ff3300);
+    }
+}
+
+.poi-player-tour-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.poi-player-tour-count {
+    flex-shrink: 0;
+    padding: 1px 6px;
+    border-radius: 9px;
+    background: rgba(255, 255, 255, 0.08);
+    color: #b4bac4;
+    font-size: 10.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
 }
 
 /*
@@ -6795,6 +6886,17 @@ $panel-focus-shadow: 0 0 7px 1px rgba(var(--theme-glow-rgb), 0.18) !important;
     font-weight: 600;
     outline: none;
     box-sizing: border-box;
+}
+
+.poi-tour-default-btn.is-default {
+    color: var(--theme-bright, #ff5b33);
+    background: rgba(var(--theme-primary-rgb), 0.14);
+    border-color: rgba(var(--theme-bright-rgb), 0.35);
+
+    &:hover {
+        color: #fff;
+        background: rgba(var(--theme-primary-rgb), 0.28);
+    }
 }
 
 .poi-tour-empty-hint {

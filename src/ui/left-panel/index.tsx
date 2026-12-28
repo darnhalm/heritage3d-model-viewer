@@ -1605,6 +1605,18 @@ const renderGeoJsonActionIcon = (kind: 'import' | 'export') => (
     )
 );
 
+const renderTourStarIcon = (active: boolean) => (
+    <svg width='12' height='12' viewBox='0 0 16 16' fill='none' aria-hidden='true'>
+        <path
+            d='M8 1.9l1.82 3.69 4.07.59-2.95 2.87.7 4.05L8 11.18 4.36 13.1l.7-4.05-2.95-2.87 4.07-.59L8 1.9Z'
+            fill={active ? 'currentColor' : 'none'}
+            stroke='currentColor'
+            strokeWidth='1.35'
+            strokeLinejoin='round'
+        />
+    </svg>
+);
+
 const renderTourEditIcon = () => (
     <svg width='12' height='12' viewBox='0 0 16 16' fill='none' aria-hidden='true'>
         <path d='M11.3 2.5a1.5 1.5 0 0 1 2.1 2.1L5.8 12.2 2.5 13.5l1.3-3.3 7.5-7.7Z' stroke='currentColor' strokeWidth='1.4' strokeLinecap='round' strokeLinejoin='round' />
@@ -2013,9 +2025,14 @@ class LeftPanel extends React.Component<{ observerData: ObserverData, setPropert
             }
         }
         const explicitActiveTour = String(observerData?.poi?.activeTour ?? '').trim();
+        const explicitDefaultTour = String(observerData?.poi?.defaultTour ?? '').trim();
+        const firstTourKey = tourGroups.keys().next().value ?? defaultTourName;
+        const defaultTourKey = (explicitDefaultTour && tourGroups.has(explicitDefaultTour)) ?
+            explicitDefaultTour :
+            firstTourKey;
         const activeTourName = (explicitActiveTour && tourGroups.has(explicitActiveTour)) ?
             explicitActiveTour :
-            (tourGroups.keys().next().value ?? defaultTourName);
+            defaultTourKey;
         const activeTourItems = tourGroups.get(activeTourName) ?? [];
         const selectTourBlock = (tourName: string) => {
             if (tourName !== activeTourName) {
@@ -2888,6 +2905,21 @@ class LeftPanel extends React.Component<{ observerData: ObserverData, setPropert
                                                                 )}
                                                             </div>
                                                             <div className='poi-vector-layer-controls'>
+                                                                {tourGroups.size > 1 && (
+                                                                    <button
+                                                                        type='button'
+                                                                        className={`poi-vector-layer-icon-btn poi-tour-default-btn${tourName === defaultTourKey ? ' is-default' : ''}`}
+                                                                        title={t(tourName === defaultTourKey ? 'Default tour' : 'Set as default tour', lang)}
+                                                                        aria-label={t(tourName === defaultTourKey ? 'Default tour' : 'Set as default tour', lang)}
+                                                                        aria-pressed={tourName === defaultTourKey}
+                                                                        onClick={(event) => {
+                                                                            event.stopPropagation();
+                                                                            setProperty('poi.defaultTour', tourName);
+                                                                        }}
+                                                                    >
+                                                                        {renderTourStarIcon(tourName === defaultTourKey)}
+                                                                    </button>
+                                                                )}
                                                                 <button
                                                                     type='button'
                                                                     className='poi-vector-layer-icon-btn'

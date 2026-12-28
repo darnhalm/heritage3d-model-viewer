@@ -79,7 +79,11 @@ const PoiTimeline = ({ observerData, setProperty, onTogglePlay, onStop, onPrevio
         allTourPois.forEach(p => names.add(p.layer?.trim() || defaultTourName));
         return Array.from(names);
     }, [allTourPois, defaultTourName]);
-    const activeTour = String(observerData.poi?.activeTour ?? '').trim() || tourNames[0] || defaultTourName;
+    const explicitDefaultTour = String(observerData.poi?.defaultTour ?? '').trim();
+    const activeTour = String(observerData.poi?.activeTour ?? '').trim() ||
+        (explicitDefaultTour && tourNames.includes(explicitDefaultTour) ? explicitDefaultTour : '') ||
+        tourNames[0] ||
+        defaultTourName;
     const poiList = useMemo(() => {
         if (allTourPois.length === 0) return [];
         const scoped = allTourPois.filter(p => (p.layer?.trim() || defaultTourName) === activeTour);

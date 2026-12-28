@@ -417,6 +417,7 @@ const observerData: ObserverData = {
         draftCount: 0,
         subTab: 'tours',
         activeTour: '',
+        defaultTour: '',
         extraTours: [],
         timeline: {
             fps: 30

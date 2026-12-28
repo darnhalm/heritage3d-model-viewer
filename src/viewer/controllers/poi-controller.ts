@@ -871,6 +871,9 @@ class PoiController {
         if (this.observer.get('poi.activeTour') === oldName) {
             this.observer.set('poi.activeTour', trimmed);
         }
+        if (this.observer.get('poi.defaultTour') === oldName) {
+            this.observer.set('poi.defaultTour', trimmed);
+        }
         this.setPoiList(updated);
     }
 
@@ -888,6 +891,9 @@ class PoiController {
             const nextTour = firstRemaining ? (firstRemaining.layer?.trim() || defaultTour) : (extras[0] ?? '');
             this.observer.set('poi.activeTour', nextTour);
             this.observer.set('poi.playing', false);
+        }
+        if (this.observer.get('poi.defaultTour') === tourName) {
+            this.observer.set('poi.defaultTour', '');
         }
         this.setPoiList(updated);
     }

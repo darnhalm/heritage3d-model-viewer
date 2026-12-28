@@ -342,6 +342,10 @@ class SettingsService {
                         return [];
                     }
                 })(),
+                ...(() => {
+                    const defaultTour = String((options.poi as Record<string, unknown> | undefined)?.defaultTour ?? '').trim();
+                    return defaultTour ? { defaultTour } : {};
+                })(),
                 // FPS belongs to the authored POI timeline: unlike the selected display unit,
                 // it defines how seconds are read as project frames and therefore travels with
                 // the model. Old settings without this branch keep the observer default (30).
@@ -522,6 +526,9 @@ class SettingsService {
         o.set('poi.enabled', false);
         o.set('poi.drawTool', 'pin');
         o.set('poi.draftCount', 0);
+        o.set('poi.activeTour', '');
+        o.set('poi.defaultTour', '');
+        o.set('poi.extraTours', []);
         o.set('poi.list', '[]');
         this.onMeasurementReset();
         this.resetMaterialOverrides();
@@ -572,6 +579,8 @@ class SettingsService {
                     return clampFinite(value, 0, 7);
                 case 'poi.list':
                     return Array.isArray(value) ? JSON.stringify(value) : '[]';
+                case 'poi.defaultTour':
+                    return typeof value === 'string' ? value.trim().slice(0, 80) : '';
                 case 'dimensionBox.size':
                 case 'dimensionBox.center':
                 case 'dimensionBox.rotation': {
@@ -664,6 +673,10 @@ class SettingsService {
         };
         try {
             loadRec('', data);
+            const loadedDefaultTour = String(this.observer.get('poi.defaultTour') ?? '').trim();
+            if (loadedDefaultTour) {
+                this.observer.set('poi.activeTour', loadedDefaultTour);
+            }
             const measure = data.measure as Record<string, unknown> | undefined;
             if (measure?.unitScale !== undefined) {
                 // Legacy exports wrote unitScale=1 even for uncalibrated scenes.
