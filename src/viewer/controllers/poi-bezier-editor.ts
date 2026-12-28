@@ -603,8 +603,8 @@ export class PoiBezierEditor {
                     event.stopPropagation();
                     event.preventDefault();
                     this.selectedIndex = i;
-                    // Cmd/Ctrl+Click on a single handle retracts it to a straight tangent on that side.
-                    if (event.metaKey || event.ctrlKey) {
+                    // Shift+Click (or Cmd/Ctrl+Click) on a single handle retracts it to a straight tangent on that side.
+                    if (event.shiftKey || event.metaKey || event.ctrlKey) {
                         if (!this.session) return;
                         const next = cloneNodes(this.session.nodes);
                         if (next[i]) {
@@ -648,8 +648,8 @@ export class PoiBezierEditor {
                 event.stopPropagation();
                 event.preventDefault();
 
-                // Cmd+Click (macOS) / Ctrl+Click (Windows/Linux) immediately toggles smooth Bézier <-> sharp corner.
-                if (event.metaKey || event.ctrlKey) {
+                // Shift+Click (or Cmd/Ctrl+Click) immediately toggles smooth Bézier <-> sharp corner.
+                if (event.shiftKey || event.metaKey || event.ctrlKey) {
                     this.lastClickInfo = null;
                     this.selectedIndex = i;
                     this.toggleNodeSmooth(i);
