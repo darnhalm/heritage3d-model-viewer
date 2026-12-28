@@ -88,12 +88,7 @@ const PoiPlayerTourSwitcher = (props: {
                 aria-expanded={open}
                 onClick={() => setOpen(prev => !prev)}
             >
-                <svg width='18' height='18' viewBox='0 0 20 20' fill='none' aria-hidden='true'>
-                    <circle cx='3.5' cy='5.5' r='1.35' fill='currentColor' />
-                    <circle cx='3.5' cy='10' r='1.35' fill='currentColor' />
-                    <circle cx='3.5' cy='14.5' r='1.35' fill='currentColor' />
-                    <path d='M7 5.5h9.5M7 10h9.5M7 14.5h9.5' stroke='currentColor' strokeWidth='1.75' strokeLinecap='round' />
-                </svg>
+                <span className='material-symbols-outlined'>format_list_bulleted</span>
             </button>
             {open && (
                 <div className='poi-player-tour-menu' role='menu'>
