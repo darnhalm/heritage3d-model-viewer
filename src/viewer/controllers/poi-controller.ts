@@ -469,7 +469,7 @@ class PoiController {
                 clientY: event.clientY,
                 canvasX,
                 canvasY,
-                shiftKey: event.shiftKey
+                shiftKey: event.shiftKey || event.metaKey || event.ctrlKey
             };
             this.poiIsPotentialClick = true;
         };
