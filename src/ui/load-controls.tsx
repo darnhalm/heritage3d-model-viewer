@@ -1,3 +1,4 @@
+import { Container, Button, TextInput } from '@playcanvas/pcui/react';
 import React, { useRef, useState } from 'react';
 
 import { t } from '../i18n/translations';
@@ -11,7 +12,9 @@ const validUrl = (url: string) => parseAllowedModelUrl(url) !== null;
 const LoadControls = (props: { observerData: ObserverData; setProperty: SetProperty }) => {
     const [urlValue, setUrlValue] = useState('');
     const [dragOver, setDragOver] = useState(false);
+    const urlValueRef = useRef('');
     const inputFile = useRef<HTMLInputElement | null>(null);
+    urlValueRef.current = urlValue;
     const urlInputValid = validUrl(urlValue.trim());
 
     const onLoadButtonClick = () => {
@@ -39,7 +42,7 @@ const LoadControls = (props: { observerData: ObserverData; setProperty: SetPrope
 
     const onUrlSelected = () => {
         const viewer = window.viewer;
-        const value = urlValue.trim();
+        const value = urlValueRef.current.trim();
         if (!viewer || !validUrl(value)) return;
         try {
             const url = new URL(value);
@@ -57,11 +60,11 @@ const LoadControls = (props: { observerData: ObserverData; setProperty: SetPrope
     const lang = props.observerData?.ui?.language;
     return (
         <div id='load-controls'>
-            <div className='load-button-panel'>
+            <Container class='load-button-panel' enabled flex>
                 <div className='load-header'>
                     <div className='load-brand'>
                         <div className='load-brand-badge' aria-hidden='true'>
-                            <svg width='20' height='20' viewBox='235 0 22 20' fill='none'>
+                            <svg width='19' height='19' viewBox='235 0 22 20' fill='none'>
                                 <path
                                     d='M254.4,17.3L254.4,10.7C254.5,10.6 254.6,10.4 254.6,10.2C254.6,10 254.5,9.8 254.4,9.7L254.4,7.1C254.6,7 254.8,6.8 254.8,6.5C254.8,6.2 254.7,6 254.4,5.9L254.4,5.2C254.6,5.2 254.8,5.1 254.9,4.9C255,4.7 255,4.6 255,4.3L255,4C255,3.8 255,3.6 254.9,3.4C254.8,3.2 254.6,3.1 254.4,3.1L254.4,2.4C254.6,2.3 254.8,2.1 254.8,1.8C254.8,1.4 254.5,1.1 254.1,1.1L237.6,1.1C237.2,1.1 236.9,1.4 236.9,1.8C236.9,2.1 237,2.3 237.3,2.4L237.3,3.2C237.1,3.2 236.9,3.3 236.8,3.5C236.7,3.7 236.7,3.8 236.7,4.1L236.7,4.4C236.7,4.6 236.7,4.8 236.8,5C236.9,5.2 237.1,5.3 237.3,5.3L237.3,6C237.1,6.1 236.9,6.3 236.9,6.6C236.9,6.9 237,7.1 237.3,7.2L237.3,9.8C237.2,9.9 237.1,10.1 237.1,10.3C237.1,10.5 237.2,10.7 237.3,10.8L237.3,17.4C236.9,17.4 236.7,17.7 236.7,18.1C236.7,18.5 237,18.8 237.4,18.8L244,18.8C244.4,18.8 244.7,18.5 244.7,18.1C244.7,17.7 244.4,17.4 244,17.4L244,10.8C244.2,10.7 244.3,10.5 244.3,10.3C244.3,10.1 244.2,9.9 244.1,9.8C244.3,8.9 245.1,8.3 246,8.3C246.9,8.3 247.7,8.9 247.9,9.8C247.8,9.9 247.7,10.1 247.7,10.3C247.7,10.5 247.8,10.7 248,10.8L248,17.4C247.6,17.4 247.3,17.7 247.3,18.1C247.3,18.5 247.6,18.8 248,18.8L254.6,18.8C255,18.8 255.3,18.5 255.3,18.1C255,17.6 254.7,17.3 254.4,17.3ZM241.5,17.3L238.6,17.3L238.6,16.1L241.5,16.1L241.5,17.3ZM241.5,14.8L238.6,14.8L238.6,10.8L241.5,10.8L241.5,14.8ZM241.5,9.5L238.6,9.5L238.6,7.2L241.5,7.2L241.5,9.5ZM253.1,17.3L250.2,17.3L250.2,16.1L253.1,16.1L253.1,17.3ZM253.1,14.8L250.2,14.8L250.2,10.8L253.1,10.8L253.1,14.8ZM253.1,9.5L250.2,9.5L250.2,7.2L253.1,7.2L253.1,9.5ZM253.1,5.8L238.6,5.8L238.6,5.1L253.1,5.1L253.1,5.8ZM253.2,3.2L238.7,3.2L238.7,2.5L253.2,2.5L253.2,3.2Z'
                                     fill='currentColor'
@@ -132,30 +135,32 @@ const LoadControls = (props: { observerData: ObserverData; setProperty: SetPrope
                     <span className='load-divider-line' />
                 </div>
 
-                <form
+                <div
                     className='load-url-row'
-                    onSubmit={(event) => {
-                        event.preventDefault();
-                        if (urlInputValid) onUrlSelected();
+                    onKeyDown={(event) => {
+                        if (event.key === 'Enter' && urlInputValid) {
+                            event.preventDefault();
+                            onUrlSelected();
+                        }
                     }}
                 >
-                    <input
+                    <TextInput
                         id='glb-url-input'
-                        type='url'
-                        value={urlValue}
+                        class='load-url-input'
                         placeholder={t('Enter model URL or public Geoscan link', lang)}
-                        onChange={event => setUrlValue(event.target.value)}
+                        keyChange
+                        value={urlValue}
+                        onChange={(value: string) => setUrlValue(value ?? '')}
                     />
-                    <button
-                        type='submit'
+                    <Button
                         id='glb-url-button'
-                        className={urlInputValid ? 'is-ready' : undefined}
-                        disabled={!urlInputValid}
-                    >
-                        {t('Open', lang)}
-                    </button>
-                </form>
-            </div>
+                        class={['load-url-submit', ...(urlInputValid ? ['is-ready'] : [])]}
+                        text={t('Open', lang)}
+                        enabled={urlInputValid}
+                        onClick={onUrlSelected}
+                    />
+                </div>
+            </Container>
         </div>
     );
 };
