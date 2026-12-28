@@ -12,7 +12,6 @@ import {
     DEFAULT_MARKUP_COLOR,
     formatShapeSummary,
     parsePoiShape,
-    POI_MARKUP_COLORS,
     type PoiDrawTool,
     type PoiShape
 } from '../../poi-shape';
@@ -1529,14 +1528,98 @@ const CompactToggle = (props: { value: boolean; onChange: (value: boolean) => vo
     );
 };
 
-class LeftPanel extends React.Component <{ observerData: ObserverData, setProperty: SetProperty }> {
-    state: { tab: LeftPanelTab, draggingPoiId: string | null, dragOverPoiId: string | null, dragX: number, dragY: number, activePoiCardId: string | null } = {
+const isLightHexColor = (hex?: string): boolean => {
+    const clean = String(hex ?? '').replace('#', '');
+    if (!/^[0-9a-f]{6}$/i.test(clean)) return false;
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    return (0.299 * r + 0.587 * g + 0.114 * b) > 165;
+};
+
+const renderLayerGeometryIcon = (kind: PoiDrawTool, size = 14) => {
+    if (kind === 'polygon') {
+        return (
+            <svg width={size} height={size} viewBox='0 0 16 16' fill='none' aria-hidden='true'>
+                <polygon
+                    points='3.2,12 5.2,3.8 12.8,5.2 11.2,12.4'
+                    fill='currentColor'
+                    fillOpacity='0.22'
+                    stroke='currentColor'
+                    strokeWidth='1.55'
+                    strokeLinejoin='round'
+                />
+            </svg>
+        );
+    }
+    if (kind === 'stroke') {
+        return (
+            <svg width={size} height={size} viewBox='0 0 16 16' fill='none' aria-hidden='true'>
+                <polyline
+                    points='2.5,12.2 6.4,5.4 10.2,9.8 13.5,3.8'
+                    stroke='currentColor'
+                    strokeWidth='1.65'
+                    strokeLinecap='round'
+                    strokeLinejoin='round'
+                />
+                <circle cx='2.5' cy='12.2' r='1.35' fill='currentColor' />
+                <circle cx='13.5' cy='3.8' r='1.35' fill='currentColor' />
+            </svg>
+        );
+    }
+    return (
+        <svg width={size} height={size} viewBox='0 0 16 16' fill='none' aria-hidden='true'>
+            <circle cx='8' cy='8' r='3.2' fill='currentColor' />
+            <circle cx='8' cy='8' r='5.8' stroke='currentColor' strokeWidth='1.3' strokeOpacity='0.55' />
+        </svg>
+    );
+};
+
+const renderLayerEyeIcon = (visible: boolean) => (
+    visible ? (
+        <svg width='14' height='14' viewBox='0 0 16 16' fill='none' aria-hidden='true'>
+            <path d='M1.5 8C2.9 5.3 5.2 4 8 4s5.1 1.3 6.5 4c-1.4 2.7-3.7 4-6.5 4S2.9 10.7 1.5 8Z' stroke='currentColor' strokeWidth='1.4' strokeLinejoin='round' />
+            <circle cx='8' cy='8' r='1.9' fill='currentColor' />
+        </svg>
+    ) : (
+        <svg width='14' height='14' viewBox='0 0 16 16' fill='none' aria-hidden='true'>
+            <path d='M2.2 2.2L13.8 13.8' stroke='currentColor' strokeWidth='1.4' strokeLinecap='round' />
+            <path d='M6.4 4.25C6.9 4.08 7.45 4 8 4c2.8 0 5.1 1.3 6.5 4-.56 1.08-1.28 1.96-2.14 2.62M9.6 11.75c-.5.17-1.05.25-1.6.25-2.8 0-5.1-1.3-6.5-4 .62-1.2 1.44-2.15 2.42-2.82' stroke='currentColor' strokeWidth='1.4' strokeLinecap='round' strokeLinejoin='round' />
+        </svg>
+    )
+);
+
+const renderGeoJsonActionIcon = (kind: 'import' | 'export') => (
+    kind === 'import' ? (
+        <svg width='13' height='13' viewBox='0 0 16 16' fill='none' aria-hidden='true'>
+            <path d='M8 2.5v7.5m0 0-2.8-2.8M8 10l2.8-2.8M2.5 11.5v1.3c0 .4.3.7.7.7h9.6c.4 0 .7-.3.7-.7v-1.3' stroke='currentColor' strokeWidth='1.5' strokeLinecap='round' strokeLinejoin='round' />
+        </svg>
+    ) : (
+        <svg width='13' height='13' viewBox='0 0 16 16' fill='none' aria-hidden='true'>
+            <path d='M8 10V2.5m0 0L5.2 5.3M8 2.5l2.8 2.8M2.5 11.5v1.3c0 .4.3.7.7.7h9.6c.4 0 .7-.3.7-.7v-1.3' stroke='currentColor' strokeWidth='1.5' strokeLinecap='round' strokeLinejoin='round' />
+        </svg>
+    )
+);
+
+type LeftPanelState = {
+    tab: LeftPanelTab;
+    draggingPoiId: string | null;
+    dragOverPoiId: string | null;
+    dragX: number;
+    dragY: number;
+    activePoiCardId: string | null;
+    exportMenuOpen: boolean;
+};
+
+class LeftPanel extends React.Component<{ observerData: ObserverData, setProperty: SetProperty }, LeftPanelState> {
+    state: LeftPanelState = {
         tab: 'scene',
         draggingPoiId: null,
         dragOverPoiId: null,
         dragX: 0,
         dragY: 0,
-        activePoiCardId: null
+        activePoiCardId: null,
+        exportMenuOpen: false
     };
 
     private collapseHandler: (() => void) | null = null;
@@ -1545,13 +1628,19 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
 
     private poiPointerUpHandler: ((event: MouseEvent) => void) | null = null;
 
+    private exportMenuOutsideHandler: ((event: MouseEvent) => void) | null = null;
+
+    private exportMenuKeyHandler: ((event: KeyboardEvent) => void) | null = null;
+
+    private exportMenuRef = React.createRef<HTMLDivElement>();
+
     private previousAlignmentAxes = false;
 
     private previousAlignmentGrid = false;
 
     private previousAlignmentVisibilitySaved = false;
 
-    shouldComponentUpdate(nextProps: Readonly<{ observerData: ObserverData; setProperty: SetProperty; }>, nextState: { tab: LeftPanelTab, draggingPoiId: string | null, dragOverPoiId: string | null, dragX: number, dragY: number, activePoiCardId: string | null }): boolean {
+    shouldComponentUpdate(nextProps: Readonly<{ observerData: ObserverData; setProperty: SetProperty; }>, nextState: LeftPanelState): boolean {
         const keys = ['camera', 'debug', 'measure.unit', 'measure.calibrated', 'scene.cameras', 'scene.selectedCamera', 'scene.selectedNode', 'scene.hasGsplat', 'scene.unlit', 'scene.isTileset', 'scene.image2d', 'scene.imageHd', 'scene.imageFilter', 'scene.tilesetLit', 'scene.tilesetMaxDepth', 'scene.representations', 'scene.materialChannelsWithTextures', 'scene.materialChannelFilenames', 'scene.materialChannelFormats', 'scene.selectedMaterialNames', 'scene.selectedMaterialFactors', 'scene.selectedMaterialColor', 'scene.selectedSpecularColor', 'scene.availableUvSets', 'scene.variants', 'scene.variant', 'scene.texelDensitySummary', 'scene.texelDensityReport', 'runtime', 'poi', 'skybox', 'light', 'shadowCatcher', 'ui.language', 'animation.list'];
         const a = extract(nextProps.observerData, keys);
         const b = extract(this.props.observerData, keys);
@@ -1561,7 +1650,8 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
             nextState.dragOverPoiId !== this.state.dragOverPoiId ||
             nextState.dragX !== this.state.dragX ||
             nextState.dragY !== this.state.dragY ||
-            nextState.activePoiCardId !== this.state.activePoiCardId;
+            nextState.activePoiCardId !== this.state.activePoiCardId ||
+            nextState.exportMenuOpen !== this.state.exportMenuOpen;
     }
 
     componentDidMount(): void {
@@ -1613,8 +1703,21 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
             }
             this.setState({ draggingPoiId: null, dragOverPoiId: null, dragX: 0, dragY: 0 });
         };
+        this.exportMenuOutsideHandler = (event: MouseEvent) => {
+            if (!this.state.exportMenuOpen) return;
+            const target = event.target as Node | null;
+            if (target && this.exportMenuRef.current?.contains(target)) return;
+            this.setState({ exportMenuOpen: false });
+        };
+        this.exportMenuKeyHandler = (event: KeyboardEvent) => {
+            if (this.state.exportMenuOpen && event.key === 'Escape') {
+                this.setState({ exportMenuOpen: false });
+            }
+        };
         document.addEventListener('mousemove', this.poiPointerMoveHandler);
         document.addEventListener('mouseup', this.poiPointerUpHandler);
+        document.addEventListener('mousedown', this.exportMenuOutsideHandler);
+        document.addEventListener('keydown', this.exportMenuKeyHandler);
     }
 
     componentWillUnmount(): void {
@@ -1625,13 +1728,19 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
         if (this.poiPointerUpHandler) {
             document.removeEventListener('mouseup', this.poiPointerUpHandler);
         }
+        if (this.exportMenuOutsideHandler) {
+            document.removeEventListener('mousedown', this.exportMenuOutsideHandler);
+        }
+        if (this.exportMenuKeyHandler) {
+            document.removeEventListener('keydown', this.exportMenuKeyHandler);
+        }
         if (this.collapseHandler) {
             document.getElementById('panel-toggle')?.removeEventListener('click', this.collapseHandler);
             document.getElementById('title')?.removeEventListener('click', this.collapseHandler);
         }
     }
 
-    componentDidUpdate(prevProps: Readonly<{ observerData: ObserverData; setProperty: SetProperty; }>, prevState: { tab: LeftPanelTab, draggingPoiId: string | null, dragOverPoiId: string | null, dragX: number, dragY: number, activePoiCardId: string | null }) {
+    componentDidUpdate(prevProps: Readonly<{ observerData: ObserverData; setProperty: SetProperty; }>, prevState: LeftPanelState) {
         if (this.props.observerData?.ui?.embed?.enabled && this.state.tab !== 'scene') {
             this.setState({ tab: 'scene' });
             return;
@@ -1645,6 +1754,10 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
 
         if (prevState.tab === this.state.tab) {
             return;
+        }
+
+        if (this.state.exportMenuOpen) {
+            this.setState({ exportMenuOpen: false });
         }
 
         if (prevState.tab === 'materials' && this.state.tab !== 'materials') {
@@ -2446,7 +2559,6 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
                             (observerData?.poi?.drawTool === 'stroke' || observerData?.poi?.drawTool === 'polygon' ?
                                 observerData.poi.drawTool :
                                 'pin');
-                        const drawColor = String(observerData?.poi?.drawColor || DEFAULT_MARKUP_COLOR);
                         const draftCount = Number(observerData?.poi?.draftCount ?? 0);
                         const toolHint = subTab === 'tours' ?
                             t('Click on the model surface to place a POI.', lang) :
@@ -2455,9 +2567,6 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
                                 (drawTool === 'polygon' ?
                                     t('Click points to outline an area. Double-click or press Enter to close.', lang) :
                                     t('Click on the model surface to place a layer point.', lang)));
-                        const presetTitle = (preset: typeof POI_MARKUP_COLORS[number]) => (
-                            lang === 'ru' ? preset.ru : (lang === 'zh' ? preset.zh : preset.en)
-                        );
                         const defaultLayerName = lang === 'ru' ? 'Слой 1' : (lang === 'zh' ? '图层 1' : 'Layer 1');
                         const vectorGroups = new Map<string, PoiItem[]>();
                         vectorPois.forEach((item) => {
@@ -2466,6 +2575,9 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
                             bucket.push(item);
                             vectorGroups.set(key, bucket);
                         });
+                        const expandedVectorId = (activePoiCardId && vectorPois.some(p => String(p.id) === activePoiCardId)) ?
+                            activePoiCardId :
+                            (vectorPois[0] ? String(vectorPois[0].id) : null);
 
                         return (
                             <Container id='poi-panel' class='tab-panel'>
@@ -2483,20 +2595,9 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
                                                     className={`poi-markup-tool-btn${drawTool === item.id ? ' active' : ''}`}
                                                     onClick={() => setProperty('poi.drawTool', item.id)}
                                                 >
-                                                    {item.label}
+                                                    <span className='poi-markup-tool-icon'>{renderLayerGeometryIcon(item.id, 14)}</span>
+                                                    <span>{item.label}</span>
                                                 </button>
-                                            ))}
-                                        </div>
-                                        <div className='poi-markup-colors'>
-                                            {POI_MARKUP_COLORS.map(preset => (
-                                                <button
-                                                    key={preset.hex}
-                                                    type='button'
-                                                    title={presetTitle(preset)}
-                                                    className={`poi-markup-swatch${drawColor.toLowerCase() === preset.hex ? ' active' : ''}`}
-                                                    style={{ backgroundColor: preset.hex }}
-                                                    onClick={() => setProperty('poi.drawColor', preset.hex)}
-                                                />
                                             ))}
                                         </div>
                                         {drawTool === 'polygon' && draftCount > 0 && (
@@ -2540,62 +2641,110 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
                                                                 type='button'
                                                                 className={`poi-vector-layer-icon-btn${anyVisible ? '' : ' muted'}`}
                                                                 title={anyVisible ? t('Hide layer', lang) : t('Show layer', lang)}
+                                                                aria-label={anyVisible ? t('Hide layer', lang) : t('Show layer', lang)}
                                                                 onClick={() => getViewer()?.setPoiLayerVisibility?.(layerName, !anyVisible)}
                                                             >
-                                                                {anyVisible ? '👁' : '◌'}
+                                                                {renderLayerEyeIcon(anyVisible)}
                                                             </button>
                                                             <button
                                                                 type='button'
-                                                                className='poi-vector-layer-icon-btn'
+                                                                className='poi-vector-layer-icon-btn poi-vector-layer-delete'
                                                                 title={t('Delete', lang)}
+                                                                aria-label={t('Delete', lang)}
                                                                 onClick={() => getViewer()?.removePoiLayer?.(layerName)}
-                                                            >
-                                                                ✕
-                                                            </button>
+                                                            />
                                                         </div>
                                                     </div>
-                                                    {items.map(poi => (
-                                                        <div
-                                                            key={String(poi.id)}
-                                                            className={`poi-list-item${activePoiCardId === String(poi.id) ? ' poi-list-item-active' : ''}`}
-                                                            data-poi-id={String(poi.id)}
-                                                            onClick={() => this.handlePoiCardClick(String(poi.id))}
-                                                        >
-                                                            <div className='poi-list-row'>
-                                                                <div
-                                                                    className='poi-list-badge'
-                                                                    style={{ backgroundColor: poi.color || '#22c55e' }}
-                                                                >
-                                                                    {poi.shape?.kind === 'polygon' ? '⬠' : (poi.shape?.kind === 'stroke' ? '╱' : '•')}
+                                                    {items.map((poi) => {
+                                                        const poiId = String(poi.id);
+                                                        const isExpanded = expandedVectorId === poiId;
+                                                        const geomKind: 'pin' | 'stroke' | 'polygon' = poi.shape?.kind === 'polygon' ?
+                                                            'polygon' :
+                                                            (poi.shape?.kind === 'stroke' ? 'stroke' : 'pin');
+                                                        const badgeColor = poi.color || DEFAULT_MARKUP_COLOR;
+                                                        const metricSummary = poi.shape ? formatShapeSummary(poi.shape, String(lang ?? 'en')) : '';
+                                                        const defaultTitle = geomKind === 'polygon' ?
+                                                            `${t('Area', lang)} ${poi.number}` :
+                                                            (geomKind === 'stroke' ?
+                                                                `${t('Line', lang)} ${poi.number}` :
+                                                                `${t('Point', lang)} ${poi.number}`);
+                                                        const displayTitle = String(poi.title || defaultTitle);
+                                                        return (
+                                                            <div
+                                                                key={poiId}
+                                                                className={`poi-list-item${isExpanded ? ' poi-list-item-active' : ' poi-list-item-collapsed'}`}
+                                                                data-poi-id={poiId}
+                                                                onClick={() => this.handlePoiCardClick(poiId)}
+                                                            >
+                                                                <div className='poi-list-row'>
+                                                                    <div
+                                                                        className='poi-list-badge poi-layer-badge'
+                                                                        style={{
+                                                                            backgroundColor: badgeColor,
+                                                                            color: isLightHexColor(badgeColor) ? '#141414' : '#ffffff'
+                                                                        }}
+                                                                    >
+                                                                        {renderLayerGeometryIcon(geomKind, 13)}
+                                                                    </div>
+                                                                    {isExpanded ? (
+                                                                        <TextInput
+                                                                            class='poi-list-input'
+                                                                            value={displayTitle}
+                                                                            onChange={(value: string) => getViewer()?.updatePoiTitle?.(poiId, value)}
+                                                                        />
+                                                                    ) : (
+                                                                        <>
+                                                                            <div className='poi-list-title-text'>{displayTitle}</div>
+                                                                            {metricSummary ? (
+                                                                                <span className='poi-layer-inline-metric'>{metricSummary}</span>
+                                                                            ) : null}
+                                                                        </>
+                                                                    )}
+                                                                    <button
+                                                                        type='button'
+                                                                        className='poi-list-delete'
+                                                                        title={t('Delete', lang)}
+                                                                        aria-label={t('Delete', lang)}
+                                                                        onClick={(event) => {
+                                                                            event.stopPropagation();
+                                                                            getViewer()?.removePoi?.(poiId);
+                                                                        }}
+                                                                    />
                                                                 </div>
-                                                                <TextInput
-                                                                    class='poi-list-input'
-                                                                    value={String(poi.title ?? `${t('Point', lang)} ${poi.number}`)}
-                                                                    onChange={(value: string) => getViewer()?.updatePoiTitle?.(String(poi.id), value)}
-                                                                />
-                                                                <button
-                                                                    type='button'
-                                                                    className='poi-list-delete'
-                                                                    title={t('Delete', lang)}
-                                                                    aria-label={t('Delete', lang)}
-                                                                    onClick={(event) => {
-                                                                        event.stopPropagation();
-                                                                        getViewer()?.removePoi?.(String(poi.id));
-                                                                    }}
-                                                                />
+                                                                {isExpanded && (
+                                                                    <div className='poi-card-body'>
+                                                                        <div className='poi-meta-row'>
+                                                                            <div className='poi-meta-field'>
+                                                                                <span className='poi-meta-label'>{t('Color', lang)}</span>
+                                                                                <ColorPicker
+                                                                                    class='poi-color-swatch'
+                                                                                    value={hexToArr(badgeColor)}
+                                                                                    onChange={(value: unknown) => {
+                                                                                        const hex = arrToHex(value as number[]);
+                                                                                        getViewer()?.updatePoiColor?.(poiId, hex);
+                                                                                        setProperty('poi.drawColor', hex);
+                                                                                    }}
+                                                                                />
+                                                                            </div>
+                                                                            <span className='poi-layer-meta-summary'>
+                                                                                {metricSummary || t('Point', lang)}
+                                                                            </span>
+                                                                        </div>
+                                                                        <details className='poi-description-field' onClick={event => event.stopPropagation()}>
+                                                                            <summary>{t('Description', lang)}</summary>
+                                                                            <TextAreaInput
+                                                                                class='poi-list-description'
+                                                                                value={String(poi.description ?? '')}
+                                                                                placeholder={t('Description', lang)}
+                                                                                resizable='vertical'
+                                                                                onChange={(value: unknown) => getViewer()?.updatePoiDescription?.(poiId, String(value ?? '').slice(0, 636))}
+                                                                            />
+                                                                        </details>
+                                                                    </div>
+                                                                )}
                                                             </div>
-                                                            {poi.shape && (
-                                                                <div className='poi-shape-badge'>
-                                                                    <span className='poi-shape-badge-kind'>
-                                                                        {poi.shape.kind === 'polygon' ? t('Area', lang) : t('Line', lang)}
-                                                                    </span>
-                                                                    <span className='poi-shape-badge-metrics'>
-                                                                        {formatShapeSummary(poi.shape, String(lang ?? 'en'))}
-                                                                    </span>
-                                                                </div>
-                                                            )}
-                                                        </div>
-                                                    ))}
+                                                        );
+                                                    })}
                                                 </div>
                                             );
                                         })}
@@ -2889,7 +3038,7 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
                 )}
 
                 {isPoiTabActive && (
-                    <div id='poi-save-row' className='poi-footer-actions poi-footer-actions-3'>
+                    <div id='poi-save-row' className='poi-footer-actions' ref={this.exportMenuRef}>
                         <input
                             ref={this.geoJsonInputRef}
                             type='file'
@@ -2901,28 +3050,73 @@ class LeftPanel extends React.Component <{ observerData: ObserverData, setProper
                             type='button'
                             className='poi-footer-btn'
                             title={t('Import GeoJSON', lang)}
-                            onClick={() => this.geoJsonInputRef.current?.click()}
+                            onClick={() => {
+                                this.setState({ exportMenuOpen: false });
+                                this.geoJsonInputRef.current?.click();
+                            }}
                         >
-                            {t('Import', lang)}
+                            {renderGeoJsonActionIcon('import')}
+                            <span>{t('Import GeoJSON', lang)}</span>
                         </button>
-                        <button
-                            type='button'
-                            className='poi-footer-btn'
-                            title={poiSubTab === 'tours' ? t('Export Tour GeoJSON', lang) : t('Export Layer GeoJSON', lang)}
-                            disabled={(poiSubTab === 'tours' ? tourPois.length : vectorPois.length) === 0}
-                            onClick={() => getViewer()?.exportPoiGeoJson?.(poiSubTab === 'tours' ? 'tour' : 'vector')}
-                        >
-                            {poiSubTab === 'tours' ? t('Export Tour', lang) : t('Export Layer', lang)}
-                        </button>
-                        <button
-                            type='button'
-                            className='poi-footer-btn'
-                            title={t('Export All GeoJSON', lang)}
-                            disabled={(tourPois.length + vectorPois.length) === 0}
-                            onClick={() => getViewer()?.exportPoiGeoJson?.('all')}
-                        >
-                            {t('All', lang)}
-                        </button>
+                        <div className='poi-export-dropdown'>
+                            <button
+                                type='button'
+                                className={`poi-footer-btn poi-export-trigger${this.state.exportMenuOpen ? ' open' : ''}`}
+                                title={t('Export GeoJSON', lang)}
+                                aria-haspopup='menu'
+                                aria-expanded={this.state.exportMenuOpen}
+                                disabled={(tourPois.length + vectorPois.length) === 0}
+                                onClick={() => this.setState(prev => ({ exportMenuOpen: !prev.exportMenuOpen }))}
+                            >
+                                {renderGeoJsonActionIcon('export')}
+                                <span>{t('Export GeoJSON', lang)}</span>
+                                <span className='poi-export-caret' aria-hidden='true' />
+                            </button>
+                            {this.state.exportMenuOpen && (
+                                <div className='poi-export-menu' role='menu'>
+                                    <button
+                                        type='button'
+                                        role='menuitem'
+                                        className='poi-export-menu-item'
+                                        disabled={tourPois.length === 0}
+                                        onClick={() => {
+                                            this.setState({ exportMenuOpen: false });
+                                            getViewer()?.exportPoiGeoJson?.('tour');
+                                        }}
+                                    >
+                                        <span>{t('Tour', lang)}</span>
+                                        <span className='poi-export-menu-count'>{tourPois.length}</span>
+                                    </button>
+                                    <button
+                                        type='button'
+                                        role='menuitem'
+                                        className='poi-export-menu-item'
+                                        disabled={vectorPois.length === 0}
+                                        onClick={() => {
+                                            this.setState({ exportMenuOpen: false });
+                                            getViewer()?.exportPoiGeoJson?.('vector');
+                                        }}
+                                    >
+                                        <span>{t('Vector layers', lang)}</span>
+                                        <span className='poi-export-menu-count'>{vectorPois.length}</span>
+                                    </button>
+                                    <div className='poi-export-menu-divider' />
+                                    <button
+                                        type='button'
+                                        role='menuitem'
+                                        className='poi-export-menu-item'
+                                        disabled={(tourPois.length + vectorPois.length) === 0}
+                                        onClick={() => {
+                                            this.setState({ exportMenuOpen: false });
+                                            getViewer()?.exportPoiGeoJson?.('all');
+                                        }}
+                                    >
+                                        <span>{t('Full project', lang)}</span>
+                                        <span className='poi-export-menu-count'>{tourPois.length + vectorPois.length}</span>
+                                    </button>
+                                </div>
+                            )}
+                        </div>
                     </div>
                 )}
 
