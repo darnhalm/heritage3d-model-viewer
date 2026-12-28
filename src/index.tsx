@@ -297,7 +297,14 @@ const observerData: ObserverData = {
         gsplatNodeBounds: false,
         gsplatDebugMode: 'lod',
         gsplatFreeze: false,
-        gsplatPaused: false
+        gsplatPaused: false,
+        gsplatRecording: false,
+        gsplatOrderLabels: false,
+        gsplatOrderPerLod: false,
+        gsplatIdLabels: false,
+        gsplatPick: false,
+        gsplatLodLock: false,
+        gsplatLodLevel: 0
     },
     animation: {
         playing: false,
@@ -368,6 +375,7 @@ const observerData: ObserverData = {
         cameras: '[]',
         selectedCamera: '',
         hasGsplat: false,
+        gsplatMaxLod: 0,
         unlit: false,
         isTileset: false,
         image2d: false,

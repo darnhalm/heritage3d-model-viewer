@@ -144,6 +144,7 @@ import { ShadowCatcher } from './shadow-catcher';
 import { normalizeThemeColor } from './theme';
 import { TileResolutionTint } from './tile-resolution-tint';
 import { GeoscanResourceProvider } from './tiles/geoscan-resource';
+import { GSplatDebugRecorder, intersectRayWithObb, type GSplatLiveNode, type GSplatPickedNodeInfo } from './tiles/gsplat-debug-recorder';
 import { InteriorEnclosureProbe } from './tiles/interior-enclosure-probe';
 import { debugResourceName, type TileDebugContext } from './tiles/tile-debug-trace';
 import { canonicalDatasetCacheKey, DiskCachedTileResourceProvider } from './tiles/tile-disk-cache';
@@ -1112,6 +1113,18 @@ class Viewer {
     /** Prevent Stop from reopening Freeze while the Materials tab is being left. */
     private closingTileDebugMode = false;
 
+    /** Запись и перемотка истории spatial LOD для GSplat-сцен. */
+    private gsplatDebugRecorder = new GSplatDebugRecorder();
+
+    /** Выбранный кликом spatial-узел (`instanceIndex:nodeIndex`). */
+    private gsplatPickedNodeKey: string | null = null;
+
+    /** Подробная карточка выбранного spatial-узла для HUD. */
+    private gsplatPickedNodeInfo: GSplatPickedNodeInfo | null = null;
+
+    /** Последний снимок spatial-узлов для пикинга и подписей. */
+    private gsplatLastLiveNodes: GSplatLiveNode[] = [];
+
     /** Идёт ли проигрывание истории. */
     private tileReplayPlaying = false;
 
@@ -1186,7 +1199,9 @@ class Viewer {
     private tilePickIsClick = false;
 
     private readonly onTilePickMouseDown = (event: MouseEvent) => {
-        const picking = this.observer.get('debug.tilePick') || this.observer.get('fragment.selecting');
+        const picking = this.observer.get('debug.tilePick') ||
+            this.observer.get('debug.gsplatPick') ||
+            this.observer.get('fragment.selecting');
         if (event.button !== 0 || event.target !== this.canvas || !picking) return;
         const rect = this.canvas.getBoundingClientRect();
         this.tilePickDown = {
@@ -1211,6 +1226,8 @@ class Viewer {
                 this.pickFragmentAt(this.tilePickDown.canvasX, this.tilePickDown.canvasY);
             } else if (this.observer.get('debug.tilePick')) {
                 this.pickDebugTileAt(this.tilePickDown.canvasX, this.tilePickDown.canvasY);
+            } else if (this.observer.get('debug.gsplatPick')) {
+                this.pickDebugGSplatNodeAt(this.tilePickDown.canvasX, this.tilePickDown.canvasY);
             }
         }
         this.tilePickDown = null;
@@ -2415,7 +2432,7 @@ class Viewer {
         // Double click: one depth pick followed by the same short 2x zoom-to-point as NASA-AMMOS.
         canvas.addEventListener('dblclick', (event: MouseEvent) => {
             if (this.walkPlacementController.active) return;
-            if (this.observer.get('measure.enabled') || this.observer.get('debug.tilePick')) return;
+            if (this.observer.get('measure.enabled') || this.observer.get('debug.tilePick') || this.observer.get('debug.gsplatPick')) return;
             if (this.reopenFragmentPanelAt(event.offsetX, event.offsetY)) return;
             this._pickAndCenterAt(event.offsetX, event.offsetY);
         });
@@ -2423,7 +2440,7 @@ class Viewer {
         // double tap (mobile): same as dblclick when second tap within delay and radius
         canvas.addEventListener('touchend', (event: TouchEvent) => {
             if (this.walkPlacementController.active) return;
-            if (this.observer.get('measure.enabled') || this.observer.get('debug.tilePick')) return;
+            if (this.observer.get('measure.enabled') || this.observer.get('debug.tilePick') || this.observer.get('debug.gsplatPick')) return;
             if (event.changedTouches.length !== 1) return;
             const touch = event.changedTouches[0];
             const rect = canvas.getBoundingClientRect();
@@ -2922,8 +2939,10 @@ class Viewer {
         // каждой остановки камеры считаем треугольники» и «не считаем вовсе».
         this.adoptScaleBarSample(point);
         const manager = this.tileManager;
-        if (!manager || !this.observer.get('debug.tileRecording')) return;
-        const time = manager.getRecordingDuration();
+        const recordingTiles = !!manager && !!this.observer.get('debug.tileRecording');
+        const recordingGsplat = !recordingTiles && !!this.observer.get('scene.hasGsplat') && !!this.observer.get('debug.gsplatRecording');
+        if (!recordingTiles && !recordingGsplat) return;
+        const time = recordingTiles ? manager.getRecordingDuration() : this.gsplatDebugRecorder.getDuration();
         this.surfaceNavigationEvents.push({ type, time, point: point.clone() });
         this.tileReplayTimeline?.invalidate();
         this.renderNextFrame();
@@ -2956,7 +2975,9 @@ class Viewer {
         const replay = Number(this.observer.get('debug.tileReplay') ?? -1);
         // Recording captures the point but deliberately shows no overlay on the model.
         // Surface markers belong to replay, where the recorded camera and event time exist.
-        if (this.observer.get('debug.tileRecording') || !this.observer.get('debug.tileFreeze') || replay < 0) return null;
+        const isRecording = !!this.observer.get('debug.tileRecording') || !!this.observer.get('debug.gsplatRecording');
+        const isFrozen = !!this.observer.get('debug.tileFreeze') || !!this.observer.get('debug.gsplatFreeze');
+        if (isRecording || !isFrozen || replay < 0) return null;
         for (let i = this.surfaceNavigationEvents.length - 1; i >= 0; --i) {
             if (this.surfaceNavigationEvents[i].time <= replay) return this.surfaceNavigationEvents[i];
         }
@@ -3907,10 +3928,42 @@ class Viewer {
             'debug.tileOrderLabels': () => this.renderNextFrame(),
             'debug.tileIdLabels': () => this.renderNextFrame(),
             'debug.tileOrderPerLod': () => this.renderNextFrame(),
-            'debug.gsplatNodeBounds': () => this.renderNextFrame(),
+            'debug.gsplatNodeBounds': (enabled: boolean) => {
+                if (!enabled && this.observer.get('debug.gsplatPick')) {
+                    this.observer.set('debug.gsplatPick', false);
+                }
+                this.renderNextFrame();
+            },
             'debug.gsplatDebugMode': () => this.renderNextFrame(),
+            'debug.gsplatOrderLabels': () => this.renderNextFrame(),
+            'debug.gsplatIdLabels': () => this.renderNextFrame(),
+            'debug.gsplatOrderPerLod': () => this.renderNextFrame(),
+            'debug.gsplatPick': (enabled: boolean) => {
+                if (enabled) {
+                    if (this.observer.get('measure.enabled')) this.observer.set('measure.enabled', false);
+                    if (this.observer.get('poi.enabled')) this.observer.set('poi.enabled', false);
+                    if (this.observer.get('debug.withTextureOnly')) this.observer.set('debug.withTextureOnly', false);
+                } else {
+                    this.gsplatPickedNodeKey = null;
+                    this.gsplatPickedNodeInfo = null;
+                }
+                this.updatePickCursor();
+                this.renderNextFrame();
+            },
+            'debug.gsplatRecording': (recording: boolean) => {
+                if (this.closingTileDebugMode) return;
+                if (recording) {
+                    this.startGSplatReplayRecording();
+                } else {
+                    this.stopGSplatReplayRecording();
+                }
+                this.renderNextFrame();
+            },
             'debug.gsplatFreeze': (enabled: boolean) => {
                 if (enabled) {
+                    if (this.observer.get('debug.gsplatRecording')) {
+                        this.observer.set('debug.gsplatRecording', false);
+                    }
                     if (!this.observer.get('debug.gsplatPaused')) {
                         this.observer.set('debug.gsplatPaused', true);
                     }
@@ -3918,6 +3971,8 @@ class Viewer {
                     this.captureFrozenTileCamera(true, false);
                     this.enterFrozenTileCameraInspector();
                 } else {
+                    this.tileReplayPlaying = false;
+                    this.observer.set('debug.tileReplay', -1);
                     this.restoreFrozenTileCameraView();
                     this.captureFrozenTileCamera(false, false);
                     this.gsplatFrozenLodCamera = null;
@@ -3929,6 +3984,8 @@ class Viewer {
                 this.syncGSplatStreamingDebugControls();
                 this.renderNextFrame();
             },
+            'debug.gsplatLodLock': () => this.applyGSplatLodIsolate(),
+            'debug.gsplatLodLevel': () => this.applyGSplatLodIsolate(),
             // Отладка тайлов: отрисовка не gated dirty-флагом (onPrerender читает флаги живьём),
             // поэтому достаточно попросить кадр — там оверлей либо нарисуется, либо очистится.
             'debug.tileDebug': (enabled: boolean) => {
@@ -9431,6 +9488,18 @@ class Viewer {
         this.observer.set('debug.gsplatDebugMode', 'lod');
         this.observer.set('debug.gsplatFreeze', false);
         this.observer.set('debug.gsplatPaused', false);
+        this.observer.set('debug.gsplatRecording', false);
+        this.observer.set('debug.gsplatOrderLabels', false);
+        this.observer.set('debug.gsplatOrderPerLod', false);
+        this.observer.set('debug.gsplatIdLabels', false);
+        this.observer.set('debug.gsplatPick', false);
+        this.observer.set('debug.gsplatLodLock', false);
+        this.observer.set('debug.gsplatLodLevel', 0);
+        this.observer.set('scene.gsplatMaxLod', 0);
+        this.gsplatDebugRecorder.clear();
+        this.gsplatPickedNodeKey = null;
+        this.gsplatPickedNodeInfo = null;
+        this.gsplatLastLiveNodes = [];
         this.observer.set('scene.tilesetMaxDepth', 0);
         this.observer.set('scene.tilesetLoadCount', 0);
         this.observer.set('scene.tilesetStats', '{"loading":0,"queued":0,"failed":0,"depthCounts":[]}');
@@ -9856,7 +9925,9 @@ class Viewer {
     }
 
     private updatePickCursor() {
-        const picking = !!this.observer.get('debug.tilePick') || !!this.observer.get('fragment.selecting');
+        const picking = !!this.observer.get('debug.tilePick') ||
+            !!this.observer.get('debug.gsplatPick') ||
+            !!this.observer.get('fragment.selecting');
         this.canvas.style.cursor = picking ? 'crosshair' : '';
     }
 
@@ -10387,15 +10458,25 @@ class Viewer {
     /** Применить к менеджеру текущую отметку перемотки из observer. */
     private applyTileReplay() {
         const limit = Number(this.observer.get('debug.tileReplay') ?? -1);
-        this.tileManager?.setReplayLimit(limit);
-        // Вместе с отбором отматываем и саму камеру: тайлы ехали к тем её положениям, и без
-        // этого перемотка показывала бы их отбор от камеры на момент заморозки.
-        const world = this.tileManager?.applyReplayView(limit) ?? null;
-        if (this.frozenTileCamera) {
-            if (!this.frozenTileCameraAtFreeze) {
-                this.frozenTileCameraAtFreeze = this.frozenTileCamera.world.clone();
+        if (this.tileManager) {
+            this.tileManager.setReplayLimit(limit);
+            // Вместе с отбором отматываем и саму камеру: тайлы ехали к тем её положениям, и без
+            // этого перемотка показывала бы их отбор от камеры на момент заморозки.
+            const world = this.tileManager.applyReplayView(limit) ?? null;
+            if (this.frozenTileCamera) {
+                if (!this.frozenTileCameraAtFreeze) {
+                    this.frozenTileCameraAtFreeze = this.frozenTileCamera.world.clone();
+                }
+                this.frozenTileCamera.world.copy(world ?? this.frozenTileCameraAtFreeze);
             }
-            this.frozenTileCamera.world.copy(world ?? this.frozenTileCameraAtFreeze);
+        } else if (this.observer.get('scene.hasGsplat') && this.gsplatDebugRecorder.getDuration() > 0) {
+            const world = this.gsplatDebugRecorder.getCameraWorldAt(limit);
+            if (this.frozenTileCamera) {
+                if (!this.frozenTileCameraAtFreeze) {
+                    this.frozenTileCameraAtFreeze = this.frozenTileCamera.world.clone();
+                }
+                this.frozenTileCamera.world.copy(world ?? this.frozenTileCameraAtFreeze);
+            }
         }
         this.renderNextFrame();
     }
@@ -10473,6 +10554,9 @@ class Viewer {
         this.closingTileDebugMode = true;
         this.tileManager?.stopLoadHistory();
         this.tileManager?.releaseRecordedSelections();
+        this.gsplatDebugRecorder.clear();
+        this.gsplatPickedNodeKey = null;
+        this.gsplatPickedNodeInfo = null;
         this.tileReplayPlaying = false;
         this.tileReplayCursorValue = 0;
         this.observer.set('debug.tileRecording', false);
@@ -10482,15 +10566,145 @@ class Viewer {
         [
             'debug.tileDebug', 'debug.tileLodColor', 'debug.tileOrderLabels',
             'debug.tileIdLabels', 'debug.tileOrderPerLod', 'debug.tilePick',
-            'debug.tileIsolatePick', 'debug.tileCheckerFill', 'debug.tileLodLock'
+            'debug.tileIsolatePick', 'debug.tileCheckerFill', 'debug.tileLodLock',
+            'debug.gsplatRecording', 'debug.gsplatFreeze', 'debug.gsplatPaused',
+            'debug.gsplatLodColor', 'debug.gsplatNodeBounds', 'debug.gsplatOrderLabels',
+            'debug.gsplatIdLabels', 'debug.gsplatOrderPerLod', 'debug.gsplatPick',
+            'debug.gsplatLodLock'
         ].forEach(path => this.observer.set(path, false));
         this.tileManager?.setFrozen(false);
         this.tileManager?.setPaused(false);
+        this.applyGSplatLodIsolate();
+        this.syncGSplatStreamingDebugControls();
         this.tileReplayTimeline?.destroy();
         this.tileReplayTimeline = null;
         this.surfaceNavigationEvents.length = 0;
         document.body.classList.remove('timeline-open');
         this.closingTileDebugMode = false;
+        this.renderNextFrame();
+    }
+
+    /** @returns Active recording duration for whichever debugger (3D Tiles or GSplat) is active. */
+    private getActiveReplayDuration(): number {
+        if (this.tileManager) return this.tileManager.getRecordingDuration();
+        if (this.observer.get('scene.hasGsplat')) return this.gsplatDebugRecorder.getDuration();
+        return 0;
+    }
+
+    /** Start a new Spatial LOD streaming recording episode on GSplat scenes. */
+    private startGSplatReplayRecording() {
+        if (!this.observer.get('scene.hasGsplat')) return;
+        if (this.observer.get('debug.gsplatFreeze')) {
+            this.observer.set('debug.gsplatFreeze', false);
+        } else {
+            this.observer.set('debug.tileReplay', -1);
+        }
+        this.gsplatDebugRecorder.start(this.tileDiagnosticContext());
+        this.surfaceNavigationEvents.length = 0;
+        this.tileReplayPlaying = false;
+        this.tileReplayCursorValue = 0;
+        this.tileReplayTimeline?.invalidate();
+        if (this.observer.get('debug.gsplatPaused')) {
+            this.observer.set('debug.gsplatPaused', false);
+        }
+        this.renderNextFrame();
+    }
+
+    /** Stop GSplat streaming recording and open the replay timeline with frozen camera. */
+    private stopGSplatReplayRecording() {
+        if (!this.gsplatDebugRecorder.isRecording()) return;
+        this.gsplatDebugRecorder.stop();
+        this.tileReplayPlaying = false;
+        this.observer.set('debug.tileReplay', -1);
+        if (!this.observer.get('debug.gsplatFreeze')) {
+            this.observer.set('debug.gsplatFreeze', true);
+        }
+        this.renderNextFrame();
+    }
+
+    /** Export the recorded GSplat Spatial LOD diagnostic trace as JSON. */
+    private downloadGSplatDebugTrace() {
+        if (this.observer.get('debug.gsplatRecording')) return;
+        if (this.gsplatDebugRecorder.getDuration() <= 0) return;
+        const source = this.observer.get('scene.representations.geoscanSource') ||
+            new URLSearchParams(window.location.search).get('load') || '';
+        const trace = this.gsplatDebugRecorder.toTraceJson();
+        const data = {
+            ...trace,
+            source: {
+                url: debugResourceName(source),
+                representation: this.observer.get('scene.representations.selected') || null
+            },
+            environmentAtExport: {
+                userAgent: navigator.userAgent,
+                hardwareConcurrency: navigator.hardwareConcurrency,
+                deviceMemory: (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? null,
+                backend: this.app.graphicsDevice.deviceType,
+                viewport: {
+                    width: this.app.graphicsDevice.width,
+                    height: this.app.graphicsDevice.height,
+                    dpr: window.devicePixelRatio
+                }
+            },
+            surfaceEvents: this.surfaceNavigationEvents.map(event => ({
+                type: event.type,
+                tMs: event.time * 1000,
+                point: event.point.toArray()
+            }))
+        };
+        const url = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `h3d-gsplat-debug-${trace.startedAt.replace(/[:.]/g, '-')}.json`;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    /** Apply native PlayCanvas GSplat LOD range isolation (`lodRangeMin`/`lodRangeMax`). */
+    private applyGSplatLodIsolate() {
+        const locked = !!this.observer.get('debug.gsplatLodLock');
+        const maxLod = Math.max(0, Number(this.observer.get('scene.gsplatMaxLod') ?? 0));
+        const level = Math.max(0, Math.min(maxLod, Math.round(Number(this.observer.get('debug.gsplatLodLevel') ?? 0))));
+        for (const entity of this.entities) {
+            const comps = entity.findComponents('gsplat') as Array<{ lodRangeMin?: number; lodRangeMax?: number }>;
+            for (const comp of comps) {
+                comp.lodRangeMin = locked ? level : 0;
+                comp.lodRangeMax = locked ? level : Math.max(10, maxLod);
+            }
+        }
+        this.renderNextFrame();
+    }
+
+    /**
+     * Pick the nearest spatial octree node OBB under a canvas click.
+     *
+     * @param canvasX - Click X coordinate in canvas CSS pixels.
+     * @param canvasY - Click Y coordinate in canvas CSS pixels.
+     */
+    private pickDebugGSplatNodeAt(canvasX: number, canvasY: number) {
+        const { origin, direction } = this.getPickRay(canvasX, canvasY);
+        let bestVisibleKey: string | null = null;
+        let bestVisibleT = Number.POSITIVE_INFINITY;
+        let bestAnyKey: string | null = null;
+        let bestAnyT = Number.POSITIVE_INFINITY;
+
+        for (const node of this.gsplatLastLiveNodes) {
+            const t = intersectRayWithObb(origin, direction, node.worldCenter, node.ax, node.ay, node.az);
+            if (t === null) continue;
+            if (node.currentLod >= 0 && t < bestVisibleT) {
+                bestVisibleT = t;
+                bestVisibleKey = node.key;
+            }
+            if (t < bestAnyT) {
+                bestAnyT = t;
+                bestAnyKey = node.key;
+            }
+        }
+
+        this.gsplatPickedNodeKey = bestVisibleKey ?? bestAnyKey;
+        if (!this.gsplatPickedNodeKey) {
+            this.gsplatPickedNodeInfo = null;
+        }
         this.renderNextFrame();
     }
 
@@ -10543,7 +10757,7 @@ class Viewer {
      * @returns Whether a recorded tile timeline was available.
      */
     private toggleTileReplayPlayback() {
-        const total = this.tileManager?.getRecordingDuration() ?? 0;
+        const total = this.getActiveReplayDuration();
         if (total <= 0) return false;
         this.tileReplayPlaying = !this.tileReplayPlaying;
         if (this.tileReplayPlaying) {
@@ -11771,7 +11985,7 @@ class Viewer {
         // Шаг проигрывания истории — здесь, а не в обновлении оверлея: запрос кадра изнутри
         // самого кадра следующего не даёт, и проигрывание вставало после первого шага.
         if (this.tileReplayPlaying) {
-            this.advanceTileReplay(this.tileManager?.getRecordingDuration() ?? 0, deltaTime);
+            this.advanceTileReplay(this.getActiveReplayDuration(), deltaTime);
         }
         const xrActive = !!this.xrController?.active;
         if (xrActive) {
@@ -11814,6 +12028,9 @@ class Viewer {
         if (this.observer.get('debug.tileRecording')) {
             this.tileManager?.setDiagnosticContext(this.tileDiagnosticContext());
             this.tileManager?.recordFrame();
+        }
+        if (this.observer.get('debug.gsplatRecording')) {
+            this.renderNextFrame();
         }
 
         // Surface markers use the camera pose produced above. In particular, a pan marker must
@@ -12831,13 +13048,29 @@ class Viewer {
             };
             this.tileManager.debugDraw(this.debugTiles, this.debugTilesSolid, this.debugTilesFill, mode, style);
         }
-        this.updateTileOrderLabels();
         const gsplatDebugEnabled = !!this.observer.get('scene.hasGsplat') &&
             (!!this.observer.get('debug.gsplatNodeBounds') || !!this.observer.get('debug.gsplatLodColor') ||
-                !!this.observer.get('debug.gsplatFreeze') || !!this.observer.get('debug.gsplatPaused'));
+                !!this.observer.get('debug.gsplatFreeze') || !!this.observer.get('debug.gsplatPaused') ||
+                !!this.observer.get('debug.gsplatRecording') || !!this.observer.get('debug.gsplatOrderLabels') ||
+                !!this.observer.get('debug.gsplatIdLabels') || !!this.observer.get('debug.gsplatPick') ||
+                !!this.observer.get('debug.gsplatLodLock'));
         this.syncGSplatStreamingDebugControls();
         this.gsplatDebugStats = gsplatDebugEnabled ?
             this.updateGSplatDebugBounds(!!this.observer.get('debug.gsplatNodeBounds')) : null;
+        if (!gsplatDebugEnabled && this.observer.get('scene.hasGsplat')) {
+            // Even when diagnostics are collapsed, keep scene.gsplatMaxLod populated so the
+            // Isolate LOD slider immediately knows the octree's LOD depth when opened.
+            let maxLod = 0;
+            for (const manager of this.getGSplatManagers()) {
+                for (const inst of manager.world?._octreeInstances?.values?.() ?? []) {
+                    maxLod = Math.max(maxLod, Number(inst.octree?.lodLevels ?? 1) - 1);
+                }
+            }
+            if (maxLod !== Number(this.observer.get('scene.gsplatMaxLod') ?? 0)) {
+                this.observer.set('scene.gsplatMaxLod', maxLod);
+            }
+        }
+        this.updateTileOrderLabels();
         this.debugTiles.update();
         this.debugTilesFill.update();
         this.debugTilesSolid.update();
@@ -12979,12 +13212,12 @@ class Viewer {
             const mode = (this.observer.get('debug.gsplatDebugMode') as 'state' | 'lod') ?? 'lod';
             const lods = s.lodCounts.map((count, lod) => `L${lod}:${count}`).filter(label => !label.endsWith(':0')).join('  ');
             const flags = [
-                this.observer.get('debug.gsplatFreeze') ? 'FROZEN' : '',
-                this.observer.get('debug.gsplatPaused') ? 'PAUSED' : ''
+                this.observer.get('debug.gsplatRecording') ? 'RECORDING' :
+                    (this.observer.get('debug.gsplatFreeze') && this.gsplatDebugRecorder.getDuration() > 0 ? 'TIMELINE' :
+                        (this.observer.get('debug.gsplatFreeze') ? 'FROZEN' : '')),
+                this.observer.get('debug.gsplatPaused') ? 'PAUSED' : '',
+                this.observer.get('debug.gsplatLodLock') ? `LOCK L${Number(this.observer.get('debug.gsplatLodLevel') ?? 0)}` : ''
             ].filter(Boolean).join(' ');
-            // Легенда имеет смысл, только когда на экране действительно цвета LOD: это либо
-            // раскраска самих сплатов, либо режим `lod` у границ узлов. В режиме `state`
-            // границы окрашены по состоянию загрузки, и палитра уровней там ни при чём.
             const lodColored = !!this.observer.get('debug.gsplatLodColor') || mode === 'lod';
             this.renderLodLegend(s.lodCounts, lodColored, lod => s.maxLod - lod);
             this.setHudText(
@@ -12993,6 +13226,16 @@ class Viewer {
                 `files loaded ${s.loadedFiles}   running ${s.runningFiles}   queued ${s.queuedFiles}\n` +
                 `splats ${s.activeSplats.toLocaleString()} / ${s.budget.toLocaleString()}${lodColored ? '' : `\n${lods || 'LOD selection pending'}`}`
             );
+            const picked = this.gsplatPickedNodeInfo;
+            if (picked) {
+                const orderInfo = picked.order ? `   order #${picked.order} (L#${picked.lodOrder ?? 0})` : '';
+                this.appendHudText(
+                    `\n\nPICKED NODE   #${picked.nodeIndex}   LOD ${picked.currentLod >= 0 ? `L${picked.currentLod}` : 'none'} (opt L${picked.optimalLod})   ${picked.state.toUpperCase()}\n` +
+                    `size ${picked.size[0].toFixed(2)}×${picked.size[1].toFixed(2)}×${picked.size[2].toFixed(2)}   dist ${picked.distance.toFixed(2)}${orderInfo}`
+                );
+            } else if (this.observer.get('debug.gsplatPick')) {
+                this.appendHudText('\n\nPICK NODE: click a spatial node');
+            }
             return;
         }
 
@@ -13092,20 +13335,20 @@ class Viewer {
      * `DebugLines` не умеет, поэтому проекция и отрисовка живут здесь.
      */
     private updateTileOrderLabels() {
-        // Не требуем включённых границ тайлов: номера — самостоятельный режим, и смотреть их
-        // поверх чистой сцены обычно удобнее, чем поверх сетки рамок.
-        const showIds = !!this.observer.get('debug.tileIdLabels');
-        const showOrder = !!this.observer.get('debug.tileOrderLabels');
-        const enabled = !!this.tileManager && (showOrder || showIds);
+        const showTileIds = !!this.observer.get('debug.tileIdLabels');
+        const showTileOrder = !!this.observer.get('debug.tileOrderLabels');
+        const tileLabelsEnabled = !!this.tileManager && (showTileOrder || showTileIds);
 
-        if (!enabled) {
+        const showGsplatIds = !!this.observer.get('debug.gsplatIdLabels');
+        const showGsplatOrder = !!this.observer.get('debug.gsplatOrderLabels');
+        const gsplatLabelsEnabled = !tileLabelsEnabled && !!this.observer.get('scene.hasGsplat') && (showGsplatOrder || showGsplatIds);
+
+        if (!tileLabelsEnabled && !gsplatLabelsEnabled) {
             if (this.tileOrderCanvas) this.tileOrderCanvas.style.display = 'none';
             return;
         }
 
         const sceneCanvas = this.app.graphicsDevice.canvas as HTMLCanvasElement;
-        // Канвас без раскладки (скрытая вкладка, свёрнутая встройка) рисовать незачем: работа
-        // ушла бы в никуда, а `getContext` на нулевом размере ещё и бросает при чтении.
         if (sceneCanvas.clientWidth <= 0 || sceneCanvas.clientHeight <= 0) {
             if (this.tileOrderCanvas) this.tileOrderCanvas.style.display = 'none';
             return;
@@ -13136,46 +13379,63 @@ class Viewer {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.clearRect(0, 0, width, height);
 
-        this.tileManager?.collectOrderLabels(this.tileOrderLabels);
-        if (this.tileOrderLabels.length === 0) return;
-
-        // Ближние подписи рисуем последними: при наложении сверху окажется та, что ближе.
         const camera = this.camera.camera;
-        // Глубину считаем сами, а не берём `z` у проекции: в перспективе там расстояние по оси
-        // взгляда, а в ортогональной — другая величина, и диапазон плоскостей отсечения к ней
-        // неприменим. Из-за этого в ортогональном режиме пропадали все подписи разом.
         tileLabelViewInv.copy(this.camera.getWorldTransform()).invert();
-        const perLod = !!this.observer.get('debug.tileOrderPerLod');
         const screen: Array<{ x: number, y: number, text: string, depth: number, lod: number }> = [];
-        for (const { center, order, lodOrder, name, depth: lod } of this.tileOrderLabels) {
-            tileLabelViewInv.transformPoint(center, tileLabelView);
-            // Камера смотрит вдоль минус Z, поэтому глубина — это минус координата.
-            const depth = -tileLabelView.z;
-            if (depth <= camera.nearClip || depth >= camera.farClip) continue;
-            const point = camera.worldToScreen(center, tileLabelScreen);
-            if (point.x < -40 || point.y < -20 || point.x > width + 40 || point.y > height + 20) continue;
-            // Идентификатор перекрывает порядок: это разные вопросы к одной картинке, и
-            // показывать оба значения в одном кружке негде.
-            const value = showIds ? name : String(perLod ? lodOrder : order);
-            screen.push({ x: point.x, y: point.y, text: value, depth, lod });
+
+        if (tileLabelsEnabled) {
+            this.tileManager?.collectOrderLabels(this.tileOrderLabels);
+            if (this.tileOrderLabels.length === 0) return;
+            const perLod = !!this.observer.get('debug.tileOrderPerLod');
+            for (const { center, order, lodOrder, name, depth: lod } of this.tileOrderLabels) {
+                tileLabelViewInv.transformPoint(center, tileLabelView);
+                const depth = -tileLabelView.z;
+                if (depth <= camera.nearClip || depth >= camera.farClip) continue;
+                const point = camera.worldToScreen(center, tileLabelScreen);
+                if (point.x < -40 || point.y < -20 || point.x > width + 40 || point.y > height + 20) continue;
+                const value = showTileIds ? name : String(perLod ? lodOrder : order);
+                screen.push({ x: point.x, y: point.y, text: value, depth, lod });
+            }
+        } else {
+            const perLod = !!this.observer.get('debug.gsplatOrderPerLod');
+            const replay = Number(this.observer.get('debug.tileReplay') ?? -1);
+            const inReplay = !!this.observer.get('debug.gsplatFreeze') && this.gsplatDebugRecorder.getDuration() > 0 && replay >= 0;
+            const sourceNodes = inReplay ?
+                this.gsplatDebugRecorder.getNodesAt(replay) :
+                this.gsplatLastLiveNodes.map((n) => {
+                    const ord = this.gsplatDebugRecorder.getLiveOrder(n.key);
+                    return { ...n, order: ord?.order ?? 0, lodOrder: ord?.lodOrder ?? 0 };
+                });
+            for (const node of sourceNodes) {
+                if (node.currentLod < 0) continue;
+                tileLabelViewInv.transformPoint(node.worldCenter, tileLabelView);
+                const depth = -tileLabelView.z;
+                if (depth <= camera.nearClip || depth >= camera.farClip) continue;
+                const point = camera.worldToScreen(node.worldCenter, tileLabelScreen);
+                if (point.x < -40 || point.y < -20 || point.x > width + 40 || point.y > height + 20) continue;
+                const value = showGsplatIds ?
+                    `#${node.nodeIndex}·L${node.currentLod}` :
+                    String((perLod ? node.lodOrder : node.order) || node.nodeIndex + 1);
+                screen.push({ x: point.x, y: point.y, text: value, depth, lod: Math.max(0, node.maxLod - node.currentLod) });
+            }
         }
+
+        if (screen.length === 0) return;
         screen.sort((a, b) => b.depth - a.depth);
 
         ctx.font = '600 12px ui-monospace, Menlo, monospace';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        const qualityDepth = this.observer.get('debug.tileDebugMode') === 'quality' ? this.tileManager.maxLodDepth : undefined;
+        const qualityDepth = tileLabelsEnabled && this.observer.get('debug.tileDebugMode') === 'quality' ?
+            this.tileManager?.maxLodDepth : undefined;
         for (const label of screen) {
             const text = label.text;
             const w = ctx.measureText(text).width + 10;
             const h = 16;
-            // Подложка в цвете уровня — та же палитра, что у легенды и полоски долей: номер
-            // сразу говорит и «когда доехал», и «какого уровня».
             ctx.fillStyle = lodColorCss(label.lod, qualityDepth);
             ctx.beginPath();
             ctx.roundRect(label.x - w / 2, label.y - h / 2, w, h, 4);
             ctx.fill();
-            // Цвет цифры выбираем по яркости подложки: на жёлтом и голубом белый не читается.
             const [r, g, b] = lodColorRgb(label.lod, qualityDepth);
             ctx.fillStyle = (0.299 * r + 0.587 * g + 0.114 * b) > 0.55 ? '#101010' : '#ffffff';
             ctx.fillText(text, label.x, label.y);
@@ -13199,10 +13459,13 @@ class Viewer {
      */
     private updateTileReplayBar() {
         const manager = this.tileManager;
-        const duration = manager?.getRecordingDuration() ?? 0;
-        const enabled = !!manager && !!this.observer.get('debug.tileFreeze') && duration > 0;
-        // Пока шкала внизу, поднимаем над ней круглую панель кнопок — иначе она садится ровно
-        // на ряд перемотки и закрывает его.
+        const tileDuration = manager?.getRecordingDuration() ?? 0;
+        const tileEnabled = !!manager && !!this.observer.get('debug.tileFreeze') && tileDuration > 0;
+        const gsplatDuration = !tileEnabled && !!this.observer.get('scene.hasGsplat') ? this.gsplatDebugRecorder.getDuration() : 0;
+        const gsplatEnabled = !tileEnabled && !!this.observer.get('debug.gsplatFreeze') && gsplatDuration > 0;
+        const duration = tileEnabled ? tileDuration : gsplatDuration;
+        const enabled = tileEnabled || gsplatEnabled;
+
         document.body.classList.toggle('timeline-open', enabled);
         if (!enabled) {
             this.tileReplayTimeline?.hide();
@@ -13212,13 +13475,11 @@ class Viewer {
         if (!this.tileReplayTimeline) {
             if (this.tileReplayTimelineLoading) return;
 
-            // Важно: import остаётся именно здесь. Rollup вынесет UI, ResizeObserver и все
-            // обработчики дорожки в отдельный чанк, которого нет в стартовом запросе.
             const lang = this.observer.get('ui.language') as string | undefined;
             const sceneCanvas = this.app.graphicsDevice.canvas as HTMLCanvasElement;
             const parent = sceneCanvas.parentElement ?? document.body;
             this.tileReplayTimelineLoading = import('./ui/tile-replay-timeline').then(({ TileReplayTimeline }) => {
-                if (this.destroyed || !this.observer.get('debug.tileFreeze')) {
+                if (this.destroyed || (!this.observer.get('debug.tileFreeze') && !this.observer.get('debug.gsplatFreeze'))) {
                     this.tileReplayTimelineLoading = null;
                     return;
                 }
@@ -13240,7 +13501,7 @@ class Viewer {
                     pan: t('Pan', lang)
                 }, {
                     onStep: (delta) => {
-                        const total = this.tileManager?.getRecordingDuration() ?? 0;
+                        const total = this.getActiveReplayDuration();
                         const now = Number(this.observer.get('debug.tileReplay') ?? -1);
                         const base = now < 0 ? total : now;
                         const value = Math.max(0, Math.min(total, base + delta / this.tileReplayFps));
@@ -13268,10 +13529,16 @@ class Viewer {
                         this.tileReplayLoop = !this.tileReplayLoop;
                         this.renderNextFrame();
                     },
-                    onRecordAgain: () => this.observer.set('debug.tileRecording', true),
-                    onExport: () => this.downloadTileDebugTrace(),
+                    onRecordAgain: () => {
+                        if (this.tileManager) this.observer.set('debug.tileRecording', true);
+                        else this.observer.set('debug.gsplatRecording', true);
+                    },
+                    onExport: () => {
+                        if (this.tileManager) this.downloadTileDebugTrace();
+                        else this.downloadGSplatDebugTrace();
+                    },
                     onScrub: (value) => {
-                        const total = this.tileManager?.getRecordingDuration() ?? 0;
+                        const total = this.getActiveReplayDuration();
                         this.tileReplayPlaying = false;
                         this.tileReplayCursorValue = Math.max(0, Math.min(total, value));
                         this.observer.set('debug.tileReplay', value >= total ? -1 : value);
@@ -13295,9 +13562,9 @@ class Viewer {
             speed: this.tileReplaySpeed,
             displayUnit: this.tileReplayDisplayUnit,
             fps: this.tileReplayFps,
-            scheme: this.observer.get('debug.tileDebugMode') ?? 'lod',
-            maxLodDepth: manager.maxLodDepth,
-            milestones: manager.getLoadOrderMilestones(),
+            scheme: tileEnabled ? (this.observer.get('debug.tileDebugMode') ?? 'lod') : 'lod',
+            maxLodDepth: tileEnabled && manager ? manager.maxLodDepth : this.gsplatDebugRecorder.getMaxLod(),
+            milestones: tileEnabled && manager ? manager.getLoadOrderMilestones() : this.gsplatDebugRecorder.getMilestones(),
             surfaceEvents: this.surfaceNavigationEvents.map(event => ({ type: event.type, time: event.time }))
         };
         this.tileReplayTimeline.update(state);
@@ -13482,7 +13749,8 @@ class Viewer {
         // Стиль каркаса общий с тайлами: настройка одна, и обе отладки выглядят одинаково.
         const boundsStyle = {
             lineThickness: Number(this.observer.get('debug.tileLineThickness') ?? 1),
-            checker: this.observer.get('debug.tileLineStyle') !== 'solid'
+            checker: this.observer.get('debug.tileLineStyle') !== 'solid',
+            checkerFill: !!this.observer.get('debug.tileCheckerFill')
         };
         const cameraPos = this.camera.getPosition();
         const stateColors = {
@@ -13492,6 +13760,9 @@ class Viewer {
             loading: 0xff00bfff,
             missing: 0xff888888
         };
+
+        const liveNodes: GSplatLiveNode[] = [];
+        let instanceIndex = 0;
 
         for (const manager of managers) {
             const world = manager.world;
@@ -13511,20 +13782,14 @@ class Viewer {
                 const bounds = inst.octree?.nodeBoundsMinMax as Float32Array | undefined;
                 const infos = inst.nodeInfos as Array<{ currentLod: number; optimalLod: number }> | undefined;
                 const worldMat = inst.placement?.node?.getWorldTransform?.() as Mat4 | undefined;
-                if (!bounds || !infos || !worldMat) continue;
-                stats.nodes += infos.length;
+                if (!bounds || !infos || !worldMat) {
+                    instanceIndex++;
+                    continue;
+                }
                 for (let i = 0; i < infos.length; i++) {
                     const info = infos[i];
                     const current = Number(info.currentLod);
                     const optimal = Number(info.optimalLod);
-                    const transitioning = current !== optimal || current < 0;
-                    if (current >= 0) {
-                        stats.visibleNodes++;
-                        stats.lodCounts[current] = (stats.lodCounts[current] ?? 0) + 1;
-                    }
-                    if (transitioning) stats.transitioningNodes++;
-                    if (!drawBounds) continue;
-
                     const b = i * 6;
                     const center = new Vec3(
                         (bounds[b] + bounds[b + 3]) * 0.5,
@@ -13540,32 +13805,112 @@ class Viewer {
                     const ax = worldMat.transformVector(new Vec3(half.x, 0, 0), new Vec3());
                     const ay = worldMat.transformVector(new Vec3(0, half.y, 0), new Vec3());
                     const az = worldMat.transformVector(new Vec3(0, 0, half.z), new Vec3());
-                    const mode = this.observer.get('debug.gsplatDebugMode') ?? 'lod';
-                    let color = lodColorAbgr(worldMaxLod - current);
-                    if (mode === 'state') {
-                        const pending = inst.pendingVisibleAdds?.has?.(i) ||
-                            (current >= 0 && inst.pendingDecrements?.has?.(i));
-                        color = current < 0 ? (pending ? stateColors.loading : stateColors.missing) :
-                            (current === optimal ? stateColors.optimal :
-                                (current > optimal ? stateColors.coarser : stateColors.finer));
-                    } else if (current < 0) {
-                        color = stateColors.missing;
-                    }
-                    // Тот же каркас, что у полигональных тайлов: толстые рёбра, шахматное
-                    // чередование яркости у соседей и та же настройка толщины. Раньше здесь
-                    // была тонкая линия без стиля, и две одинаковые по смыслу отладки
-                    // выглядели по-разному.
-                    const parity = (
-                        Math.round(gridIndex(worldCenter, ax)) +
-                        Math.round(gridIndex(worldCenter, ay)) +
-                        Math.round(gridIndex(worldCenter, az))
-                    ) & 1;
-                    const edge = (!boundsStyle.checker || parity) ? color : dimColor(color, 0.55);
-                    const width = Math.min(8, Math.max(0.5, boundsStyle.lineThickness)) * EDGE_WIDTH_UNIT;
-                    this.debugTilesSolid.obbEdgesThick(worldCenter, ax, ay, az, cameraPos, width, edge);
+                    const pending = !!(inst.pendingVisibleAdds?.has?.(i) ||
+                        (current >= 0 && inst.pendingDecrements?.has?.(i)));
+                    liveNodes.push({
+                        key: `${instanceIndex}:${i}`,
+                        instanceIndex,
+                        nodeIndex: i,
+                        currentLod: current,
+                        optimalLod: optimal,
+                        maxLod: worldMaxLod,
+                        pending,
+                        worldCenter,
+                        ax,
+                        ay,
+                        az
+                    });
                 }
+                instanceIndex++;
             }
         }
+
+        if (stats.maxLod !== Number(this.observer.get('scene.gsplatMaxLod') ?? 0)) {
+            this.observer.set('scene.gsplatMaxLod', stats.maxLod);
+        }
+        this.gsplatLastLiveNodes = liveNodes;
+
+        if (this.observer.get('debug.gsplatRecording')) {
+            this.gsplatDebugRecorder.recordFrame(
+                this.camera.getWorldTransform(),
+                this.camera.camera?.fov ?? 50,
+                liveNodes
+            );
+        } else {
+            this.gsplatDebugRecorder.observeLiveNodes(liveNodes);
+        }
+
+        const replay = Number(this.observer.get('debug.tileReplay') ?? -1);
+        const inReplay = !!this.observer.get('debug.gsplatFreeze') &&
+            this.gsplatDebugRecorder.getDuration() > 0 &&
+            replay >= 0;
+        const nodesToRender = inReplay ?
+            this.gsplatDebugRecorder.getNodesAt(replay).map(n => ({ ...n, pending: false })) :
+            liveNodes;
+
+        if (inReplay) {
+            stats.maxLod = Math.max(stats.maxLod, this.gsplatDebugRecorder.getMaxLod());
+        }
+
+        const mode = this.observer.get('debug.gsplatDebugMode') ?? 'lod';
+        let nextPickedInfo: GSplatPickedNodeInfo | null = null;
+
+        stats.nodes = nodesToRender.length;
+        for (const node of nodesToRender) {
+            const current = node.currentLod;
+            const optimal = node.optimalLod;
+            const transitioning = current !== optimal || current < 0;
+            if (current >= 0) {
+                stats.visibleNodes++;
+                stats.lodCounts[current] = (stats.lodCounts[current] ?? 0) + 1;
+            }
+            if (transitioning) stats.transitioningNodes++;
+
+            const nodeState: GSplatPickedNodeInfo['state'] = current < 0 ?
+                (node.pending ? 'loading' : 'missing') :
+                (current === optimal ? 'optimal' : (current > optimal ? 'coarser' : 'finer'));
+
+            const isPicked = this.gsplatPickedNodeKey === node.key;
+            if (isPicked) {
+                const ord = this.gsplatDebugRecorder.getLiveOrder(node.key);
+                nextPickedInfo = {
+                    key: node.key,
+                    instanceIndex: node.instanceIndex,
+                    nodeIndex: node.nodeIndex,
+                    currentLod: current,
+                    optimalLod: optimal,
+                    maxLod: node.maxLod,
+                    state: nodeState,
+                    worldCenter: [node.worldCenter.x, node.worldCenter.y, node.worldCenter.z],
+                    size: [node.ax.length() * 2, node.ay.length() * 2, node.az.length() * 2],
+                    distance: node.worldCenter.distance(cameraPos),
+                    order: ord?.order,
+                    lodOrder: ord?.lodOrder,
+                    firstSeenSec: ord?.time
+                };
+            }
+
+            if (!drawBounds && !isPicked) continue;
+
+            let color = lodColorAbgr(Math.max(0, node.maxLod - current));
+            if (mode === 'state') {
+                color = stateColors[nodeState];
+            } else if (current < 0) {
+                color = stateColors.missing;
+            }
+            const parity = (
+                Math.round(gridIndex(node.worldCenter, node.ax)) +
+                Math.round(gridIndex(node.worldCenter, node.ay)) +
+                Math.round(gridIndex(node.worldCenter, node.az))
+            ) & 1;
+            const edge = isPicked ? 0xffffffff : ((!boundsStyle.checker || parity) ? color : dimColor(color, 0.55));
+            const width = Math.min(8, Math.max(0.5, boundsStyle.lineThickness)) * EDGE_WIDTH_UNIT * (isPicked ? 1.6 : 1);
+            this.debugTilesSolid.obbEdgesThick(node.worldCenter, node.ax, node.ay, node.az, cameraPos, width, edge);
+            if (drawBounds && boundsStyle.checker && boundsStyle.checkerFill && current >= 0 && !parity) {
+                this.debugTilesFill.obbFaces(node.worldCenter, node.ax, node.ay, node.az, 0x33000000);
+            }
+        }
+        this.gsplatPickedNodeInfo = nextPickedInfo;
         return stats;
     }
 

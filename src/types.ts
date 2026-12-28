@@ -255,7 +255,21 @@ export interface ObserverData {
         /** Заморозить камеру, по которой движок выбирает spatial LOD. */
         gsplatFreeze?: boolean,
         /** Не запускать новые GSplat-загрузки; уже идущие запросы завершаются. */
-        gsplatPaused?: boolean
+        gsplatPaused?: boolean,
+        /** Идёт запись истории стриминга spatial LOD сплатов. */
+        gsplatRecording?: boolean,
+        /** Показывать порядок загрузки spatial-узлов сплатов. */
+        gsplatOrderLabels?: boolean,
+        /** Нумеровать spatial-узлы заново внутри каждого LOD. */
+        gsplatOrderPerLod?: boolean,
+        /** Показывать ID spatial-узлов сплатов. */
+        gsplatIdLabels?: boolean,
+        /** Режим выбора отдельного spatial-узла кликом. */
+        gsplatPick?: boolean,
+        /** Изолировать конкретный уровень spatial LOD сплатов. */
+        gsplatLodLock?: boolean,
+        /** Выбранный уровень spatial LOD сплатов (0 = самый детальный). */
+        gsplatLodLevel?: number
     },
     animation: {
         playing: boolean,
@@ -343,6 +357,8 @@ export interface ObserverData {
         cameras: string,
         selectedCamera: string,
         hasGsplat?: boolean,
+        /** Максимальный уровень LOD у загруженного spatial-сплатсета — верх ползунка изоляции. */
+        gsplatMaxLod?: number,
         /** Все материалы сцены unlit (KHR_materials_unlit): свет на затенение не влияет. */
         unlit?: boolean,
         isTileset?: boolean,

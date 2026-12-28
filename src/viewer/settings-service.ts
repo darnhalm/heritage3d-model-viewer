@@ -496,6 +496,13 @@ class SettingsService {
         o.set('debug.gsplatDebugMode', 'lod');
         o.set('debug.gsplatFreeze', false);
         o.set('debug.gsplatPaused', false);
+        o.set('debug.gsplatRecording', false);
+        o.set('debug.gsplatOrderLabels', false);
+        o.set('debug.gsplatOrderPerLod', false);
+        o.set('debug.gsplatIdLabels', false);
+        o.set('debug.gsplatPick', false);
+        o.set('debug.gsplatLodLock', false);
+        o.set('debug.gsplatLodLevel', 0);
         o.set('measure.enabled', false);
         o.set('measure.unit', 'm');
         o.set('measure.scaleBar', false);
@@ -641,6 +648,8 @@ class SettingsService {
             // плеере. Визуальные предпочтения можно восстановить, активные режимы — нет.
             if (['debug.tileDebug', 'debug.tileCheckerFill', 'debug.tilePick', 'debug.tileIsolatePick',
                 'debug.gsplatLodColor', 'debug.gsplatNodeBounds', 'debug.gsplatFreeze', 'debug.gsplatPaused',
+                'debug.gsplatRecording', 'debug.gsplatOrderLabels', 'debug.gsplatOrderPerLod',
+                'debug.gsplatIdLabels', 'debug.gsplatPick', 'debug.gsplatLodLock',
                 'debug.tileFreeze', 'debug.tileRecording', 'debug.tilePaused', 'debug.tileLodLock',
                 'debug.tileLodColor'].indexOf(path) !== -1) {
                 this.observer.set(path, false);

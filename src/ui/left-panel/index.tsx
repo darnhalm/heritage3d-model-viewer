@@ -1683,7 +1683,7 @@ class LeftPanel extends React.Component<{ observerData: ObserverData, setPropert
     private previousAlignmentVisibilitySaved = false;
 
     shouldComponentUpdate(nextProps: Readonly<{ observerData: ObserverData; setProperty: SetProperty; }>, nextState: LeftPanelState): boolean {
-        const keys = ['camera', 'debug', 'measure.unit', 'measure.calibrated', 'scene.cameras', 'scene.selectedCamera', 'scene.selectedNode', 'scene.hasGsplat', 'scene.unlit', 'scene.isTileset', 'scene.image2d', 'scene.imageHd', 'scene.imageFilter', 'scene.tilesetLit', 'scene.tilesetMaxDepth', 'scene.representations', 'scene.materialChannelsWithTextures', 'scene.materialChannelFilenames', 'scene.materialChannelFormats', 'scene.selectedMaterialNames', 'scene.selectedMaterialFactors', 'scene.selectedMaterialColor', 'scene.selectedSpecularColor', 'scene.availableUvSets', 'scene.variants', 'scene.variant', 'scene.texelDensitySummary', 'scene.texelDensityReport', 'runtime', 'poi', 'skybox', 'light', 'shadowCatcher', 'ui.language', 'animation.list'];
+        const keys = ['camera', 'debug', 'measure.unit', 'measure.calibrated', 'scene.cameras', 'scene.selectedCamera', 'scene.selectedNode', 'scene.hasGsplat', 'scene.gsplatMaxLod', 'scene.unlit', 'scene.isTileset', 'scene.image2d', 'scene.imageHd', 'scene.imageFilter', 'scene.tilesetLit', 'scene.tilesetMaxDepth', 'scene.representations', 'scene.materialChannelsWithTextures', 'scene.materialChannelFilenames', 'scene.materialChannelFormats', 'scene.selectedMaterialNames', 'scene.selectedMaterialFactors', 'scene.selectedMaterialColor', 'scene.selectedSpecularColor', 'scene.availableUvSets', 'scene.variants', 'scene.variant', 'scene.texelDensitySummary', 'scene.texelDensityReport', 'runtime', 'poi', 'skybox', 'light', 'shadowCatcher', 'ui.language', 'animation.list'];
         const a = extract(nextProps.observerData, keys);
         const b = extract(this.props.observerData, keys);
         return JSON.stringify(a) !== JSON.stringify(b) ||
@@ -2249,11 +2249,15 @@ class LeftPanel extends React.Component<{ observerData: ObserverData, setPropert
                                 )}
                                 {observerData?.scene?.hasGsplat && (
                                     <div className='materials-layer-category'>
-                                        <div className='materials-layer-category-title'>{t('Spatial LOD Debug', lang)} (4)</div>
+                                        <div className='materials-layer-category-title'>{t('Spatial LOD Debug', lang)}</div>
                                         {materialActionButton(t('Color Splats by LOD', lang), !!observerData?.debug?.gsplatLodColor, () => toggleObserverBoolean('debug.gsplatLodColor', !!observerData?.debug?.gsplatLodColor))}
                                         {materialActionButton(t('Spatial Node Bounds', lang), !!observerData?.debug?.gsplatNodeBounds, () => toggleObserverBoolean('debug.gsplatNodeBounds', !!observerData?.debug?.gsplatNodeBounds))}
                                         {observerData?.debug?.gsplatNodeBounds && (
                                             <>
+                                                <div className='materials-layer-normals-row materials-layer-scheme-row'>
+                                                    {materialActionButton(t('By LOD', lang), (observerData?.debug?.gsplatDebugMode ?? 'lod') !== 'state', () => setProperty('debug.gsplatDebugMode', 'lod'))}
+                                                    {materialActionButton(t('By State', lang), (observerData?.debug?.gsplatDebugMode ?? 'lod') === 'state', () => setProperty('debug.gsplatDebugMode', 'state'))}
+                                                </div>
                                                 {materialActionButton(
                                                     t('Checker Frame', lang),
                                                     observerData?.debug?.tileLineStyle !== 'solid',
@@ -2262,10 +2266,9 @@ class LeftPanel extends React.Component<{ observerData: ObserverData, setPropert
                                                         setProperty('debug.tileLineStyle', checker ? 'solid' : 'checker');
                                                     }
                                                 )}
-                                                <div className='materials-layer-normals-row'>
-                                                    {materialActionButton(t('By State', lang), (observerData?.debug?.gsplatDebugMode ?? 'lod') === 'state', () => setProperty('debug.gsplatDebugMode', 'state'))}
-                                                    {materialActionButton(t('By LOD', lang), (observerData?.debug?.gsplatDebugMode ?? 'lod') !== 'state', () => setProperty('debug.gsplatDebugMode', 'lod'))}
-                                                </div>
+                                                {observerData?.debug?.tileLineStyle !== 'solid' && (
+                                                    materialActionButton(t('Checker Fill', lang), !!observerData?.debug?.tileCheckerFill, () => toggleObserverBoolean('debug.tileCheckerFill', !!observerData?.debug?.tileCheckerFill))
+                                                )}
                                                 <Slider
                                                     label={t('Line Thickness', lang)}
                                                     precision={1}
@@ -2275,41 +2278,119 @@ class LeftPanel extends React.Component<{ observerData: ObserverData, setPropert
                                                     value={observerData?.debug?.tileLineThickness ?? 1}
                                                     setProperty={(value: number) => setProperty('debug.tileLineThickness', value)}
                                                 />
+                                                {materialActionButton(t('Pick Node', lang), !!observerData?.debug?.gsplatPick, () => toggleObserverBoolean('debug.gsplatPick', !!observerData?.debug?.gsplatPick))}
                                             </>
                                         )}
-                                        <div className='materials-layer-inline-hint'>
-                                            {t('LOD diagnostics use the live streaming state.', lang)}
-                                        </div>
-                                        {/* Тот же блок управления показом, что и у полигональных тайлов:
-                                            заморозка камеры и пауза загрузки — одно и то же действие,
-                                            и выглядеть они должны одинаково. */}
+                                        {materialActionButton(t('Node labels', lang), !!(observerData?.debug?.gsplatOrderLabels || observerData?.debug?.gsplatIdLabels), () => {
+                                            const debug = getViewer()?.observer;
+                                            const on = !!(debug?.get?.('debug.gsplatOrderLabels') || debug?.get?.('debug.gsplatIdLabels'));
+                                            setProperty('debug.gsplatOrderLabels', !on);
+                                            setProperty('debug.gsplatIdLabels', false);
+                                        })}
+                                        {(observerData?.debug?.gsplatOrderLabels || observerData?.debug?.gsplatIdLabels) && (
+                                            <>
+                                                <div className='materials-layer-normals-row materials-layer-scheme-row'>
+                                                    {materialActionButton(t('Load order', lang), !observerData?.debug?.gsplatIdLabels, () => {
+                                                        setProperty('debug.gsplatIdLabels', false);
+                                                        setProperty('debug.gsplatOrderLabels', true);
+                                                    })}
+                                                    {materialActionButton(t('Node ID', lang), !!observerData?.debug?.gsplatIdLabels, () => {
+                                                        setProperty('debug.gsplatOrderLabels', false);
+                                                        setProperty('debug.gsplatIdLabels', true);
+                                                    })}
+                                                </div>
+                                                {!observerData?.debug?.gsplatIdLabels && (
+                                                    materialActionButton(t('Number within each LOD', lang), !!observerData?.debug?.gsplatOrderPerLod, () => toggleObserverBoolean('debug.gsplatOrderPerLod', !!observerData?.debug?.gsplatOrderPerLod))
+                                                )}
+                                            </>
+                                        )}
                                         <div className='tile-playback-toolbar'>
                                             <button
                                                 type='button'
-                                                className={`tile-playback-button${observerData?.debug?.gsplatFreeze ? ' active' : ''}`}
-                                                title={t('Freeze LOD Camera', lang)}
-                                                aria-label={t('Freeze LOD Camera', lang)}
-                                                aria-pressed={!!observerData?.debug?.gsplatFreeze}
-                                                onClick={() => toggleObserverBoolean('debug.gsplatFreeze', !!observerData?.debug?.gsplatFreeze)}
+                                                className={`tile-playback-button${observerData?.debug?.gsplatRecording ? ' active' : ''}`}
+                                                title={t('Start recording', lang)}
+                                                aria-label={t('Start recording', lang)}
+                                                aria-pressed={!!observerData?.debug?.gsplatRecording}
+                                                disabled={!!observerData?.debug?.gsplatRecording}
+                                                onClick={() => setProperty('debug.gsplatRecording', true)}
                                             >
                                                 <span className='tile-playback-glyph-stack'>
                                                     <span className='material-symbols-outlined'>photo_camera</span>
-                                                    <span className='material-symbols-outlined tile-playback-glyph-badge'>ac_unit</span>
+                                                    <span className='material-symbols-outlined tile-playback-glyph-badge tile-recording-badge'>circle</span>
                                                 </span>
                                             </button>
-                                            <button
-                                                type='button'
-                                                className={`tile-playback-button${observerData?.debug?.gsplatPaused ? ' active' : ''}`}
-                                                title={t(observerData?.debug?.gsplatPaused ? 'Resume Loading' : 'Pause Loading', lang)}
-                                                aria-label={t(observerData?.debug?.gsplatPaused ? 'Resume Loading' : 'Pause Loading', lang)}
-                                                aria-pressed={!!observerData?.debug?.gsplatPaused}
-                                                onClick={() => toggleObserverBoolean('debug.gsplatPaused', !!observerData?.debug?.gsplatPaused)}
-                                            >
-                                                <span className='material-symbols-outlined'>
-                                                    {observerData?.debug?.gsplatPaused ? 'play_arrow' : 'pause'}
-                                                </span>
-                                            </button>
+                                            {!!observerData?.debug?.gsplatRecording && (
+                                                <button
+                                                    type='button'
+                                                    className='tile-playback-button'
+                                                    title={t('Stop recording', lang)}
+                                                    aria-label={t('Stop recording', lang)}
+                                                    onClick={() => setProperty('debug.gsplatRecording', false)}
+                                                >
+                                                    <span className='material-symbols-outlined'>stop</span>
+                                                </button>
+                                            )}
+                                            {!observerData?.debug?.gsplatRecording && !!observerData?.debug?.gsplatFreeze && (
+                                                <button
+                                                    type='button'
+                                                    className='tile-playback-button'
+                                                    title={t('Exit timeline', lang)}
+                                                    aria-label={t('Exit timeline', lang)}
+                                                    onClick={() => {
+                                                        setProperty('debug.gsplatFreeze', false);
+                                                        setProperty('debug.gsplatPaused', false);
+                                                    }}
+                                                >
+                                                    <span className='material-symbols-outlined'>close</span>
+                                                </button>
+                                            )}
+                                            {!observerData?.debug?.gsplatRecording && !observerData?.debug?.gsplatFreeze && (
+                                                <>
+                                                    <button
+                                                        type='button'
+                                                        className='tile-playback-button'
+                                                        title={t('Freeze LOD Camera', lang)}
+                                                        aria-label={t('Freeze LOD Camera', lang)}
+                                                        aria-pressed={false}
+                                                        onClick={() => setProperty('debug.gsplatFreeze', true)}
+                                                    >
+                                                        <span className='tile-playback-glyph-stack'>
+                                                            <span className='material-symbols-outlined'>photo_camera</span>
+                                                            <span className='material-symbols-outlined tile-playback-glyph-badge'>ac_unit</span>
+                                                        </span>
+                                                    </button>
+                                                    <button
+                                                        type='button'
+                                                        className={`tile-playback-button${observerData?.debug?.gsplatPaused ? ' active' : ''}`}
+                                                        title={t(observerData?.debug?.gsplatPaused ? 'Resume Loading' : 'Pause Loading', lang)}
+                                                        aria-label={t(observerData?.debug?.gsplatPaused ? 'Resume Loading' : 'Pause Loading', lang)}
+                                                        aria-pressed={!!observerData?.debug?.gsplatPaused}
+                                                        onClick={() => toggleObserverBoolean('debug.gsplatPaused', !!observerData?.debug?.gsplatPaused)}
+                                                    >
+                                                        <span className='material-symbols-outlined'>
+                                                            {observerData?.debug?.gsplatPaused ? 'play_arrow' : 'pause'}
+                                                        </span>
+                                                    </button>
+                                                </>
+                                            )}
                                         </div>
+                                        {(observerData?.scene?.gsplatMaxLod ?? 0) > 0 && (
+                                            <span title={t('Leftmost position turns isolation off; further right shows only the chosen level.', lang)} style={{ display: 'contents' }}>
+                                                <Slider
+                                                    label={t('Isolate LOD', lang)}
+                                                    precision={0}
+                                                    min={-1}
+                                                    max={Math.max(0, observerData?.scene?.gsplatMaxLod ?? 0)}
+                                                    step={1}
+                                                    value={observerData?.debug?.gsplatLodLock ?
+                                                        Math.min(observerData?.debug?.gsplatLodLevel ?? 0, observerData?.scene?.gsplatMaxLod ?? 0) : -1}
+                                                    setProperty={(value: number) => {
+                                                        if (value >= 0) setProperty('debug.gsplatLodLevel', value);
+                                                        setProperty('debug.gsplatLodLock', value >= 0);
+                                                    }}
+                                                />
+                                            </span>
+                                        )}
                                     </div>
                                 )}
                                 {materialRenderCategories.map((cat, ci) => (
