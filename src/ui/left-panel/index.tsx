@@ -1629,6 +1629,12 @@ const renderPlusIcon = () => (
     </svg>
 );
 
+const renderGroupChevronIcon = () => (
+    <svg width='11' height='11' viewBox='0 0 12 12' fill='none' aria-hidden='true'>
+        <path d='M3 4.5L6 7.5L9 4.5' stroke='currentColor' strokeWidth='1.6' strokeLinecap='round' strokeLinejoin='round' />
+    </svg>
+);
+
 type LeftPanelState = {
     tab: LeftPanelTab;
     draggingPoiId: string | null;
@@ -1639,6 +1645,8 @@ type LeftPanelState = {
     exportMenuOpen: boolean;
     editingTourName: string | null;
     editingTourDraft: string;
+    collapsedTours: string[];
+    collapsedLayers: string[];
 };
 
 class LeftPanel extends React.Component<{ observerData: ObserverData, setProperty: SetProperty }, LeftPanelState> {
@@ -1651,7 +1659,9 @@ class LeftPanel extends React.Component<{ observerData: ObserverData, setPropert
         activePoiCardId: null,
         exportMenuOpen: false,
         editingTourName: null,
-        editingTourDraft: ''
+        editingTourDraft: '',
+        collapsedTours: [],
+        collapsedLayers: []
     };
 
     private collapseHandler: (() => void) | null = null;
@@ -1685,7 +1695,9 @@ class LeftPanel extends React.Component<{ observerData: ObserverData, setPropert
             nextState.activePoiCardId !== this.state.activePoiCardId ||
             nextState.exportMenuOpen !== this.state.exportMenuOpen ||
             nextState.editingTourName !== this.state.editingTourName ||
-            nextState.editingTourDraft !== this.state.editingTourDraft;
+            nextState.editingTourDraft !== this.state.editingTourDraft ||
+            nextState.collapsedTours !== this.state.collapsedTours ||
+            nextState.collapsedLayers !== this.state.collapsedLayers;
     }
 
     componentDidMount(): void {
@@ -2044,9 +2056,29 @@ class LeftPanel extends React.Component<{ observerData: ObserverData, setPropert
                 this.handlePoiCardClick(String(items[0].id));
             }
         };
+        const toggleTourCollapsed = (tourName: string) => {
+            this.setState(prev => ({
+                collapsedTours: prev.collapsedTours.includes(tourName) ?
+                    prev.collapsedTours.filter(name => name !== tourName) :
+                    [...prev.collapsedTours, tourName]
+            }));
+        };
+        const toggleLayerCollapsed = (layerName: string) => {
+            this.setState(prev => ({
+                collapsedLayers: prev.collapsedLayers.includes(layerName) ?
+                    prev.collapsedLayers.filter(name => name !== layerName) :
+                    [...prev.collapsedLayers, layerName]
+            }));
+        };
         const commitTourRename = (oldName: string) => {
             const next = this.state.editingTourDraft.trim();
-            this.setState({ editingTourName: null, editingTourDraft: '' });
+            this.setState(prev => ({
+                editingTourName: null as string | null,
+                editingTourDraft: '',
+                collapsedTours: next && next !== oldName ?
+                    prev.collapsedTours.map(name => (name === oldName ? next : name)) :
+                    prev.collapsedTours
+            }));
             if (next && next !== oldName) {
                 getViewer()?.renamePoiTour?.(oldName, next);
             }
@@ -2721,21 +2753,42 @@ class LeftPanel extends React.Component<{ observerData: ObserverData, setPropert
                                         )}
                                         {[...vectorGroups.entries()].map(([layerName, items]) => {
                                             const anyVisible = items.some(it => it.visible !== false);
+                                            const isCollapsed = this.state.collapsedLayers.includes(layerName);
                                             const visibleItems = draggingPoiId ? items.filter(it => String(it.id) !== draggingPoiId) : items;
                                             const draggedBelongsHere = !!draggingPoiId && items.some(it => String(it.id) === draggingPoiId);
                                             return (
                                                 <div key={layerName} className='poi-vector-layer-group'>
-                                                    <div className='poi-vector-layer-header'>
-                                                        <span className='poi-vector-layer-name' title={layerName}>
-                                                            {`${layerName} (${items.length})`}
-                                                        </span>
-                                                        <div className='poi-vector-layer-controls'>
+                                                    <div
+                                                        className='poi-vector-layer-header poi-layer-group-header'
+                                                        onDoubleClick={() => toggleLayerCollapsed(layerName)}
+                                                    >
+                                                        <div className='poi-tour-header-main'>
+                                                            <button
+                                                                type='button'
+                                                                className={`poi-group-chevron${isCollapsed ? ' collapsed' : ''}`}
+                                                                aria-expanded={!isCollapsed}
+                                                                onClick={(event) => {
+                                                                    event.stopPropagation();
+                                                                    toggleLayerCollapsed(layerName);
+                                                                }}
+                                                                onDoubleClick={event => event.stopPropagation()}
+                                                            >
+                                                                {renderGroupChevronIcon()}
+                                                            </button>
+                                                            <span className='poi-vector-layer-name' title={layerName}>
+                                                                {`${layerName} (${items.length})`}
+                                                            </span>
+                                                        </div>
+                                                        <div className='poi-vector-layer-controls' onDoubleClick={event => event.stopPropagation()}>
                                                             <button
                                                                 type='button'
                                                                 className={`poi-vector-layer-icon-btn${anyVisible ? '' : ' muted'}`}
                                                                 title={anyVisible ? t('Hide layer', lang) : t('Show layer', lang)}
                                                                 aria-label={anyVisible ? t('Hide layer', lang) : t('Show layer', lang)}
-                                                                onClick={() => getViewer()?.setPoiLayerVisibility?.(layerName, !anyVisible)}
+                                                                onClick={(event) => {
+                                                                    event.stopPropagation();
+                                                                    getViewer()?.setPoiLayerVisibility?.(layerName, !anyVisible);
+                                                                }}
                                                             >
                                                                 {renderLayerEyeIcon(anyVisible)}
                                                             </button>
@@ -2744,11 +2797,14 @@ class LeftPanel extends React.Component<{ observerData: ObserverData, setPropert
                                                                 className='poi-vector-layer-icon-btn poi-vector-layer-delete'
                                                                 title={t('Delete', lang)}
                                                                 aria-label={t('Delete', lang)}
-                                                                onClick={() => getViewer()?.removePoiLayer?.(layerName)}
+                                                                onClick={(event) => {
+                                                                    event.stopPropagation();
+                                                                    getViewer()?.removePoiLayer?.(layerName);
+                                                                }}
                                                             />
                                                         </div>
                                                     </div>
-                                                    {visibleItems.map((poi) => {
+                                                    {!isCollapsed && visibleItems.map((poi) => {
                                                         const poiId = String(poi.id);
                                                         const isExpanded = expandedVectorId === poiId;
                                                         const geomKind: 'pin' | 'stroke' | 'polygon' = poi.shape?.kind === 'polygon' ?
@@ -2844,7 +2900,7 @@ class LeftPanel extends React.Component<{ observerData: ObserverData, setPropert
                                                             </React.Fragment>
                                                         );
                                                     })}
-                                                    {draggedBelongsHere && !dragOverPoiId && <div className='poi-list-placeholder' />}
+                                                    {!isCollapsed && draggedBelongsHere && !dragOverPoiId && <div className='poi-list-placeholder' />}
                                                 </div>
                                             );
                                         })}
@@ -2860,6 +2916,7 @@ class LeftPanel extends React.Component<{ observerData: ObserverData, setPropert
                                                 (activeTourItems[0] ? String(activeTourItems[0].id) : (tourPois[0] ? String(tourPois[0].id) : null));
                                             return [...tourGroups.entries()].map(([tourName, items]) => {
                                                 const isActiveTour = tourName === activeTourName;
+                                                const isCollapsed = this.state.collapsedTours.includes(tourName);
                                                 const anyVisible = items.length === 0 || items.some(it => it.visible !== false);
                                                 const visibleItems = draggingPoiId ? items.filter(it => String(it.id) !== draggingPoiId) : items;
                                                 const draggedBelongsHere = !!draggingPoiId && items.some(it => String(it.id) === draggingPoiId);
@@ -2869,8 +2926,25 @@ class LeftPanel extends React.Component<{ observerData: ObserverData, setPropert
                                                         <div
                                                             className={`poi-vector-layer-header poi-tour-group-header${isActiveTour ? ' active' : ''}`}
                                                             onClick={() => selectTourBlock(tourName)}
+                                                            onDoubleClick={(event) => {
+                                                                if (isRenaming) return;
+                                                                event.preventDefault();
+                                                                toggleTourCollapsed(tourName);
+                                                            }}
                                                         >
                                                             <div className='poi-tour-header-main'>
+                                                                <button
+                                                                    type='button'
+                                                                    className={`poi-group-chevron${isCollapsed ? ' collapsed' : ''}`}
+                                                                    aria-expanded={!isCollapsed}
+                                                                    onClick={(event) => {
+                                                                        event.stopPropagation();
+                                                                        toggleTourCollapsed(tourName);
+                                                                    }}
+                                                                    onDoubleClick={event => event.stopPropagation()}
+                                                                >
+                                                                    {renderGroupChevronIcon()}
+                                                                </button>
                                                                 <span className={`poi-tour-active-dot${isActiveTour ? ' active' : ''}`} aria-hidden='true' />
                                                                 {isRenaming ? (
                                                                     <input
@@ -2879,6 +2953,7 @@ class LeftPanel extends React.Component<{ observerData: ObserverData, setPropert
                                                                         value={this.state.editingTourDraft}
                                                                         autoFocus
                                                                         onClick={event => event.stopPropagation()}
+                                                                        onDoubleClick={event => event.stopPropagation()}
                                                                         onChange={event => this.setState({ editingTourDraft: event.target.value })}
                                                                         onBlur={() => commitTourRename(tourName)}
                                                                         onKeyDown={(event) => {
@@ -2895,16 +2970,12 @@ class LeftPanel extends React.Component<{ observerData: ObserverData, setPropert
                                                                     <span
                                                                         className='poi-vector-layer-name'
                                                                         title={tourName}
-                                                                        onDoubleClick={(event) => {
-                                                                            event.stopPropagation();
-                                                                            this.setState({ editingTourName: tourName, editingTourDraft: tourName });
-                                                                        }}
                                                                     >
                                                                         {`${tourName} (${items.length})`}
                                                                     </span>
                                                                 )}
                                                             </div>
-                                                            <div className='poi-vector-layer-controls'>
+                                                            <div className='poi-vector-layer-controls' onDoubleClick={event => event.stopPropagation()}>
                                                                 {tourGroups.size > 1 && (
                                                                     <button
                                                                         type='button'
@@ -2957,12 +3028,12 @@ class LeftPanel extends React.Component<{ observerData: ObserverData, setPropert
                                                                 />
                                                             </div>
                                                         </div>
-                                                        {items.length === 0 && (
+                                                        {!isCollapsed && items.length === 0 && (
                                                             <div className='poi-tour-empty-hint'>
                                                                 {t('Click on the model surface to add a point to this tour.', lang)}
                                                             </div>
                                                         )}
-                                                        {visibleItems.map((poi) => {
+                                                        {!isCollapsed && visibleItems.map((poi) => {
                                                             const poiId = String(poi.id);
                                                             const isExpanded = expandedId === poiId;
                                                             return (
@@ -3206,7 +3277,7 @@ class LeftPanel extends React.Component<{ observerData: ObserverData, setPropert
                                                                 </React.Fragment>
                                                             );
                                                         })}
-                                                        {draggedBelongsHere && !dragOverPoiId && <div className='poi-list-placeholder' />}
+                                                        {!isCollapsed && draggedBelongsHere && !dragOverPoiId && <div className='poi-list-placeholder' />}
                                                     </div>
                                                 );
                                             });

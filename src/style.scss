@@ -6968,8 +6968,10 @@ $panel-focus-shadow: 0 0 7px 1px rgba(var(--theme-glow-rgb), 0.18) !important;
     border: 1px solid rgba(255, 255, 255, 0.08);
 }
 
-.poi-tour-group-header {
+.poi-tour-group-header,
+.poi-layer-group-header {
     cursor: pointer;
+    user-select: none;
     transition: background-color 0.14s ease, border-color 0.14s ease;
 
     &:hover {
@@ -6979,6 +6981,31 @@ $panel-focus-shadow: 0 0 7px 1px rgba(var(--theme-glow-rgb), 0.18) !important;
     &.active {
         background: rgba(var(--theme-primary-rgb), 0.12);
         border-color: rgba(var(--theme-bright-rgb), 0.45);
+    }
+}
+
+.poi-group-chevron {
+    width: 16px;
+    height: 16px;
+    padding: 0;
+    margin-left: -2px;
+    flex: 0 0 16px;
+    border: 0;
+    border-radius: 3px;
+    background: transparent;
+    color: #9ba2ae;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: transform 0.14s ease, color 0.14s ease;
+
+    &:hover {
+        color: #ffffff;
+    }
+
+    &.collapsed {
+        transform: rotate(-90deg);
     }
 }
 
