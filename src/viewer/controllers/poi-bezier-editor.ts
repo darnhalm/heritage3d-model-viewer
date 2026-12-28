@@ -112,6 +112,8 @@ export class PoiBezierEditor {
 
     private dragTarget: DragTarget | null = null;
 
+    private dragCoupleSymmetry = false;
+
     private dragMoved = false;
 
     private pendingDragMove: { x: number; y: number; altKey: boolean } | null = null;
@@ -368,12 +370,12 @@ export class PoiBezierEditor {
             ));
             if (this.dragTarget.kind === 'cp1') {
                 node.cp1 = handlePos;
-                if (!breakSymmetry && node.cp2) {
+                if (!breakSymmetry && this.dragCoupleSymmetry && node.cp2) {
                     node.cp2 = mirrorPos;
                 }
             } else {
                 node.cp2 = handlePos;
-                if (!breakSymmetry && node.cp1) {
+                if (!breakSymmetry && this.dragCoupleSymmetry && node.cp1) {
                     node.cp1 = mirrorPos;
                 }
             }
@@ -383,14 +385,88 @@ export class PoiBezierEditor {
         this.onNodesChange(nodes, false);
     }
 
+    private isNodeSmoothCoupled(node: PoiBezierNode): boolean {
+        if (!node.cp1 || !node.cp2) return false;
+        const a = new Vec3(node.pos);
+        const d1 = new Vec3(node.cp1).sub(a);
+        const d2 = new Vec3(node.cp2).sub(a);
+        const l1 = d1.length();
+        const l2 = d2.length();
+        if (l1 < 1e-6 || l2 < 1e-6) return false;
+        return (d1.dot(d2) / (l1 * l2)) < -0.96;
+    }
+
+    private straightChordHandle(nodes: PoiBezierNode[], index: number, side: 'cp1' | 'cp2'): [number, number, number] | undefined {
+        if (!this.session) return undefined;
+        const n = nodes.length;
+        if (n < 2) return undefined;
+        const closed = this.session.closed;
+        const neighborIdx = side === 'cp1' ?
+            (index > 0 ? index - 1 : (closed ? n - 1 : -1)) :
+            (index < n - 1 ? index + 1 : (closed ? 0 : -1));
+        if (neighborIdx < 0 || neighborIdx >= n) return undefined;
+        const a = new Vec3(nodes[index].pos);
+        const b = new Vec3(nodes[neighborIdx].pos);
+        const delta = b.sub(a);
+        if (delta.lengthSq() < 1e-10) return undefined;
+        // 22% along the straight chord: mathematically exact straight line (zero curvature),
+        // while keeping the handle visibly grabbable right on the segment.
+        return roundPos(a.addScaled(delta, 0.22));
+    }
+
+    private isHandleOnChord(nodes: PoiBezierNode[], index: number, side: 'cp1' | 'cp2'): boolean {
+        const handle = nodes[index]?.[side];
+        if (!handle || !this.session) return true;
+        const n = nodes.length;
+        const closed = this.session.closed;
+        const neighborIdx = side === 'cp1' ?
+            (index > 0 ? index - 1 : (closed ? n - 1 : -1)) :
+            (index < n - 1 ? index + 1 : (closed ? 0 : -1));
+        if (neighborIdx < 0 || neighborIdx >= n) return true;
+        const a = new Vec3(nodes[index].pos);
+        const hVec = new Vec3(handle).sub(a);
+        const cVec = new Vec3(nodes[neighborIdx].pos).sub(a);
+        const hl = hVec.length();
+        const cl = cVec.length();
+        if (hl < 1e-6 || cl < 1e-6) return true;
+        return (hVec.dot(cVec) / (hl * cl)) > 0.995;
+    }
+
+    private straightenSingleHandle(index: number, side: 'cp1' | 'cp2') {
+        if (!this.session) return;
+        const nodes = cloneNodes(this.session.nodes);
+        const node = nodes[index];
+        if (!node) return;
+        const chordPos = this.straightChordHandle(nodes, index, side);
+        if (chordPos) {
+            node[side] = chordPos;
+        } else {
+            delete node[side];
+        }
+        this.session = { ...this.session, nodes };
+        this.onNodesChange(nodes, true);
+    }
+
     private toggleNodeSmooth(index: number) {
         if (!this.session) return;
         const nodes = cloneNodes(this.session.nodes);
         const node = nodes[index];
         if (!node) return;
-        if (node.cp1 || node.cp2) {
-            delete node.cp1;
-            delete node.cp2;
+
+        const hasAnyHandle = !!(node.cp1 || node.cp2);
+        const hasCurvedHandle =
+            (!!node.cp1 && !this.isHandleOnChord(nodes, index, 'cp1')) ||
+            (!!node.cp2 && !this.isHandleOnChord(nodes, index, 'cp2'));
+
+        if (hasAnyHandle && hasCurvedHandle) {
+            // Snap handles onto the straight chords toward neighbors: exact sharp corner & straight lines,
+            // while keeping both handles right on the line ready to drag anytime.
+            const c1 = this.straightChordHandle(nodes, index, 'cp1');
+            const c2 = this.straightChordHandle(nodes, index, 'cp2');
+            if (c1) node.cp1 = c1;
+            else delete node.cp1;
+            if (c2) node.cp2 = c2;
+            else delete node.cp2;
         } else {
             const handles = computeSmoothNodeHandles(nodes, index, this.session.closed);
             if (handles.cp1) node.cp1 = handles.cp1;
@@ -603,17 +679,13 @@ export class PoiBezierEditor {
                     event.stopPropagation();
                     event.preventDefault();
                     this.selectedIndex = i;
-                    // Shift+Click (or Cmd/Ctrl+Click) on a single handle retracts it to a straight tangent on that side.
+                    // Shift+Click (or Cmd/Ctrl+Click) on a single handle snaps it onto the straight chord,
+                    // keeping the handle visible and grabbable right on the straight line.
                     if (event.shiftKey || event.metaKey || event.ctrlKey) {
-                        if (!this.session) return;
-                        const next = cloneNodes(this.session.nodes);
-                        if (next[i]) {
-                            delete next[i][handleKey];
-                            this.session = { ...this.session, nodes: next };
-                            this.onNodesChange(next, true);
-                        }
+                        this.straightenSingleHandle(i, handleKey);
                         return;
                     }
+                    this.dragCoupleSymmetry = this.session ? this.isNodeSmoothCoupled(this.session.nodes[i]) : false;
                     this.dragTarget = { kind: handleKey, index: i };
                     this.dragMoved = false;
                 });
