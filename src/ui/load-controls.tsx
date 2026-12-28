@@ -58,7 +58,7 @@ const LoadControls = (props: { observerData: ObserverData; setProperty: SetPrope
     return (
         <div id='load-controls'>
             <div className='load-button-panel'>
-                <div className='header'>
+                <div className='load-header'>
                     <div className='load-brand'>
                         <div className='load-brand-badge' aria-hidden='true'>
                             <svg width='20' height='20' viewBox='235 0 22 20' fill='none'>

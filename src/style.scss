@@ -4806,7 +4806,7 @@ body.timeline-open #canvas-wrapper {
     -ms-user-select: none;
 }
 
-#load-controls > .load-button-panel > .header {
+#load-controls > .load-button-panel > .load-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -4989,6 +4989,7 @@ body.timeline-open #canvas-wrapper {
 
 #glb-url-button {
     flex: 0 0 auto;
+    width: auto;
     margin: 0;
     padding: 7px 14px;
     border-radius: 7px;
@@ -4998,6 +4999,8 @@ body.timeline-open #canvas-wrapper {
     font-family: inherit;
     font-size: 12px;
     font-weight: 600;
+    text-align: center;
+    white-space: nowrap;
     cursor: not-allowed;
     transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
 
