@@ -1976,21 +1976,26 @@ body:not(.ui-ready) #panel-left {
     background: #181818;
     border-top: 1px solid rgba(255, 255, 255, 0.08);
     user-select: none;
+    container-type: inline-size;
+    container-name: poi-timeline;
 
     .poi-timeline-toolbar {
         position: relative;
         height: 30px;
         padding: 2px 8px;
         box-sizing: border-box;
-        display: flex;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
         align-items: center;
-        gap: 12px;
+        gap: 10px;
         background: #333;
+        overflow: hidden;
     }
 
     .poi-timeline-name {
-        flex: 0 0 auto;
+        justify-self: start;
         min-width: 0;
+        max-width: 100%;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
@@ -2000,12 +2005,11 @@ body:not(.ui-ready) #panel-left {
     }
 
     .poi-timeline-transport {
-        position: absolute;
-        left: 50%;
-        transform: translateX(-50%);
+        justify-self: center;
         display: flex;
         align-items: center;
         gap: 2px;
+        flex-shrink: 0;
 
         button {
             display: grid;
@@ -2040,13 +2044,13 @@ body:not(.ui-ready) #panel-left {
     }
 
     .poi-timeline-settings {
-        flex: 0 1 auto;
-        justify-content: flex-start;
+        justify-self: end;
         display: flex;
         align-items: center;
+        justify-content: flex-end;
         gap: 8px;
-        margin-right: auto;
         flex-shrink: 0;
+        min-width: 0;
 
         label {
             display: flex;
@@ -2293,35 +2297,76 @@ body.poi-timeline-open.timeline-open #canvas-wrapper {
     --popup-toolbar-bottom: 168px;
 }
 
-@media (max-width: 620px) {
+@container poi-timeline (max-width: 1060px) {
+    #poi-timeline-panel {
+        .poi-timeline-settings {
+            gap: 6px;
+
+            label > span {
+                display: none;
+            }
+        }
+    }
+}
+
+@container poi-timeline (max-width: 760px) {
+    #poi-timeline-panel {
+        .poi-timeline-toolbar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            padding-inline: 6px;
+        }
+
+        .poi-timeline-name {
+            display: none;
+        }
+
+        .poi-timeline-settings select {
+            min-width: 74px;
+            max-width: 112px;
+        }
+    }
+}
+
+@container poi-timeline (max-width: 480px) {
     #poi-timeline-panel {
         .poi-timeline-toolbar {
             gap: 4px;
             padding-inline: 4px;
         }
 
-        .poi-timeline-name,
-        .poi-timeline-settings label > span {
+        .poi-timeline-fps-field,
+        .poi-timeline-zoom > span:not(.material-symbols-outlined) {
             display: none;
         }
 
         .poi-timeline-settings {
-            flex: 1 1 auto;
-            justify-content: flex-end;
             gap: 4px;
-        }
 
-        .poi-timeline-transport {
-            position: static;
-            transform: none;
-        }
-
-        .poi-timeline-settings select {
-            min-width: 74px;
-            max-width: 120px;
+            select {
+                min-width: 68px;
+                max-width: 96px;
+                font-size: 11px;
+            }
         }
     }
+}
 
+@container poi-timeline (max-width: 340px) {
+    #poi-timeline-panel {
+        .poi-timeline-toolbar {
+            justify-content: center;
+        }
+
+        .poi-timeline-settings {
+            display: none;
+        }
+    }
+}
+
+@media (max-width: 620px) {
     #timeline-panel > #controls-wrap > .spacer > #settings-controls > .timeline-select {
         min-width: 62px;
         max-width: 82px;
