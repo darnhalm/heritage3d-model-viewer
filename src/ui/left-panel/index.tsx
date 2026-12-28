@@ -2630,6 +2630,8 @@ class LeftPanel extends React.Component<{ observerData: ObserverData, setPropert
                                         )}
                                         {[...vectorGroups.entries()].map(([layerName, items]) => {
                                             const anyVisible = items.some(it => it.visible !== false);
+                                            const visibleItems = draggingPoiId ? items.filter(it => String(it.id) !== draggingPoiId) : items;
+                                            const draggedBelongsHere = !!draggingPoiId && items.some(it => String(it.id) === draggingPoiId);
                                             return (
                                                 <div key={layerName} className='poi-vector-layer-group'>
                                                     <div className='poi-vector-layer-header'>
@@ -2655,7 +2657,7 @@ class LeftPanel extends React.Component<{ observerData: ObserverData, setPropert
                                                             />
                                                         </div>
                                                     </div>
-                                                    {items.map((poi) => {
+                                                    {visibleItems.map((poi) => {
                                                         const poiId = String(poi.id);
                                                         const isExpanded = expandedVectorId === poiId;
                                                         const geomKind: 'pin' | 'stroke' | 'polygon' = poi.shape?.kind === 'polygon' ?
@@ -2670,81 +2672,88 @@ class LeftPanel extends React.Component<{ observerData: ObserverData, setPropert
                                                                 `${t('Point', lang)} ${poi.number}`);
                                                         const displayTitle = String(poi.title || defaultTitle);
                                                         return (
-                                                            <div
-                                                                key={poiId}
-                                                                className={`poi-list-item${isExpanded ? ' poi-list-item-active' : ' poi-list-item-collapsed'}`}
-                                                                data-poi-id={poiId}
-                                                                onClick={() => this.handlePoiCardClick(poiId)}
-                                                            >
-                                                                <div className='poi-list-row'>
-                                                                    <div
-                                                                        className='poi-list-badge poi-layer-badge'
-                                                                        style={{
-                                                                            backgroundColor: badgeColor,
-                                                                            color: isLightHexColor(badgeColor) ? '#141414' : '#ffffff'
-                                                                        }}
-                                                                    >
-                                                                        {renderLayerGeometryIcon(geomKind, 13)}
-                                                                    </div>
-                                                                    {isExpanded ? (
-                                                                        <TextInput
-                                                                            class='poi-list-input'
-                                                                            value={displayTitle}
-                                                                            onChange={(value: string) => getViewer()?.updatePoiTitle?.(poiId, value)}
+                                                            <React.Fragment key={poiId}>
+                                                                {draggingPoiId && dragOverPoiId === poiId && <div className='poi-list-placeholder' />}
+                                                                <div
+                                                                    className={`poi-list-item${dragOverPoiId === poiId ? ' poi-list-item-drop-target' : ''}${isExpanded ? ' poi-list-item-active' : ' poi-list-item-collapsed'}`}
+                                                                    data-poi-id={poiId}
+                                                                    onClick={() => this.handlePoiCardClick(poiId)}
+                                                                >
+                                                                    <div className='poi-list-row'>
+                                                                        <div
+                                                                            className='poi-list-drag-handle'
+                                                                            onMouseDown={event => this.handlePoiPointerDown(poiId, event)}
                                                                         />
-                                                                    ) : (
-                                                                        <>
-                                                                            <div className='poi-list-title-text'>{displayTitle}</div>
-                                                                            {metricSummary ? (
-                                                                                <span className='poi-layer-inline-metric'>{metricSummary}</span>
-                                                                            ) : null}
-                                                                        </>
-                                                                    )}
-                                                                    <button
-                                                                        type='button'
-                                                                        className='poi-list-delete'
-                                                                        title={t('Delete', lang)}
-                                                                        aria-label={t('Delete', lang)}
-                                                                        onClick={(event) => {
-                                                                            event.stopPropagation();
-                                                                            getViewer()?.removePoi?.(poiId);
-                                                                        }}
-                                                                    />
-                                                                </div>
-                                                                {isExpanded && (
-                                                                    <div className='poi-card-body'>
-                                                                        <div className='poi-meta-row'>
-                                                                            <div className='poi-meta-field'>
-                                                                                <span className='poi-meta-label'>{t('Color', lang)}</span>
-                                                                                <ColorPicker
-                                                                                    class='poi-color-swatch'
-                                                                                    value={hexToArr(badgeColor)}
-                                                                                    onChange={(value: unknown) => {
-                                                                                        const hex = arrToHex(value as number[]);
-                                                                                        getViewer()?.updatePoiColor?.(poiId, hex);
-                                                                                        setProperty('poi.drawColor', hex);
-                                                                                    }}
-                                                                                />
-                                                                            </div>
-                                                                            <span className='poi-layer-meta-summary'>
-                                                                                {metricSummary || t('Point', lang)}
-                                                                            </span>
+                                                                        <div
+                                                                            className='poi-list-badge poi-layer-badge'
+                                                                            style={{
+                                                                                backgroundColor: badgeColor,
+                                                                                color: isLightHexColor(badgeColor) ? '#141414' : '#ffffff'
+                                                                            }}
+                                                                        >
+                                                                            {renderLayerGeometryIcon(geomKind, 13)}
                                                                         </div>
-                                                                        <details className='poi-description-field' onClick={event => event.stopPropagation()}>
-                                                                            <summary>{t('Description', lang)}</summary>
-                                                                            <TextAreaInput
-                                                                                class='poi-list-description'
-                                                                                value={String(poi.description ?? '')}
-                                                                                placeholder={t('Description', lang)}
-                                                                                resizable='vertical'
-                                                                                onChange={(value: unknown) => getViewer()?.updatePoiDescription?.(poiId, String(value ?? '').slice(0, 636))}
+                                                                        {isExpanded ? (
+                                                                            <TextInput
+                                                                                class='poi-list-input'
+                                                                                value={displayTitle}
+                                                                                onChange={(value: string) => getViewer()?.updatePoiTitle?.(poiId, value)}
                                                                             />
-                                                                        </details>
+                                                                        ) : (
+                                                                            <>
+                                                                                <div className='poi-list-title-text'>{displayTitle}</div>
+                                                                                {metricSummary ? (
+                                                                                    <span className='poi-layer-inline-metric'>{metricSummary}</span>
+                                                                                ) : null}
+                                                                            </>
+                                                                        )}
+                                                                        <button
+                                                                            type='button'
+                                                                            className='poi-list-delete'
+                                                                            title={t('Delete', lang)}
+                                                                            aria-label={t('Delete', lang)}
+                                                                            onClick={(event) => {
+                                                                                event.stopPropagation();
+                                                                                getViewer()?.removePoi?.(poiId);
+                                                                            }}
+                                                                        />
                                                                     </div>
-                                                                )}
-                                                            </div>
+                                                                    {isExpanded && (
+                                                                        <div className='poi-card-body'>
+                                                                            <div className='poi-meta-row'>
+                                                                                <div className='poi-meta-field'>
+                                                                                    <span className='poi-meta-label'>{t('Color', lang)}</span>
+                                                                                    <ColorPicker
+                                                                                        class='poi-color-swatch'
+                                                                                        value={hexToArr(badgeColor)}
+                                                                                        onChange={(value: unknown) => {
+                                                                                            const hex = arrToHex(value as number[]);
+                                                                                            getViewer()?.updatePoiColor?.(poiId, hex);
+                                                                                            setProperty('poi.drawColor', hex);
+                                                                                        }}
+                                                                                    />
+                                                                                </div>
+                                                                                <span className='poi-layer-meta-summary'>
+                                                                                    {metricSummary || t('Point', lang)}
+                                                                                </span>
+                                                                            </div>
+                                                                            <details className='poi-description-field' onClick={event => event.stopPropagation()}>
+                                                                                <summary>{t('Description', lang)}</summary>
+                                                                                <TextAreaInput
+                                                                                    class='poi-list-description'
+                                                                                    value={String(poi.description ?? '')}
+                                                                                    placeholder={t('Description', lang)}
+                                                                                    resizable='vertical'
+                                                                                    onChange={(value: unknown) => getViewer()?.updatePoiDescription?.(poiId, String(value ?? '').slice(0, 636))}
+                                                                                />
+                                                                            </details>
+                                                                        </div>
+                                                                    )}
+                                                                </div>
+                                                            </React.Fragment>
                                                         );
                                                     })}
+                                                    {draggedBelongsHere && !dragOverPoiId && <div className='poi-list-placeholder' />}
                                                 </div>
                                             );
                                         })}
@@ -3000,25 +3009,39 @@ class LeftPanel extends React.Component<{ observerData: ObserverData, setPropert
                                         {draggingPoiId && !dragOverPoiId && <div className='poi-list-placeholder' />}
                                     </div>
                                 )}
-                                {draggedPoi && (
-                                    <div
-                                        className='poi-drag-ghost'
-                                        style={{ transform: `translate(${dragX + 14}px, ${dragY + 14}px)` }}
-                                    >
-                                        <div className='poi-list-row'>
-                                            <div className='poi-list-drag-handle' />
-                                            <div
-                                                className='poi-list-badge'
-                                                style={{
-                                                    backgroundColor: draggedPoi.color || '#111111'
-                                                }}
-                                            >
-                                                {draggedPoi.number}
+                                {draggedPoi && (() => {
+                                    const draggedIsVector = isVectorPoiItem(draggedPoi);
+                                    const draggedGeomKind: PoiDrawTool = draggedPoi.shape?.kind === 'polygon' ?
+                                        'polygon' :
+                                        (draggedPoi.shape?.kind === 'stroke' ? 'stroke' : 'pin');
+                                    const draggedColor = draggedPoi.color || (draggedIsVector ? DEFAULT_MARKUP_COLOR : '#111111');
+                                    const draggedTitle = draggedPoi.title || (draggedIsVector ?
+                                        (draggedGeomKind === 'polygon' ? `${t('Area', lang)} ${draggedPoi.number}` :
+                                            (draggedGeomKind === 'stroke' ? `${t('Line', lang)} ${draggedPoi.number}` : `${t('Point', lang)} ${draggedPoi.number}`)) :
+                                        `POI ${draggedPoi.number}`);
+                                    return (
+                                        <div
+                                            className='poi-drag-ghost'
+                                            style={{ transform: `translate(${dragX + 14}px, ${dragY + 14}px)` }}
+                                        >
+                                            <div className='poi-list-row'>
+                                                <div className='poi-list-drag-handle' />
+                                                <div
+                                                    className={`poi-list-badge${draggedIsVector ? ' poi-layer-badge' : ''}`}
+                                                    style={{
+                                                        backgroundColor: draggedColor,
+                                                        ...(draggedIsVector ? { color: isLightHexColor(draggedColor) ? '#141414' : '#ffffff' } : {})
+                                                    }}
+                                                >
+                                                    {draggedIsVector ?
+                                                        renderLayerGeometryIcon(draggedGeomKind, 13) :
+                                                        (draggedPoi.trigger ? (draggedPoi.systemName || '♪') : draggedPoi.number)}
+                                                </div>
+                                                <div className='poi-drag-ghost-title'>{String(draggedTitle)}</div>
                                             </div>
-                                            <div className='poi-drag-ghost-title'>{String(draggedPoi.title ?? `POI ${draggedPoi.number}`)}</div>
                                         </div>
-                                    </div>
-                                )}
+                                    );
+                                })()}
                             </Container>
                         );
                     })()}

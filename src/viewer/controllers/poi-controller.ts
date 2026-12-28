@@ -1050,12 +1050,15 @@ class PoiController {
         }
 
         const reordered = [...list];
+        const target = reordered[targetIndex];
         const [moved] = reordered.splice(sourceIndex, 1);
-        reordered.splice(targetIndex, 0, moved);
+        const nextMoved = this.isVectorEntry(moved) && this.isVectorEntry(target) && moved.layer !== target.layer ?
+            { ...moved, layer: target.layer } :
+            moved;
+        reordered.splice(targetIndex, 0, nextMoved);
         this.setPoiList(reordered.map((poi, index) => ({
             ...poi,
-            number: index + 1,
-            title: poi.title || `POI ${index + 1}`
+            title: poi.title || (this.isVectorEntry(poi) ? poi.title : `POI ${index + 1}`)
         })));
     }
 
