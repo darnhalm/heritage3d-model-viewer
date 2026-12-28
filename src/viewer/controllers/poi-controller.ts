@@ -183,6 +183,13 @@ class PoiController {
         this.observer.on('poi.drawTool:set', () => {
             this.cancelActiveShape();
         });
+        this.observer.on('poi.activeId:set', () => {
+            this.renderNextFrame();
+        });
+        this.observer.on('poi.subTab:set', () => {
+            this.cancelActiveShape();
+            this.renderNextFrame();
+        });
         this.observer.on('poi.drawColor:set', () => {
             if (this.draft) {
                 this.draft.color = this.getDrawColor();
