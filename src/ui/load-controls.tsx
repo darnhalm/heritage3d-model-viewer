@@ -146,8 +146,8 @@ const LoadControls = (props: { observerData: ObserverData; setProperty: SetPrope
                 >
                     <TextInput
                         id='glb-url-input'
-                        class='load-url-input'
-                        placeholder={t('Enter model URL or public Geoscan link', lang)}
+                        class={['load-url-input', ...(urlValue ? ['has-value'] : [])]}
+                        placeholder={urlValue ? '' : t('Enter model URL or public Geoscan link', lang)}
                         keyChange
                         value={urlValue}
                         onChange={(value: string) => setUrlValue(value ?? '')}

@@ -4978,6 +4978,28 @@ body.timeline-open #canvas-wrapper {
         box-shadow: none;
     }
 
+    &[placeholder]::after {
+        left: 0;
+        right: 0;
+        top: 0;
+        bottom: 0;
+        padding: 0 10px;
+        line-height: 30px;
+        background-color: transparent;
+        color: #888e99;
+        font-size: 12px;
+        font-weight: 400;
+        text-align: left;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        pointer-events: none;
+    }
+
+    &.has-value::after {
+        display: none;
+    }
+
     > input {
         color: #f0f2f5;
         font-size: 12px;
