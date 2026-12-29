@@ -2406,12 +2406,11 @@ body.poi-timeline-open.timeline-open #canvas-wrapper {
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: none;
-    background: rgba(28, 29, 32, 0.78);
+    background: rgba(32, 32, 32, 0.4);
     border: 1px solid rgba(255, 255, 255, 0.14);
-    border-radius: 10px;
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
+    border-radius: 6px;
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
     user-select: none;
 
     &::-webkit-scrollbar {
@@ -2429,7 +2428,7 @@ body.poi-timeline-open.timeline-open #canvas-wrapper {
 .poi-hotkeys-bar-sep {
     width: 1px;
     height: 18px;
-    background: rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.22);
     flex-shrink: 0;
 }
 
@@ -2438,7 +2437,8 @@ body.poi-timeline-open.timeline-open #canvas-wrapper {
     align-items: center;
     gap: 7px;
     font-size: 11.5px;
-    color: #adb4bf;
+    color: rgba(255, 255, 255, 0.88);
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
     white-space: nowrap;
 }
 
@@ -2448,10 +2448,11 @@ body.poi-timeline-open.timeline-open #canvas-wrapper {
     align-items: center;
     gap: 7px;
     padding: 4px 8px;
-    border-radius: 6px;
+    border-radius: 5px;
     border: 1px solid transparent;
     background: transparent;
-    color: #cfd4dc;
+    color: #ffffff;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
     font-size: 11.5px;
     font-weight: 500;
     text-align: center;
@@ -2460,28 +2461,28 @@ body.poi-timeline-open.timeline-open #canvas-wrapper {
     transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 
     &:hover:not(:disabled) {
-        background: rgba(255, 255, 255, 0.08);
-        border-color: rgba(255, 255, 255, 0.14);
+        background: rgba(255, 255, 255, 0.14);
+        border-color: rgba(255, 255, 255, 0.22);
         color: #ffffff;
     }
 
     &:active:not(:disabled) {
-        background: rgba(var(--theme-primary-rgb), 0.2);
-        border-color: rgba(var(--theme-bright-rgb), 0.55);
+        background: rgba(var(--theme-primary-rgb), 0.28);
+        border-color: rgba(var(--theme-bright-rgb), 0.65);
     }
 
     &.accent:not(:disabled) {
-        background: rgba(var(--theme-primary-rgb), 0.2);
-        border-color: rgba(var(--theme-bright-rgb), 0.55);
+        background: rgba(var(--theme-primary-rgb), 0.28);
+        border-color: rgba(var(--theme-bright-rgb), 0.65);
         color: #ffffff;
 
         &:hover {
-            background: rgba(var(--theme-primary-rgb), 0.3);
+            background: rgba(var(--theme-primary-rgb), 0.4);
         }
     }
 
     &:disabled {
-        opacity: 0.42;
+        opacity: 0.55;
         cursor: default;
     }
 }
@@ -7368,7 +7369,7 @@ canvas.poi-space-orbit-cursor {
 .poi-kbd-sep,
 .poi-kbd-or {
     font-size: 10px;
-    color: rgba(255, 255, 255, 0.38);
+    color: rgba(255, 255, 255, 0.65);
     line-height: 1;
 }
 
@@ -7381,11 +7382,12 @@ canvas.poi-space-orbit-cursor {
     height: 21px;
     padding: 0 6px;
     border-radius: 5px;
-    border: 1px solid rgba(255, 255, 255, 0.17);
-    border-bottom-color: rgba(255, 255, 255, 0.26);
-    background: linear-gradient(180deg, rgba(64, 66, 72, 0.94), rgba(44, 46, 51, 0.98));
-    box-shadow: 0 1px 0 rgba(0, 0, 0, 0.6);
-    color: #eceff4;
+    border: 1px solid rgba(255, 255, 255, 0.32);
+    border-bottom-color: rgba(255, 255, 255, 0.42);
+    background: rgba(20, 22, 26, 0.54);
+    box-shadow: 0 1px 0 rgba(0, 0, 0, 0.35);
+    color: #ffffff;
+    text-shadow: none;
     font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
     font-size: 11px;
     font-weight: 600;
