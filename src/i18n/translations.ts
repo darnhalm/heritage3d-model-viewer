@@ -745,7 +745,7 @@ export const translations: Record<Lang, Record<string, string>> = {
         'Curve': 'Изгиб',
         'Orbit camera': 'Камера',
         'Corner / Bézier': 'Угол / Безье',
-        'Box select': 'Выделить рамкой',
+        'Box select': 'Выделение',
         'Break handles': 'Усики раздельно',
         'Delete node': 'Удалить узел',
         'Place point': 'Поставить точку',
