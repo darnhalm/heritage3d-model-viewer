@@ -458,6 +458,8 @@ export interface ObserverData {
         areaPlanarity: number | null,
         /** How many points are already picked in the current measurement. */
         pointCount: number,
+        /** How many completed measurements are currently stored on the scene. */
+        completedCount?: number,
         /** Known real-world distance (in current unit) for recalibrating unitScale. */
         knownDistance: number,
         /** Warning shown when scene-scale calibration collapses multiple distance segments to one. */

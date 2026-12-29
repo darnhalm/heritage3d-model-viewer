@@ -5889,6 +5889,37 @@ class Viewer {
         URL.revokeObjectURL(url);
     }
 
+    /**
+     * Move all active measurements into the vector Layers tab (grouped under "Measurements"),
+     * clear temporary measurement overlays, and open `POI -> Layers`.
+     *
+     * @returns Number of transferred measurement shapes.
+     */
+    transferMeasurementsToLayers(): number {
+        const items = this.measurementController?.getMeasurementsForLayers() ?? [];
+        if (!items.length || !this.poiController) return 0;
+
+        const createdCount = this.poiController.importMeasurementShapes(items);
+        if (createdCount <= 0) return 0;
+
+        this.clearMeasurement();
+        this.observer.set('measure.enabled', false);
+        if (this.observer.get('ui.active') === 'measurement') {
+            this.observer.set('ui.active', null);
+        }
+        this.observer.set('poi.subTab', 'layers');
+        this.observer.set('poi.drawTool', 'none');
+        this.observer.set('poi.enabled', true);
+
+        const panelLeft = document.getElementById('panel-left');
+        if (panelLeft && !panelLeft.classList.contains('expanded')) {
+            document.getElementById('panel-toggle')?.click();
+        }
+        document.querySelector<HTMLElement>('.left-panel-tab-poi')?.click();
+        this.renderNextFrame();
+        return createdCount;
+    }
+
     // Снимает ТЕКУЩИЙ вьюпорт (вытянутый, как канвас) и возвращает PNG-байты
     // без скачивания — для заставки-заглушки под прогресс-баром на хосте.
     captureViewportImage(): Promise<Uint8Array | null> {

@@ -29,6 +29,13 @@ type StoredMeasurement = {
     areaPlanarity?: number;
 };
 
+export type MeasurementLayerItem = {
+    kind: 'stroke' | 'polygon';
+    title: string;
+    description?: string;
+    points: Vec3[];
+};
+
 const MODE_POINT_COUNT: Record<Exclude<MeasureMode, 'area'>, 2 | 3> = {
     distance: 2,
     angle: 3
@@ -535,6 +542,7 @@ class MeasurementController {
             points: this.points.map(p => p.clone()),
             ...result
         });
+        this.observer.set('measure.completedCount', this.completedMeasurements.length);
         this.points = [];
     }
 
@@ -788,6 +796,7 @@ class MeasurementController {
         this.cancelDraft();
         this.referenceMeasurementId = null;
         this.completedMeasurements = [];
+        this.observer.set('measure.completedCount', 0);
         this.completedMeasureGroupEl?.replaceChildren();
         for (const el of this.completedMeasureLabels) el.remove();
         this.completedMeasureLabels = [];
@@ -811,6 +820,7 @@ class MeasurementController {
         this.points = [];
         this.referenceMeasurementId = null;
         this.completedMeasurements = [];
+        this.observer.set('measure.completedCount', 0);
         this.completedMeasureGroupEl?.replaceChildren();
         for (const el of this.completedMeasureLabels) el.remove();
         this.completedMeasureLabels = [];
@@ -912,6 +922,75 @@ class MeasurementController {
                 controlPoints: serializePoints(this.points)
             } : null
         };
+    }
+
+    /**
+     * Convert all completed measurements (plus an unclosed area draft with >= 3 points)
+     * into vector layer items whose titles carry the formatted dimensions.
+     *
+     * @returns Ordered list of shapes ready to be imported into the Layers tab.
+     */
+    getMeasurementsForLayers(): MeasurementLayerItem[] {
+        const unit = (this.observer.get('measure.unit') as 'mm' | 'cm' | 'm') || 'm';
+        const lang = this.observer.get('ui.language');
+        const unitLabel = lang === 'ru' ?
+            (unit === 'mm' ? 'мм' : (unit === 'cm' ? 'см' : 'м')) :
+            unit;
+        const factor = unit === 'mm' ? 1000 : (unit === 'cm' ? 100 : 1);
+        const factor2 = unit === 'mm' ? 1e6 : (unit === 'cm' ? 1e4 : 1);
+        const precision = unit === 'mm' ? 0 : 2;
+        const fmtLen = (meters: number) => `${(meters * factor).toFixed(precision)} ${unitLabel}`;
+
+        const source: StoredMeasurement[] = [...this.completedMeasurements];
+        if (this.getMode() === 'area' && this.points.length >= 3) {
+            source.push({
+                id: this.nextMeasurementId,
+                mode: 'area',
+                points: this.points.map(p => p.clone())
+            });
+        }
+
+        const items: MeasurementLayerItem[] = [];
+        for (const m of source) {
+            if (m.mode === 'distance' && m.points.length >= 2) {
+                const meters = this.toMeters(m.points[0].distance(m.points[1]));
+                items.push({
+                    kind: 'stroke',
+                    title: fmtLen(meters),
+                    points: m.points.slice(0, 2).map(p => p.clone())
+                });
+            } else if (m.mode === 'angle' && m.points.length >= 3) {
+                const deg = Number.isFinite(m.angle as number) ? (m.angle as number) : 0;
+                const legA = this.toMeters(m.points[1].distance(m.points[0]));
+                const legB = this.toMeters(m.points[1].distance(m.points[2]));
+                items.push({
+                    kind: 'stroke',
+                    title: `${deg.toFixed(1)}°`,
+                    description: `${fmtLen(legA)} / ${fmtLen(legB)}`,
+                    points: m.points.slice(0, 3).map(p => p.clone())
+                });
+            } else if (m.mode === 'area' && m.points.length >= 3) {
+                const areaResult = this.computeArea(m.points);
+                const metersSide = this.toMeters(Math.sqrt(Math.max(0, areaResult.area)));
+                const areaSqM = metersSide * metersSide;
+                let perimeterM = 0;
+                for (let i = 0; i < m.points.length; i++) {
+                    perimeterM += this.toMeters(m.points[i].distance(m.points[(i + 1) % m.points.length]));
+                }
+                const devM = this.toMeters(areaResult.maxDeviation);
+                const descParts = [`${t('Perimeter', lang)}: ${fmtLen(perimeterM)}`];
+                if (devM > 1e-4) {
+                    descParts.push(`${t('Planarity deviation', lang)}: ${fmtLen(devM)}`);
+                }
+                items.push({
+                    kind: 'polygon',
+                    title: `${(areaSqM * factor2).toFixed(precision)} ${unitLabel}²`,
+                    description: descParts.join(' · '),
+                    points: m.points.map(p => p.clone())
+                });
+            }
+        }
+        return items;
     }
 
     updateOverlay(worldToScreen: (point: Vec3) => Vec3) {

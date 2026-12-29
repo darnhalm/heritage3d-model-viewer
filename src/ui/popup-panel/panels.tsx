@@ -1204,6 +1204,8 @@ class MeasurementsPanel extends React.Component <{
                a.measure?.lastAngle !== b.measure?.lastAngle ||
                a.measure?.lastArea !== b.measure?.lastArea ||
                a.measure?.areaPlanarity !== b.measure?.areaPlanarity ||
+               a.measure?.pointCount !== b.measure?.pointCount ||
+               a.measure?.completedCount !== b.measure?.completedCount ||
                a.measure?.mode !== b.measure?.mode;
     }
 
@@ -1223,6 +1225,8 @@ class MeasurementsPanel extends React.Component <{
             `${(planarity * factor).toFixed(precision)} ${measureData.unit}`;
         const planarityWarn = planarity !== null && areaSqM !== null && areaSqM > 0 &&
             (planarity / Math.sqrt(areaSqM)) > 0.05;
+        const canTransferToLayers = (measureData.completedCount ?? 0) > 0 ||
+            (mode === 'area' && (measureData.pointCount ?? 0) >= 3);
 
         return (
             <div className='popup-panel-parent'>
@@ -1284,12 +1288,14 @@ class MeasurementsPanel extends React.Component <{
                         </button>
                         <button
                             type='button'
-                            className='measure-export-button'
-                            title={t('Export measurements JSON', lang)}
-                            aria-label={t('Export measurements JSON', lang)}
-                            onClick={() => window.viewer?.downloadMeasurementsJson?.()}
+                            className={`measure-to-layers-button${canTransferToLayers ? ' ready' : ''}`}
+                            disabled={!canTransferToLayers}
+                            title={t('Move to layers', lang)}
+                            aria-label={t('Move to layers', lang)}
+                            onClick={() => window.viewer?.transferMeasurementsToLayers?.()}
                         >
-                            <span className='measure-export-icon' aria-hidden='true' />
+                            <span className='material-symbols-outlined' aria-hidden='true'>layers</span>
+                            <span>{t('To layers', lang)}</span>
                         </button>
                     </div>
                 </Container>

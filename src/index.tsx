@@ -443,6 +443,7 @@ const observerData: ObserverData = {
         lastArea: null,
         areaPlanarity: null,
         pointCount: 0,
+        completedCount: 0,
         knownDistance: 0,
         knownDistanceWarning: false
     },

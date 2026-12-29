@@ -1543,6 +1543,110 @@ class PoiController {
     }
 
     /**
+     * Batch-import completed 3D measurements as vector lines and polygons in a dedicated
+     * "Measurements" layer group, using each measurement's formatted dimension as its title.
+     *
+     * @param items - Shapes converted from `MeasurementController.getMeasurementsForLayers()`.
+     * @returns Number of created vector layer entries.
+     */
+    importMeasurementShapes(items: Array<{
+        kind: 'stroke' | 'polygon';
+        title: string;
+        description?: string;
+        points: Vec3[];
+    }>): number {
+        if (!items.length) return 0;
+
+        const lang = this.observer.get('ui.language');
+        const layerName = lang === 'ru' ? 'Измерения' : (lang === 'zh' ? '测量' : 'Measurements');
+        const measureColor = '#f59e0b';
+        const metersPerUnit = this.getMetersPerSceneUnit?.() ?? (Number(this.observer.get('measure.unitScale')) || 1);
+        const camView = this.getCameraView() ?? undefined;
+        const camPos = camView ? new Vec3(camView.position) : null;
+        const list = this.getPoiList();
+        const baseNumber = list.filter(p => !p.trigger).length;
+        const created: PoiEntry[] = [];
+        const now = Date.now();
+
+        const resolveVertexNormal = (pt: Vec3): Vec3 => {
+            if (this.worldToScreen) {
+                const screen = this.worldToScreen(pt);
+                if (screen.z > 0) {
+                    const hit = this.pickSurfaceSync(screen.x, screen.y);
+                    if (hit && hit.point.distance(pt) <= Math.max(0.2, hit.t * 0.1)) {
+                        return hit.normal.clone();
+                    }
+                }
+            }
+            if (camPos) {
+                const toCam = camPos.clone().sub(pt);
+                if (toCam.lengthSq() > 1e-8) return toCam.normalize();
+            }
+            return Vec3.UP.clone();
+        };
+
+        items.forEach((item, idx) => {
+            const minPts = item.kind === 'polygon' ? 3 : 2;
+            if (item.points.length < minPts) return;
+
+            const bezierNodes: PoiBezierNode[] = item.points.map((pt) => {
+                const norm = resolveVertexNormal(pt);
+                return {
+                    pos: [
+                        Number(pt.x.toFixed(5)),
+                        Number(pt.y.toFixed(5)),
+                        Number(pt.z.toFixed(5))
+                    ],
+                    normal: [
+                        Number(norm.x.toFixed(4)),
+                        Number(norm.y.toFixed(4)),
+                        Number(norm.z.toFixed(4))
+                    ]
+                };
+            });
+
+            const closed = item.kind === 'polygon';
+            const tess = tessellateBezierNodes(bezierNodes, closed, this.createBudgetedDrape(12));
+            if (tess.points.length < minPts) return;
+
+            const metrics = computeShapeMetrics(item.kind, tess.points, metersPerUnit);
+            const anchor = computeShapeAnchor(tess.points, tess.normals);
+            const nextNumber = baseNumber + created.length + 1;
+
+            const shape: PoiShape = {
+                kind: item.kind,
+                points: tess.points,
+                normals: tess.normals,
+                bezier: bezierNodes,
+                lengthM: metrics.lengthM,
+                ...(metrics.areaM2 !== undefined ? { areaM2: metrics.areaM2 } : {})
+            };
+
+            created.push({
+                id: `poi-${now}-${idx + 1}`,
+                number: nextNumber,
+                title: item.title,
+                ...(item.description ? { description: item.description } : {}),
+                color: measureColor,
+                duration: DEFAULT_POI_DURATION_SECONDS,
+                holdTime: DEFAULT_POI_HOLD_TIME_SECONDS,
+                ...(camView ? { camera: camView } : {}),
+                position: anchor.position,
+                normal: anchor.normal,
+                shape,
+                layer: layerName,
+                layerType: 'vector'
+            });
+        });
+
+        if (!created.length) return 0;
+        this.pushVectorUndoSnapshot();
+        this.setActivePoi(created[created.length - 1].id);
+        this.setPoiList([...list, ...created]);
+        return created.length;
+    }
+
+    /**
      * Place a Tour POI pin or a simple Vector Layer Point at an explicit 3D surface hit (used by VR Markup tool).
      *
      * @param point - World-space surface hit point.
