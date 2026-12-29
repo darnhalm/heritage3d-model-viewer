@@ -11,6 +11,8 @@ import {
     EVENT_KEYUP,
     FILTER_LINEAR,
     FILTER_NEAREST,
+    FOG_EXP2,
+    FOG_NONE,
     GAMMA_NONE,
     PIXELFORMAT_RGBA16F,
     KEY_CONTROL,
@@ -3368,6 +3370,41 @@ class Viewer {
         frame.update();
     }
 
+    /**
+     * Синхронизирует атмосферную дымку (`scene.fog`) с блоком «Постобработка».
+     * Во время активной VR-сессии дымкой управляет `XRController` (и восстанавливает
+     * десктопное состояние при выходе из VR).
+     */
+    private syncSceneFog(): void {
+        if (this.xrController?.active) return;
+        const fog = this.app.scene.fog;
+        const prevType = fog.type;
+        const enabled = !this.orthoCanvas && this.observer.get('camera.haze') === true;
+        const rawDensity = Number(this.observer.get('camera.hazeDensity'));
+        const t = Number.isFinite(rawDensity) ? Math.max(0, Math.min(1, rawDensity)) : 0.35;
+
+        if (!enabled || t <= 0) {
+            fog.type = FOG_NONE;
+            fog.density = 0;
+        } else {
+            const bounds = this.tileManager ? this.tileManager.bounds : this.dynamicSceneBounds;
+            const radius = Math.max(bounds?.halfExtents?.length() || 0, 0.05);
+            fog.type = FOG_EXP2;
+            fog.density = (2.2 * t * t) / radius;
+            const c = this.observer.get('camera.hazeColor') as { r?: number; g?: number; b?: number } | undefined;
+            fog.color.set(
+                Number.isFinite(c?.r) ? Number(c!.r) : 0.73,
+                Number.isFinite(c?.g) ? Number(c!.g) : 0.77,
+                Number.isFinite(c?.b) ? Number(c!.b) : 0.82
+            );
+        }
+
+        if (fog.type !== prevType) {
+            this.app.scene.updateShaders = true;
+        }
+        this.renderNextFrame();
+    }
+
     private hasHdrSource(): boolean {
         return !!(this.hdrSurface || this.tileManager?.isHdrSource);
     }
@@ -3769,6 +3806,15 @@ class Viewer {
             },
             'camera.ssaoRadius': () => {
                 this.renderNextFrame();
+            },
+            'camera.haze': () => {
+                this.syncSceneFog();
+            },
+            'camera.hazeDensity': () => {
+                this.syncSceneFog();
+            },
+            'camera.hazeColor': () => {
+                this.syncSceneFog();
             },
             'camera.colorLutIntensity': () => {
                 this.renderNextFrame();
@@ -13389,6 +13435,9 @@ class Viewer {
             );
             this.observer.set('scene.bounds', this.tmpBoundsSize.toString());
             this.observer.set('scene.boundsCenter', this.dynamicSceneBounds.center.toString());
+            if (this.observer.get('camera.haze') === true) {
+                this.syncSceneFog();
+            }
         }
 
         // debug normals

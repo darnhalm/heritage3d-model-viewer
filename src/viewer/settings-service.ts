@@ -429,6 +429,9 @@ class SettingsService {
         o.set('camera.ssao', false);
         o.set('camera.ssaoIntensity', 0.5);
         o.set('camera.ssaoRadius', 30);
+        o.set('camera.haze', false);
+        o.set('camera.hazeDensity', 0.35);
+        o.set('camera.hazeColor', { r: 0.73, g: 0.77, b: 0.82 });
         o.set('camera.colorLutName', '');
         o.set('camera.colorLutIntensity', 1);
         o.set('camera.hq', hq);
@@ -553,7 +556,7 @@ class SettingsService {
             [...SettingsService.SETTINGS_FILTER_PATHS, 'camera.hq', 'camera.pixelScale', 'camera.multisample', 'measure.enabled'] :
             SettingsService.SETTINGS_FILTER_PATHS;
         const blockedKeys = new Set(['__proto__', 'constructor', 'prototype']);
-        const colorPaths = ['skybox.backgroundColor', 'light.color', 'theme.primaryColor', 'debug.wireframeColor'];
+        const colorPaths = ['skybox.backgroundColor', 'light.color', 'theme.primaryColor', 'debug.wireframeColor', 'camera.hazeColor'];
         const numericPaths = new Set(['measure.unitScale', 'measure.knownDistance', 'camera.fov', 'camera.flySpeed', 'camera.walkLookSpeed', 'camera.interiorRadius', 'skybox.exposure', 'camera.hdrExposure', 'debug.selectedUvSet']);
         const clampFinite = (value: unknown, min: number, max: number): number | null => {
             const n = Number(value);

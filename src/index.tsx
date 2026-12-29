@@ -192,6 +192,9 @@ const observerData: ObserverData = {
         ssao: false,
         ssaoIntensity: 0.5,
         ssaoRadius: 30,
+        haze: false,
+        hazeDensity: 0.35,
+        hazeColor: { r: 0.73, g: 0.77, b: 0.82 },
         // Close-up blur is opt-in: it changes the visual treatment of the scene and can
         // obscure geometry on the initial view. Existing saved choices are still restored.
         autoDof: false,
@@ -870,6 +873,8 @@ const main = () => {
         'camera.ssao',
         'camera.ssaoIntensity',
         'camera.ssaoRadius',
+        'camera.haze',
+        'camera.hazeDensity',
         'camera.autoDof',
         'camera.dofStrength',
         'camera.dofDistance',

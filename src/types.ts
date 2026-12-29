@@ -108,6 +108,12 @@ export interface ObserverData {
         ssaoIntensity?: number,
         /** Радиус выборки SSAO в экранном пространстве. */
         ssaoRadius?: number,
+        /** Атмосферная дымка по расстоянию (FOG_EXP2). */
+        haze?: boolean,
+        /** Нормализованная плотность дымки (0..1, масштабируется по размеру сцены). */
+        hazeDensity?: number,
+        /** Цвет дымки в диапазоне 0..1. */
+        hazeColor?: { r: number, g: number, b: number },
         /** Autofocus blur for close surface inspection, disabled during walking. */
         autoDof?: boolean,
         dofStrength?: number,

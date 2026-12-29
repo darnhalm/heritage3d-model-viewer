@@ -868,6 +868,26 @@ class PostProcessingPanel extends React.Component <{ observerData: ObserverData,
                         enabled={camera.ssao === true}
                         value={camera.ssaoRadius ?? 30}
                         setProperty={(value: number) => setProperty('camera.ssaoRadius', value)} />
+                    <span title={t('Adds atmospheric distance haze, useful for architectural scenes and first-person walk mode.', lang)} style={{ display: 'contents' }}>
+                        <Toggle
+                            label={t('Haze', lang)}
+                            value={camera.haze === true}
+                            setProperty={(value: boolean) => setProperty('camera.haze', value)} />
+                    </span>
+                    <Slider
+                        label={t('Haze density', lang)}
+                        precision={2}
+                        min={0}
+                        max={1}
+                        step={0.01}
+                        enabled={camera.haze === true}
+                        value={camera.hazeDensity ?? 0.35}
+                        setProperty={(value: number) => setProperty('camera.hazeDensity', value)} />
+                    <ColorPickerControl
+                        label={t('Haze color', lang)}
+                        enabled={camera.haze === true}
+                        value={rgbToArr(camera.hazeColor ?? { r: 0.73, g: 0.77, b: 0.82 })}
+                        setProperty={(value: number[]) => setProperty('camera.hazeColor', arrToRgb(value))} />
                     <span title={t('MSAA smooths polygon edges within one frame. It is automatically disabled when TAA is enabled.', lang)} style={{ display: 'contents' }}>
                         <Toggle
                             label='MSAA'
