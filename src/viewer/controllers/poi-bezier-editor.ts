@@ -52,6 +52,44 @@ const cloneNodes = (nodes: PoiBezierNode[]): PoiBezierNode[] => nodes.map(n => (
 }));
 
 /**
+ * Snap `(cursorX, cursorY)` relative to `(originX, originY)` to 15° increments with a wider
+ * ±9° magnetic zone on cardinal horizontal/vertical axes (0° / 90° / 180° / 270°).
+ *
+ * @param originX - Reference anchor screen X.
+ * @param originY - Reference anchor screen Y.
+ * @param cursorX - Raw pointer screen X.
+ * @param cursorY - Raw pointer screen Y.
+ * @returns Snapped screen point and display angle in degrees (0°–90° from horizontal).
+ */
+export const snapScreenPointToAngle = (
+    originX: number,
+    originY: number,
+    cursorX: number,
+    cursorY: number
+): { x: number; y: number; displayDeg: number } => {
+    const dx = cursorX - originX;
+    const dy = cursorY - originY;
+    if (Math.hypot(dx, dy) < 1e-3) return { x: cursorX, y: cursorY, displayDeg: 0 };
+
+    const rawDeg = Math.atan2(dy, dx) * (180 / Math.PI);
+    const nearestCardinal = Math.round(rawDeg / 90) * 90;
+    const snappedDeg = Math.abs(rawDeg - nearestCardinal) <= 9 ?
+        nearestCardinal :
+        Math.round(rawDeg / 15) * 15;
+    const rad = snappedDeg * (Math.PI / 180);
+    const ux = Math.cos(rad);
+    const uy = Math.sin(rad);
+    const proj = Math.max(0, dx * ux + dy * uy);
+    const absDeg = Math.abs(((snappedDeg % 180) + 180) % 180);
+    const displayDeg = absDeg > 90 ? 180 - absDeg : absDeg;
+    return {
+        x: originX + ux * proj,
+        y: originY + uy * proj,
+        displayDeg: Math.round(displayDeg)
+    };
+};
+
+/**
  * Intersect a screen pick ray with the tangent plane passing through `planePoint` with `planeNormal`.
  *
  * @param origin - Ray origin in world coordinates.
@@ -106,6 +144,12 @@ export class PoiBezierEditor {
 
     private closePreviewLine: SVGLineElement | null = null;
 
+    private angleBadgeGroup: SVGGElement | null = null;
+
+    private angleBadgeRect: SVGRectElement | null = null;
+
+    private angleBadgeText: SVGTextElement | null = null;
+
     private session: BezierEditorSession | null = null;
 
     private selectedIndex: number | null = null;
@@ -116,13 +160,15 @@ export class PoiBezierEditor {
 
     private dragMoved = false;
 
-    private pendingDragMove: { x: number; y: number; altKey: boolean } | null = null;
+    private pendingDragMove: { x: number; y: number; altKey: boolean; shiftKey: boolean } | null = null;
 
     private dragRafId = 0;
 
     private lastClickInfo: { index: number; time: number } | null = null;
 
     private hoverPos: { x: number; y: number } | null = null;
+
+    private hoverSnap = false;
 
     private lastAnchorScreen: { x: number; y: number } | null = null;
 
@@ -135,6 +181,8 @@ export class PoiBezierEditor {
     private onWindowPointerUp: ((event: PointerEvent) => void) | null = null;
 
     private onWindowKeyDown: ((event: KeyboardEvent) => void) | null = null;
+
+    private onWindowKeyUp: ((event: KeyboardEvent) => void) | null = null;
 
     constructor(args: PoiBezierEditorArgs) {
         this.canvas = args.canvas;
@@ -161,15 +209,34 @@ export class PoiBezierEditor {
      *
      * @param x - Cursor X in canvas CSS pixels.
      * @param y - Cursor Y in canvas CSS pixels.
+     * @param snapAngle - Whether polar angle snapping (`Shift`) is active.
      */
-    setHoverCursor(x: number, y: number) {
+    setHoverCursor(x: number, y: number, snapAngle = false) {
         this.hoverPos = { x, y };
+        this.hoverSnap = snapAngle;
         this.updatePreviewLines();
+    }
+
+    /**
+     * Compute the angle-snapped screen point relative to the last placed draft vertex.
+     *
+     * @param x - Raw cursor X in canvas CSS pixels.
+     * @param y - Raw cursor Y in canvas CSS pixels.
+     * @param snapAngle - Whether polar angle snapping (`Shift`) is active.
+     * @returns Snapped (or original) screen coordinates.
+     */
+    getSnappedDraftPoint(x: number, y: number, snapAngle: boolean): { x: number; y: number } {
+        if (!snapAngle || !this.lastAnchorScreen || !this.session?.isDraft) {
+            return { x, y };
+        }
+        const snapped = snapScreenPointToAngle(this.lastAnchorScreen.x, this.lastAnchorScreen.y, x, y);
+        return { x: snapped.x, y: snapped.y };
     }
 
     /** Hide the rubber-band preview line (e.g. when pointer leaves canvas or draft ends). */
     clearHoverCursor() {
         this.hoverPos = null;
+        this.hoverSnap = false;
         this.updatePreviewLines();
     }
 
@@ -188,7 +255,22 @@ export class PoiBezierEditor {
         const closePreviewLine = document.createElementNS(SVG_NS, 'line');
         closePreviewLine.setAttribute('class', 'poi-bezier-preview close-preview');
         closePreviewLine.style.display = 'none';
-        previewGroup.append(previewLine, closePreviewLine);
+
+        const angleBadgeGroup = document.createElementNS(SVG_NS, 'g');
+        angleBadgeGroup.setAttribute('class', 'poi-bezier-angle-badge');
+        angleBadgeGroup.style.display = 'none';
+        const angleBadgeRect = document.createElementNS(SVG_NS, 'rect');
+        angleBadgeRect.setAttribute('rx', '4');
+        angleBadgeRect.setAttribute('ry', '4');
+        angleBadgeRect.setAttribute('width', '34');
+        angleBadgeRect.setAttribute('height', '18');
+        const angleBadgeText = document.createElementNS(SVG_NS, 'text');
+        angleBadgeText.setAttribute('x', '17');
+        angleBadgeText.setAttribute('y', '12.5');
+        angleBadgeText.setAttribute('text-anchor', 'middle');
+        angleBadgeGroup.append(angleBadgeRect, angleBadgeText);
+
+        previewGroup.append(previewLine, closePreviewLine, angleBadgeGroup);
 
         const contentGroup = document.createElementNS(SVG_NS, 'g');
         contentGroup.setAttribute('class', 'poi-bezier-content');
@@ -200,6 +282,9 @@ export class PoiBezierEditor {
         this.contentGroup = contentGroup;
         this.previewLine = previewLine;
         this.closePreviewLine = closePreviewLine;
+        this.angleBadgeGroup = angleBadgeGroup;
+        this.angleBadgeRect = angleBadgeRect;
+        this.angleBadgeText = angleBadgeText;
     }
 
     private updatePreviewLines() {
@@ -213,22 +298,55 @@ export class PoiBezierEditor {
         if (!active || !this.hoverPos || !this.lastAnchorScreen || !this.session) {
             this.previewLine.style.display = 'none';
             this.closePreviewLine.style.display = 'none';
+            if (this.angleBadgeGroup) this.angleBadgeGroup.style.display = 'none';
             return;
         }
 
         const color = this.session.color;
+        let targetX = this.hoverPos.x;
+        let targetY = this.hoverPos.y;
+        let snappedDeg: number | null = null;
+        if (this.hoverSnap) {
+            const snapped = snapScreenPointToAngle(
+                this.lastAnchorScreen.x,
+                this.lastAnchorScreen.y,
+                this.hoverPos.x,
+                this.hoverPos.y
+            );
+            targetX = snapped.x;
+            targetY = snapped.y;
+            snappedDeg = snapped.displayDeg;
+        }
+
         this.previewLine.style.display = '';
         this.previewLine.style.stroke = color;
+        this.previewLine.classList.toggle('snapped', snappedDeg !== null);
         this.previewLine.setAttribute('x1', this.lastAnchorScreen.x.toFixed(1));
         this.previewLine.setAttribute('y1', this.lastAnchorScreen.y.toFixed(1));
-        this.previewLine.setAttribute('x2', this.hoverPos.x.toFixed(1));
-        this.previewLine.setAttribute('y2', this.hoverPos.y.toFixed(1));
+        this.previewLine.setAttribute('x2', targetX.toFixed(1));
+        this.previewLine.setAttribute('y2', targetY.toFixed(1));
+
+        if (this.angleBadgeGroup && this.angleBadgeText && this.angleBadgeRect) {
+            if (snappedDeg !== null && Math.hypot(targetX - this.lastAnchorScreen.x, targetY - this.lastAnchorScreen.y) >= 16) {
+                const label = `${snappedDeg}°`;
+                const bw = label.length >= 3 ? 34 : 28;
+                this.angleBadgeRect.setAttribute('width', String(bw));
+                this.angleBadgeText.setAttribute('x', String(bw / 2));
+                this.angleBadgeText.textContent = label;
+                const bx = targetX + 12;
+                const by = targetY - 24;
+                this.angleBadgeGroup.setAttribute('transform', `translate(${bx.toFixed(1)}, ${by.toFixed(1)})`);
+                this.angleBadgeGroup.style.display = '';
+            } else {
+                this.angleBadgeGroup.style.display = 'none';
+            }
+        }
 
         if (this.session.closed && this.session.nodes.length >= 2 && this.firstAnchorScreen) {
             this.closePreviewLine.style.display = '';
             this.closePreviewLine.style.stroke = color;
-            this.closePreviewLine.setAttribute('x1', this.hoverPos.x.toFixed(1));
-            this.closePreviewLine.setAttribute('y1', this.hoverPos.y.toFixed(1));
+            this.closePreviewLine.setAttribute('x1', targetX.toFixed(1));
+            this.closePreviewLine.setAttribute('y1', targetY.toFixed(1));
             this.closePreviewLine.setAttribute('x2', this.firstAnchorScreen.x.toFixed(1));
             this.closePreviewLine.setAttribute('y2', this.firstAnchorScreen.y.toFixed(1));
         } else {
@@ -243,7 +361,8 @@ export class PoiBezierEditor {
             this.pendingDragMove = {
                 x: event.clientX - rect.left,
                 y: event.clientY - rect.top,
-                altKey: event.altKey
+                altKey: event.altKey,
+                shiftKey: event.shiftKey
             };
             this.dragMoved = true;
             event.preventDefault();
@@ -253,7 +372,7 @@ export class PoiBezierEditor {
                     const move = this.pendingDragMove;
                     this.pendingDragMove = null;
                     if (move && this.dragTarget && this.session) {
-                        this.applyDrag(move.x, move.y, move.altKey);
+                        this.applyDrag(move.x, move.y, move.altKey, move.shiftKey);
                     }
                 });
             }
@@ -267,7 +386,7 @@ export class PoiBezierEditor {
             if (this.pendingDragMove && this.dragTarget && this.session) {
                 const move = this.pendingDragMove;
                 this.pendingDragMove = null;
-                this.applyDrag(move.x, move.y, move.altKey);
+                this.applyDrag(move.x, move.y, move.altKey, move.shiftKey);
             }
             if (!this.dragTarget) return;
             const hadMove = this.dragMoved;
@@ -279,6 +398,10 @@ export class PoiBezierEditor {
         };
 
         this.onWindowKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Shift' && this.session?.isDraft && this.hoverPos && !this.hoverSnap) {
+                this.hoverSnap = true;
+                this.updatePreviewLines();
+            }
             if (!this.session || this.selectedIndex === null) return;
             if (this.session.isDraft) return;
             const target = event.target as HTMLElement | null;
@@ -298,10 +421,18 @@ export class PoiBezierEditor {
             this.onNodesChange(next, true);
         };
 
+        this.onWindowKeyUp = (event: KeyboardEvent) => {
+            if (event.key === 'Shift' && this.hoverSnap) {
+                this.hoverSnap = false;
+                this.updatePreviewLines();
+            }
+        };
+
         window.addEventListener('pointermove', this.onWindowPointerMove);
         window.addEventListener('pointerup', this.onWindowPointerUp);
         window.addEventListener('pointercancel', this.onWindowPointerUp);
         window.addEventListener('keydown', this.onWindowKeyDown);
+        window.addEventListener('keyup', this.onWindowKeyUp);
     }
 
     dispose() {
@@ -322,17 +453,24 @@ export class PoiBezierEditor {
             window.removeEventListener('keydown', this.onWindowKeyDown);
             this.onWindowKeyDown = null;
         }
+        if (this.onWindowKeyUp) {
+            window.removeEventListener('keyup', this.onWindowKeyUp);
+            this.onWindowKeyUp = null;
+        }
         this.svg?.remove();
         this.svg = null;
         this.previewGroup = null;
         this.contentGroup = null;
         this.previewLine = null;
         this.closePreviewLine = null;
+        this.angleBadgeGroup = null;
+        this.angleBadgeRect = null;
+        this.angleBadgeText = null;
         this.session = null;
         this.dragTarget = null;
     }
 
-    private applyDrag(canvasX: number, canvasY: number, breakSymmetry: boolean) {
+    private applyDrag(canvasX: number, canvasY: number, breakSymmetry: boolean, snapAngle = false) {
         if (!this.dragTarget || !this.session) return;
         const nodes = cloneNodes(this.session.nodes);
         const node = nodes[this.dragTarget.index];
@@ -355,10 +493,20 @@ export class PoiBezierEditor {
         } else {
             const anchor = new Vec3(node.pos);
             const normal = new Vec3(node.normal);
-            const { origin, direction } = this.getPickRay(canvasX, canvasY);
+            let pickX = canvasX;
+            let pickY = canvasY;
+            if (snapAngle) {
+                const anchorScreen = this.worldToScreen(anchor);
+                if (anchorScreen.z > 0) {
+                    const snapped = snapScreenPointToAngle(anchorScreen.x, anchorScreen.y, canvasX, canvasY);
+                    pickX = snapped.x;
+                    pickY = snapped.y;
+                }
+            }
+            const { origin, direction } = this.getPickRay(pickX, pickY);
             let targetPoint = intersectRayWithPlane(origin, direction, anchor, normal);
             if (!targetPoint) {
-                const hit = this.pickSurfaceSync(canvasX, canvasY);
+                const hit = this.pickSurfaceSync(pickX, pickY);
                 if (!hit) return;
                 targetPoint = hit.point;
             }

@@ -629,7 +629,7 @@ class PoiController {
 
             if (this.draft && (this.draft.kind === 'polygon' || this.draft.kind === 'stroke') && this.observer.get('poi.enabled')) {
                 // Lightweight screen-space SVG rubber-band preview: zero CPU raycast, zero GPU rebuild.
-                this.bezierEditor?.setHoverCursor(canvasX, canvasY);
+                this.bezierEditor?.setHoverCursor(canvasX, canvasY, event.shiftKey);
             }
 
             if (this.draggingPoiId) {
@@ -685,8 +685,11 @@ class PoiController {
                         this.lastVertexClick = null;
                         this.finishActiveShape();
                     } else {
-                        this.lastVertexClick = { time: now, x: this.poiClickDown.canvasX, y: this.poiClickDown.canvasY };
-                        this.addShapeVertexAt(tool, this.poiClickDown.canvasX, this.poiClickDown.canvasY, this.poiClickDown.shiftKey).catch(() => {});
+                        const snapPoint = this.bezierEditor ?
+                            this.bezierEditor.getSnappedDraftPoint(this.poiClickDown.canvasX, this.poiClickDown.canvasY, this.poiClickDown.shiftKey) :
+                            { x: this.poiClickDown.canvasX, y: this.poiClickDown.canvasY };
+                        this.lastVertexClick = { time: now, x: snapPoint.x, y: snapPoint.y };
+                        this.addShapeVertexAt(tool, snapPoint.x, snapPoint.y, this.poiClickDown.shiftKey).catch(() => {});
                     }
                 } else if (tool === 'pin') {
                     this.addPoiAt(this.poiClickDown.canvasX, this.poiClickDown.canvasY).catch(() => {});

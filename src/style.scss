@@ -7288,9 +7288,33 @@ canvas.poi-drawing-cursor {
     filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.85));
     pointer-events: none;
 
+    &.snapped {
+        stroke-dasharray: none;
+        stroke-width: 2.2;
+        opacity: 1;
+    }
+
     &.close-preview {
         opacity: 0.45;
         stroke-dasharray: 3 4;
+    }
+}
+
+.poi-bezier-angle-badge {
+    pointer-events: none;
+
+    rect {
+        fill: rgba(20, 22, 26, 0.88);
+        stroke: rgba(255, 255, 255, 0.28);
+        stroke-width: 1;
+    }
+
+    text {
+        fill: #ffffff;
+        font-size: 10.5px;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     }
 }
 
