@@ -813,7 +813,7 @@ export class TileManager {
     /** Выбранные в прошлом кадре — чтобы понять, изменилась ли картинка. */
     private prevSelection: Tile[] = [];
 
-    /** Dithered LOD cross-fade controller (VR-only optional smooth transitions). */
+    /** Dithered LOD cross-fade controller for smooth 3D Tile level transitions. */
     private readonly lodFade = new TileLodFade();
 
     /** Coarse overview tiles protected from frustum cancellation & eviction while the VR map warms up. */

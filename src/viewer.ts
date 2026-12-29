@@ -12560,7 +12560,7 @@ class Viewer {
             this.lastPublishedPreloadZoneStatus = '';
             this.observer.set('xr.preloadZoneStatus', '');
         }
-        this.tileManager?.setLodFadeEnabled(xrActive && this.observer.get('xr.lodFade') !== false);
+        this.tileManager?.setLodFadeEnabled(!this.orthoCanvas && (xrActive ? this.observer.get('xr.lodFade') !== false : true));
         this.tileManager?.setDynamicSseMode(xrActive ? 'vr' : (this.cameraControls.mode === 'walk' ? 'walk' : 'off'));
         this.tileManager?.update(interior ? {
             metersPerSceneUnit,
