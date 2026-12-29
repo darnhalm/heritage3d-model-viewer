@@ -2753,7 +2753,6 @@ class LeftPanel extends React.Component<{ observerData: ObserverData, setPropert
                              observerData?.poi?.drawTool === 'polygon' ?
                                 observerData.poi.drawTool :
                                 'none');
-                        const curveMode: 'linear' | 'bezier' = observerData?.poi?.curveMode === 'linear' ? 'linear' : 'bezier';
                         const draftCount = Number(observerData?.poi?.draftCount ?? 0);
                         const toolHint = subTab === 'tours' ?
                             t('Click on the model surface to place a POI.', lang) :
@@ -2809,35 +2808,6 @@ class LeftPanel extends React.Component<{ observerData: ObserverData, setPropert
                                                 </button>
                                             ))}
                                         </div>
-                                        {(drawTool === 'stroke' || drawTool === 'polygon') && (
-                                            <div className='poi-curve-mode-row'>
-                                                <button
-                                                    type='button'
-                                                    className={`poi-curve-mode-btn${curveMode === 'linear' ? ' active' : ''}`}
-                                                    onClick={() => setProperty('poi.curveMode', 'linear')}
-                                                >
-                                                    <svg width='13' height='13' viewBox='0 0 16 16' fill='none' aria-hidden='true'>
-                                                        <path d='M2.5 12.5L6.5 4.5L10.5 10.5L13.5 3.5' stroke='currentColor' strokeWidth='1.6' strokeLinecap='round' strokeLinejoin='round' />
-                                                        <circle cx='2.5' cy='12.5' r='1.5' fill='currentColor' />
-                                                        <circle cx='6.5' cy='4.5' r='1.5' fill='currentColor' />
-                                                        <circle cx='13.5' cy='3.5' r='1.5' fill='currentColor' />
-                                                    </svg>
-                                                    <span>{t('Straight', lang)}</span>
-                                                </button>
-                                                <button
-                                                    type='button'
-                                                    className={`poi-curve-mode-btn${curveMode === 'bezier' ? ' active' : ''}`}
-                                                    onClick={() => setProperty('poi.curveMode', 'bezier')}
-                                                >
-                                                    <svg width='13' height='13' viewBox='0 0 16 16' fill='none' aria-hidden='true'>
-                                                        <path d='M2.5 12.5C2.5 5 13.5 11 13.5 3.5' stroke='currentColor' strokeWidth='1.6' strokeLinecap='round' />
-                                                        <circle cx='2.5' cy='12.5' r='1.5' fill='currentColor' />
-                                                        <circle cx='13.5' cy='3.5' r='1.5' fill='currentColor' />
-                                                    </svg>
-                                                    <span>{t('Bezier', lang)}</span>
-                                                </button>
-                                            </div>
-                                        )}
                                         {(drawTool === 'polygon' || drawTool === 'stroke') && draftCount > 0 && (
                                             <div className='poi-markup-draft-actions'>
                                                 {((drawTool === 'polygon' && draftCount >= 3) || (drawTool === 'stroke' && draftCount >= 2)) && (

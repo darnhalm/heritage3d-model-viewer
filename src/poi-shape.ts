@@ -2,8 +2,6 @@ import { Color, Vec3 } from 'playcanvas';
 
 export type PoiDrawTool = 'none' | 'pin' | 'point' | 'stroke' | 'polygon';
 
-export type PoiCurveMode = 'linear' | 'bezier';
-
 export type PoiBezierNode = {
     /** World-space anchor position `[x, y, z]`. */
     pos: [number, number, number];

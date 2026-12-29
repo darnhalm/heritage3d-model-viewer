@@ -425,7 +425,6 @@ export interface ObserverData {
         activeId?: string,
         list: string,
         drawTool?: 'none' | 'pin' | 'stroke' | 'polygon',
-        curveMode?: 'linear' | 'bezier',
         drawColor?: string,
         draftCount?: number,
         subTab?: 'tours' | 'layers',
