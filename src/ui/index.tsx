@@ -12,6 +12,7 @@ import { ErrorBox, WarningsBox } from './errors';
 import LeftPanel from './left-panel';
 import LoadControls from './load-controls';
 import { OrthoHud } from './ortho-hud';
+import PoiLayersHotkeysBar from './poi-layers-hotkeys-bar';
 import PopupPanel from './popup-panel';
 import RepresentationSwitcher from './representation-switcher';
 import SelectedNode from './selected-node';
@@ -669,7 +670,9 @@ class App extends React.Component<{ observer: Observer }> {
         const crowdedByFragment = fragmentBusy && isMobileLayout();
         const showPoiPlayer = !xrActive && !this.state?.ui?.spinner && poiList.length > 0 && !(embed?.enabled && !embed?.tour) && !crowdedByFragment;
         const poiMarkersVisible = this.state.ui.poiMarkersVisible;
-        const showPoiTimeline = !xrActive && !embed?.enabled && !!this.state?.poi?.enabled;
+        const poiSubTab = this.state?.poi?.subTab === 'layers' ? 'layers' : 'tours';
+        const showPoiTimeline = !xrActive && !embed?.enabled && !!this.state?.poi?.enabled && poiSubTab !== 'layers';
+        const showPoiLayersBar = !xrActive && !embed?.enabled && !!this.state?.poi?.enabled && poiSubTab === 'layers';
         // Переключатель проекции живёт под навигационным кубом и показывается вместе с ним.
         const showProjectionToggle = !xrActive && !!this.state?.camera?.viewCube;
         const orthographic = !!this.state?.camera?.ortho;
@@ -748,6 +751,12 @@ class App extends React.Component<{ observer: Observer }> {
                             getPlaybackTime={this.getPoiPlaybackTime}
                         />
                     </React.Suspense>
+                )}
+                {showPoiLayersBar && (
+                    <PoiLayersHotkeysBar
+                        observerData={this.state}
+                        setProperty={this._setStateProperty}
+                    />
                 )}
                 {showEmbedLoadingBackdrop && (
                     <div id='embed-loading-backdrop'>
