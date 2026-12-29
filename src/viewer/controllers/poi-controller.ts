@@ -250,6 +250,15 @@ class PoiController {
         this.updateDrawingCursor();
     }
 
+    /**
+     * True while the user is actively dragging a Pen Tool handle, Bézier node, or POI marker pin.
+     *
+     * @returns `true` if a POI/shape drag gesture owns pointer input.
+     */
+    isDraggingInteraction(): boolean {
+        return !!(this.penDragState || this.draggingPoiId || this.bezierEditor?.isDragging);
+    }
+
     private isPenToolArmed(): boolean {
         if (!this.observer.get('poi.enabled') || this.observer.get('ui.poiMarkersVisible') === false) return false;
         if (this.observer.get('measure.enabled')) return false;
@@ -729,14 +738,24 @@ class PoiController {
         // Holding Space temporarily lets pointerdown pass through to orbit the 3D camera.
         this.onCanvasPointerDown = (event: PointerEvent) => {
             if (event.button !== 0 || event.target !== this.canvas) return;
-            if (!this.isPenToolArmed() || this.spaceOrbitHeld || this.bezierEditor?.isDragging) return;
+            if (!this.observer.get('poi.enabled') || this.observer.get('ui.poiMarkersVisible') === false) return;
+            if (this.observer.get('measure.enabled') || this.spaceOrbitHeld || this.bezierEditor?.isDragging) return;
 
             const tool = this.getDrawTool();
-            if (tool !== 'stroke' && tool !== 'polygon') return;
-
             const rect = this.canvas.getBoundingClientRect();
             const canvasX = event.clientX - rect.left;
             const canvasY = event.clientY - rect.top;
+
+            // Block camera/surface-pivot pointerdown when grabbing an existing POI pin so
+            // pin dragging in onMouseDown never starts an orbit gesture underneath.
+            if (tool === 'pin' || tool === 'none') {
+                if (this.findPoiNearScreenPoint(canvasX, canvasY)) {
+                    event.stopImmediatePropagation();
+                }
+                return;
+            }
+            if (tool !== 'stroke' && tool !== 'polygon') return;
+
             const now = Date.now();
             const minNodes = tool === 'polygon' ? 3 : 2;
 

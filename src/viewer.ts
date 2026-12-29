@@ -2872,7 +2872,7 @@ class Viewer {
             !this.cameraFlyTransition &&
             !this.doubleClickZoomTransition &&
             !this.observer.get('measure.enabled') &&
-            !this.observer.get('poi.enabled') &&
+            !this.poiController?.isDraggingInteraction() &&
             !this.observer.get('debug.tilePick') &&
             !this.observer.get('fragment.selecting') &&
             !this.fragmentHandleDrag;
