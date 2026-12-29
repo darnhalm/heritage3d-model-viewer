@@ -459,11 +459,11 @@ body:not(.ui-ready) #panel-left {
 }
 
 #panel-toggle {
-    width: 32px;
-    height: 32px;
+    width: 28px;
+    height: 28px;
     position: absolute;
-    left: 0;
-    top: 0;
+    left: 8px;
+    top: 6px;
     z-index: 1000;
     padding: 0;
     cursor: pointer;
@@ -5524,16 +5524,19 @@ body.timeline-open #canvas-wrapper {
 #panel-toggle > .panel-toggle-icon {
     z-index: 10001;
     display: block;
-    width: 32px;
-    height: 32px;
+    width: 28px;
+    height: 28px;
     position: fixed;
-    top: 0;
-    left: 0;
+    top: 6px;
+    left: 8px;
     box-sizing: border-box;
-    padding: 5px;
+    padding: 4px;
     color: #fff;
-    background: rgba(32, 32, 32, 0.9);
-    border-radius: 0 0 6px 0;
+    background: rgba(32, 32, 32, 0.55);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 6px;
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
     fill: none;
     stroke: currentColor;
     stroke-width: 1.7;
@@ -5543,14 +5546,8 @@ body.timeline-open #canvas-wrapper {
 }
 
 #panel-left.expanded #panel-toggle > .panel-toggle-icon {
-    top: 6px;
-    left: 8px;
-    width: 28px;
-    height: 28px;
-    padding: 4px;
-    border-radius: 6px;
     background: rgba(255, 255, 255, 0.05);
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-color: rgba(255, 255, 255, 0.08);
     color: #c9cdd4;
 }
 
