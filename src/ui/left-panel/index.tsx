@@ -2893,7 +2893,7 @@ class LeftPanel extends React.Component<{ observerData: ObserverData, setPropert
                                     const clickWord = lang === 'ru' ? 'клик' : (lang === 'zh' ? '点击' : 'click');
                                     const dragWord = lang === 'ru' ? 'тянуть' : (lang === 'zh' ? '拖动' : 'drag');
                                     const undoKeys = [modKey, 'Z'];
-                                    const redoKeys = mac ? ['⇧', '⌘', 'Z'] : ['Ctrl', 'Y'];
+                                    const redoKeys = mac ? ['⇧⌘', 'Z'] : ['Ctrl', 'Y'];
 
                                     if (drawTool === 'stroke' || drawTool === 'polygon') {
                                         return (
