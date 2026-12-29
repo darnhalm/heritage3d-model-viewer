@@ -5499,6 +5499,8 @@ body.timeline-open #canvas-wrapper {
 
     #panel-left.expanded + #canvas-wrapper > #popup,
     #panel-left.expanded + #canvas-wrapper > #load-controls > .load-button-panel,
+    #panel-left.expanded + #canvas-wrapper > #poi-layers-hotkeys-bar,
+    #panel-left.expanded + #canvas-wrapper > #poi-timeline-panel,
     #panel-left.expanded ~ .viewer-backdrop {
         display: none;
     }
