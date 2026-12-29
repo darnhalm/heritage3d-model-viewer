@@ -17,6 +17,7 @@ import {
     KEY_ESCAPE,
     KEY_F,
     KEY_R,
+    KEY_SHIFT,
     KEY_SPACE,
     LAYERID_DEPTH,
     LAYERID_SKYBOX,
@@ -1113,6 +1114,111 @@ class Viewer {
     /** Prevent Stop from reopening Freeze while the Materials tab is being left. */
     private closingTileDebugMode = false;
 
+    /** Undo/Redo stacks for Alignment tab transforms (model, pivot, box, helper). */
+    private alignmentUndoStack: Array<{
+        sceneTransform: {
+            position: [number, number, number];
+            rotation: [number, number, number];
+            scale: [number, number, number];
+            pivotOffset: [number, number, number];
+        };
+        dimensionBox: {
+            enabled: boolean;
+            initialized: boolean;
+            center: [number, number, number];
+            rotation: [number, number, number];
+            size: [number, number, number];
+        };
+        helper?: {
+            id: string;
+            position: [number, number, number];
+        };
+    }> = [];
+
+    private alignmentRedoStack: Array<{
+        sceneTransform: {
+            position: [number, number, number];
+            rotation: [number, number, number];
+            scale: [number, number, number];
+            pivotOffset: [number, number, number];
+        };
+        dimensionBox: {
+            enabled: boolean;
+            initialized: boolean;
+            center: [number, number, number];
+            rotation: [number, number, number];
+            size: [number, number, number];
+        };
+        helper?: {
+            id: string;
+            position: [number, number, number];
+        };
+    }> = [];
+
+    private pendingAlignmentUndoSnapshot: {
+        sceneTransform: {
+            position: [number, number, number];
+            rotation: [number, number, number];
+            scale: [number, number, number];
+            pivotOffset: [number, number, number];
+        };
+        dimensionBox: {
+            enabled: boolean;
+            initialized: boolean;
+            center: [number, number, number];
+            rotation: [number, number, number];
+            size: [number, number, number];
+        };
+        helper?: {
+            id: string;
+            position: [number, number, number];
+        };
+    } | null = null;
+
+    private readonly onAlignmentKeyDown = (event: KeyboardEvent) => {
+        if (!this.observer.get('debug.alignmentMode')) return;
+        const targetEl = event.target as HTMLElement | null;
+        if (targetEl && (targetEl.tagName === 'INPUT' || targetEl.tagName === 'TEXTAREA' || targetEl.tagName === 'SELECT' || targetEl.isContentEditable)) {
+            return;
+        }
+        const mod = (event.ctrlKey || event.metaKey) && !event.altKey;
+        if (mod) {
+            const isUndo = event.code === 'KeyZ' && !event.shiftKey;
+            const isRedo = (event.code === 'KeyZ' && event.shiftKey) || (event.code === 'KeyY' && !event.shiftKey);
+            if (isUndo) {
+                if (this.undoAlignmentTransform()) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                }
+                return;
+            }
+            if (isRedo) {
+                if (this.redoAlignmentTransform()) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                }
+                return;
+            }
+        }
+
+        if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+        if (this.cameraControls.mode !== 'orbit') return;
+        const alignTarget = this.getAlignmentTarget();
+        if (event.code === 'KeyW') {
+            event.preventDefault();
+            event.stopPropagation();
+            this.observer.set('debug.alignmentGizmoMode', 'move');
+        } else if (event.code === 'KeyE' && (alignTarget === 'model' || alignTarget === 'box')) {
+            event.preventDefault();
+            event.stopPropagation();
+            this.observer.set('debug.alignmentGizmoMode', 'rotate');
+        } else if (event.code === 'KeyR' && alignTarget === 'box') {
+            event.preventDefault();
+            event.stopPropagation();
+            this.observer.set('debug.alignmentGizmoMode', 'resize');
+        }
+    };
+
     /** Запись и перемотка истории spatial LOD для GSplat-сцен. */
     private gsplatDebugRecorder = new GSplatDebugRecorder();
 
@@ -1804,6 +1910,7 @@ class Viewer {
                     break;
                 }
                 case KEY_R: {
+                    if (this.observer.get('debug.alignmentMode')) break;
                     this.resetCamera();
                     break;
                 }
@@ -2051,6 +2158,7 @@ class Viewer {
         this.rotateGizmo.enabled = false;
         this.rotateGizmo.on('transform:start', () => {
             this.cameraControls.enabled = false;
+            this.pendingAlignmentUndoSnapshot = this.captureAlignmentSnapshot();
             this.lastAlignmentContentTransform = this.getAlignmentTarget() === 'model' ?
                 this.captureSceneContentTransform() : null;
         });
@@ -2071,6 +2179,7 @@ class Viewer {
         this.rotateGizmo.on('transform:end', () => {
             if (this.getAlignmentTarget() === 'box') {
                 this.syncDimensionBoxObserverFromEntity();
+                this.commitPendingAlignmentUndo();
                 this.cameraControls.enabled = true;
                 postToViewerParent({ type: 'dimensionbox-changed' });
                 return;
@@ -2081,6 +2190,7 @@ class Viewer {
                 ...this.sceneTransform,
                 rotation: [eulers.x, eulers.y, eulers.z]
             };
+            this.commitPendingAlignmentUndo();
             this.publishAlignmentTransform();
             this.cameraControls.enabled = true;
             this.lastAlignmentContentTransform = null;
@@ -2090,6 +2200,7 @@ class Viewer {
         this.translateGizmo.enabled = false;
         this.translateGizmo.on('transform:start', () => {
             this.cameraControls.enabled = false;
+            this.pendingAlignmentUndoSnapshot = this.captureAlignmentSnapshot();
             this.lastAlignmentContentTransform = this.getAlignmentTarget() === 'model' ?
                 this.captureSceneContentTransform() : null;
             // Pivot drag moves sceneRoot, which would drag the geometry along as its child.
@@ -2139,18 +2250,21 @@ class Viewer {
                 }
                 // Geometry never moved, so POIs and the dimension box need no compensation.
                 this.commitPivotTransformFromEntities();
+                this.commitPendingAlignmentUndo();
                 this.cameraControls.enabled = true;
                 this.renderNextFrame();
                 return;
             }
             if (this.getAlignmentTarget() === 'box') {
                 this.syncDimensionBoxObserverFromEntity();
+                this.commitPendingAlignmentUndo();
                 this.cameraControls.enabled = true;
                 postToViewerParent({ type: 'dimensionbox-changed' });
                 return;
             }
             if (this.getAlignmentTarget() === 'helper') {
                 this.syncActiveHelperFromEntity(true);
+                this.commitPendingAlignmentUndo();
                 this.cameraControls.enabled = true;
                 this.renderNextFrame();
                 return;
@@ -2166,6 +2280,7 @@ class Viewer {
                     [position.x + boundsCenter.x, position.y + boundsMinY, position.z + boundsCenter.z] :
                     [position.x, position.y, position.z]
             };
+            this.commitPendingAlignmentUndo();
             this.cameraControls.enabled = true;
             this.lastAlignmentContentTransform = null;
             this.setCenterScene(centered);
@@ -2179,15 +2294,18 @@ class Viewer {
         this.dimensionBoxScaleGizmo.enabled = false;
         this.dimensionBoxScaleGizmo.on('transform:start', () => {
             this.cameraControls.enabled = false;
+            this.pendingAlignmentUndoSnapshot = this.captureAlignmentSnapshot();
         });
         this.dimensionBoxScaleGizmo.on('transform:move', () => {
             this.syncDimensionBoxObserverFromEntity();
         });
         this.dimensionBoxScaleGizmo.on('transform:end', () => {
             this.syncDimensionBoxObserverFromEntity();
+            this.commitPendingAlignmentUndo();
             this.cameraControls.enabled = true;
             postToViewerParent({ type: 'dimensionbox-changed' });
         });
+        window.addEventListener('keydown', this.onAlignmentKeyDown, true);
 
         // Production clipping volume. It is a transform-only entity: the contour is
         // drawn by DebugLines and the same world transform is consumed by the shaders.
@@ -3091,6 +3209,7 @@ class Viewer {
         document.removeEventListener('pointermove', this.onFragmentHandlePointerMove);
         document.removeEventListener('pointerup', this.onFragmentHandlePointerUp);
         document.removeEventListener('pointercancel', this.onFragmentHandlePointerUp);
+        window.removeEventListener('keydown', this.onAlignmentKeyDown, true);
         this.scaleBar?.destroy();
         this.scaleBar = null;
         this.measurementController?.dispose?.();
@@ -7171,7 +7290,113 @@ class Viewer {
         this.publishAlignmentTransform();
     }
 
+    private captureAlignmentSnapshot() {
+        const vec3 = (raw: unknown, fallback: [number, number, number]): [number, number, number] => (
+            Array.isArray(raw) && raw.length >= 3 ?
+                [Number(raw[0]) || 0, Number(raw[1]) || 0, Number(raw[2]) || 0] :
+                [...fallback] as [number, number, number]
+        );
+        const helperId = this.activeHelperId;
+        const helperEntity = helperId ? this.helperEntities.get(helperId) : null;
+        const hp = helperEntity?.getLocalPosition();
+        return {
+            sceneTransform: {
+                position: [...this.sceneTransform.position] as [number, number, number],
+                rotation: [...this.sceneTransform.rotation] as [number, number, number],
+                scale: [...this.sceneTransform.scale] as [number, number, number],
+                pivotOffset: [...this.sceneTransform.pivotOffset] as [number, number, number]
+            },
+            dimensionBox: {
+                enabled: !!this.observer.get('dimensionBox.enabled'),
+                initialized: !!this.observer.get('dimensionBox.initialized'),
+                center: vec3(this.observer.get('dimensionBox.center'), [0, 0, 0]),
+                rotation: vec3(this.observer.get('dimensionBox.rotation'), [0, 0, 0]),
+                size: vec3(this.observer.get('dimensionBox.size'), [1, 1, 1])
+            },
+            ...(helperId && hp ? {
+                helper: {
+                    id: helperId,
+                    position: [hp.x, hp.y, hp.z] as [number, number, number]
+                }
+            } : {})
+        };
+    }
+
+    private pushAlignmentUndoSnapshot(snap = this.captureAlignmentSnapshot()) {
+        const key = JSON.stringify(snap);
+        const top = this.alignmentUndoStack[this.alignmentUndoStack.length - 1];
+        if (top && JSON.stringify(top) === key) return;
+        this.alignmentUndoStack.push(snap);
+        if (this.alignmentUndoStack.length > 40) this.alignmentUndoStack.shift();
+        this.alignmentRedoStack.length = 0;
+    }
+
+    private commitPendingAlignmentUndo() {
+        const pending = this.pendingAlignmentUndoSnapshot;
+        this.pendingAlignmentUndoSnapshot = null;
+        if (!pending) return;
+        const current = this.captureAlignmentSnapshot();
+        if (JSON.stringify(pending) === JSON.stringify(current)) return;
+        this.pushAlignmentUndoSnapshot(pending);
+    }
+
+    private restoreAlignmentSnapshot(snap: ReturnType<Viewer['captureAlignmentSnapshot']>) {
+        const previousTransform = this.captureSceneContentTransform();
+        this.sceneTransform = {
+            position: [...snap.sceneTransform.position] as [number, number, number],
+            rotation: [...snap.sceneTransform.rotation] as [number, number, number],
+            scale: [...snap.sceneTransform.scale] as [number, number, number],
+            pivotOffset: [...snap.sceneTransform.pivotOffset] as [number, number, number]
+        };
+        this.setCenterScene(this.observer.get('centerScene'));
+        this.transformPoisBetween(previousTransform, this.captureSceneContentTransform());
+        this.publishAlignmentTransform();
+
+        this.observer.set('dimensionBox.enabled', snap.dimensionBox.enabled);
+        this.observer.set('dimensionBox.initialized', snap.dimensionBox.initialized);
+        this.observer.set('dimensionBox.center', [...snap.dimensionBox.center]);
+        this.observer.set('dimensionBox.rotation', [...snap.dimensionBox.rotation]);
+        this.observer.set('dimensionBox.size', [...snap.dimensionBox.size]);
+        this.syncDimensionBoxEntityFromObserver();
+        postToViewerParent({ type: 'dimensionbox-changed' });
+
+        if (snap.helper) {
+            const entity = this.helperEntities.get(snap.helper.id);
+            if (entity) {
+                entity.setLocalPosition(snap.helper.position[0], snap.helper.position[1], snap.helper.position[2]);
+                if (this.activeHelperId === snap.helper.id) {
+                    this.syncActiveHelperFromEntity(true);
+                }
+            }
+        }
+
+        this.dirtyBounds = true;
+        this.setAlignmentGizmoMode(this.observer.get('debug.alignmentGizmoMode') ?? 'rotate');
+        this.renderNextFrame();
+    }
+
+    undoAlignmentTransform(): boolean {
+        if (this.alignmentUndoStack.length === 0) return false;
+        const current = this.captureAlignmentSnapshot();
+        const prev = this.alignmentUndoStack.pop()!;
+        this.alignmentRedoStack.push(current);
+        if (this.alignmentRedoStack.length > 40) this.alignmentRedoStack.shift();
+        this.restoreAlignmentSnapshot(prev);
+        return true;
+    }
+
+    redoAlignmentTransform(): boolean {
+        if (this.alignmentRedoStack.length === 0) return false;
+        const current = this.captureAlignmentSnapshot();
+        const next = this.alignmentRedoStack.pop()!;
+        this.alignmentUndoStack.push(current);
+        if (this.alignmentUndoStack.length > 40) this.alignmentUndoStack.shift();
+        this.restoreAlignmentSnapshot(next);
+        return true;
+    }
+
     setObjectToCenter() {
+        this.pushAlignmentUndoSnapshot();
         const previousTransform = this.captureSceneContentTransform();
         this.tileManager?.syncTransform();
         if (!this.tileManager?.getGeometryBounds(this.sceneBounds)) {
@@ -7199,6 +7424,7 @@ class Viewer {
     }
 
     setObjectPivotToCenter() {
+        this.pushAlignmentUndoSnapshot();
         this.tileManager?.syncTransform();
         if (!this.tileManager?.getGeometryBounds(this.sceneBounds)) {
             this.calcSceneBounds(this.sceneBounds);
@@ -7269,10 +7495,12 @@ class Viewer {
      * only the transform origin moves, which is what the user expects from a pivot reset.
      */
     resetObjectPivot() {
+        this.pushAlignmentUndoSnapshot();
         this.setObjectPivotToWorldPosition(this.sceneContentRoot.getPosition().clone());
     }
 
     resetObjectTransform() {
+        this.pushAlignmentUndoSnapshot();
         this.resetSceneTransform();
     }
 
@@ -7618,7 +7846,10 @@ class Viewer {
         });
     }
 
-    setDimensionBoxFromModelBounds() {
+    setDimensionBoxFromModelBounds(recordUndo = true) {
+        if (recordUndo && this.observer.get('debug.alignmentMode')) {
+            this.pushAlignmentUndoSnapshot();
+        }
         this.calcSceneBounds(this.dynamicSceneBounds);
         const size: [number, number, number] = [
             Math.max(0.000001, this.dynamicSceneBounds.halfExtents.x * 2),
@@ -7677,10 +7908,13 @@ class Viewer {
      * осевой бокс по границам модели.
      */
     setDimensionBoxFittedToModel() {
+        if (this.observer.get('debug.alignmentMode')) {
+            this.pushAlignmentUndoSnapshot();
+        }
         this.tileManager?.syncTransform();
         const points = this.collectGeometryCorners();
         if (points.length < 2) {
-            this.setDimensionBoxFromModelBounds();
+            this.setDimensionBoxFromModelBounds(false);
             return;
         }
 
@@ -9504,6 +9738,9 @@ class Viewer {
         this.observer.set('debug.gsplatLodLock', false);
         this.observer.set('debug.gsplatLodLevel', 0);
         this.observer.set('scene.gsplatMaxLod', 0);
+        this.alignmentUndoStack.length = 0;
+        this.alignmentRedoStack.length = 0;
+        this.pendingAlignmentUndoSnapshot = null;
         this.gsplatDebugRecorder.clear();
         this.gsplatPickedNodeKey = null;
         this.gsplatPickedNodeInfo = null;
@@ -10562,6 +10799,9 @@ class Viewer {
         this.closingTileDebugMode = true;
         this.tileManager?.stopLoadHistory();
         this.tileManager?.releaseRecordedSelections();
+        this.alignmentUndoStack.length = 0;
+        this.alignmentRedoStack.length = 0;
+        this.pendingAlignmentUndoSnapshot = null;
         this.gsplatDebugRecorder.clear();
         this.gsplatPickedNodeKey = null;
         this.gsplatPickedNodeInfo = null;
@@ -11726,12 +11966,21 @@ class Viewer {
         this.renderNextFrame();
     }
 
-    private setRotationSnap(enabled: boolean) {
-        if (!this.rotateGizmo) {
-            return;
+    private setAlignmentGizmoSnap(enabled: boolean) {
+        if (this.rotateGizmo) {
+            this.rotateGizmo.snap = enabled;
+            this.rotateGizmo.snapIncrement = 15;
         }
-        this.rotateGizmo.snap = enabled;
-        this.rotateGizmo.snapIncrement = 10;
+        if (this.translateGizmo) {
+            this.translateGizmo.snap = enabled;
+            const bounds = this.tileManager ? this.tileManager.bounds : this.dynamicSceneBounds;
+            const radius = Math.max(0.2, bounds?.halfExtents.length() ?? 2);
+            this.translateGizmo.snapIncrement = Math.max(0.01, Number((radius * 0.025).toPrecision(1)));
+        }
+        if (this.dimensionBoxScaleGizmo) {
+            this.dimensionBoxScaleGizmo.snap = enabled;
+            this.dimensionBoxScaleGizmo.snapIncrement = 0.05;
+        }
     }
 
     setDebugAxes(show: boolean) {
@@ -12052,7 +12301,9 @@ class Viewer {
             this.viewCube.update(this.camera.getWorldTransform());
         }
 
-        this.setRotationSnap(!!this.rotateGizmo?.enabled && this.app.keyboard.isPressed(KEY_CONTROL));
+        const alignSnap = !!this.observer.get('debug.alignmentMode') &&
+            (this.app.keyboard.isPressed(KEY_SHIFT) || this.app.keyboard.isPressed(KEY_CONTROL));
+        this.setAlignmentGizmoSnap(alignSnap);
 
         // Обход дерева тайлов идёт каждый кадр, даже когда рендера не будет: он дешёвый, а
         // решение «нужен ли кадр» принимает сам менеджер — по изменению набора видимых

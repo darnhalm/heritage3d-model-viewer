@@ -1436,21 +1436,21 @@ class AlignmentPanel extends React.Component <{ observerData: ObserverData, setP
                         tileBtn({
                             icon: 'align-icon-move',
                             label: t('Align: Move', lang),
-                            tooltip: t('Move', lang),
+                            tooltip: `${t('Move', lang)} (W · Shift)`,
                             active: gizmoMode === 'move',
                             onClick: () => props.setProperty('debug.alignmentGizmoMode', 'move')
                         }),
                         target === 'model' || target === 'box' ? tileBtn({
                             icon: 'align-icon-rotate',
                             label: t('Rotate', lang),
-                            tooltip: t('Rotate', lang),
+                            tooltip: `${t('Rotate', lang)} (E · Shift 15°)`,
                             active: gizmoMode === 'rotate',
                             onClick: () => props.setProperty('debug.alignmentGizmoMode', 'rotate')
                         }) : null,
                         target === 'box' ? tileBtn({
                             icon: 'align-icon-scale',
                             label: t('Resize', lang),
-                            tooltip: t('Resize box', lang),
+                            tooltip: `${t('Resize box', lang)} (R · Shift)`,
                             active: gizmoMode === 'resize',
                             onClick: () => props.setProperty('debug.alignmentGizmoMode', 'resize')
                         }) : null
