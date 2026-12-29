@@ -2,7 +2,7 @@ import { Observer } from '@playcanvas/observer';
 import { MeshInstance, Vec3 } from 'playcanvas';
 
 import { CachedMeshGeometry, intersectMeshTrianglesDetailed } from './mesh-raycast';
-import { PoiBezierEditor } from './poi-bezier-editor';
+import { intersectRayWithPlane, PoiBezierEditor, snapScreenPointToAngle } from './poi-bezier-editor';
 import { t } from '../../i18n/translations';
 import { Picker } from '../../picker';
 import { DEFAULT_POI_DURATION_SECONDS, DEFAULT_POI_HOLD_TIME_SECONDS } from '../../poi-defaults';
@@ -11,14 +11,12 @@ import {
     bezierNodesFromShape,
     computeShapeAnchor,
     computeShapeMetrics,
-    computeSmoothNodeHandles,
     DEFAULT_MARKUP_COLOR,
     formatShapeSummary,
     parsePoiShape,
     simplifySurfaceStroke,
     tessellateBezierNodes,
     type PoiBezierNode,
-    type PoiCurveMode,
     type PoiDrawTool,
     type PoiShape
 } from '../../poi-shape';
@@ -119,6 +117,33 @@ class PoiController {
     private onDblClick: ((event: MouseEvent) => void) | null = null;
 
     private onKeyDown: ((event: KeyboardEvent) => void) | null = null;
+
+    private onKeyUp: ((event: KeyboardEvent) => void) | null = null;
+
+    private onWindowBlur: (() => void) | null = null;
+
+    private onCanvasPointerDown: ((event: PointerEvent) => void) | null = null;
+
+    private onWindowPointerMove: ((event: PointerEvent) => void) | null = null;
+
+    private onWindowPointerUp: ((event: PointerEvent) => void) | null = null;
+
+    private spaceOrbitHeld = false;
+
+    private penSuppressClickUntil = 0;
+
+    private penDragState: {
+        kind: 'stroke' | 'polygon';
+        nodeIndex: number;
+        startClientX: number;
+        startClientY: number;
+        anchor: Vec3;
+        normal: Vec3;
+        dragged: boolean;
+        altFrozenCp1: [number, number, number] | undefined | null;
+        pendingMove: { canvasX: number; canvasY: number; altKey: boolean; shiftKey: boolean } | null;
+        rafId: number;
+    } | null = null;
 
     private onContextMenu: ((event: MouseEvent) => void) | null = null;
 
@@ -225,11 +250,82 @@ class PoiController {
         this.updateDrawingCursor();
     }
 
+    private isPenToolArmed(): boolean {
+        if (!this.observer.get('poi.enabled') || this.observer.get('ui.poiMarkersVisible') === false) return false;
+        if (this.observer.get('measure.enabled')) return false;
+        const tool = this.getDrawTool();
+        return tool === 'stroke' || tool === 'polygon';
+    }
+
     private updateDrawingCursor() {
         const armed = !!this.observer.get('poi.enabled') &&
             this.observer.get('poi.subTab') === 'layers' &&
             this.getDrawTool() !== 'none';
-        this.canvas.classList.toggle('poi-drawing-cursor', armed);
+        const spaceOrbit = this.spaceOrbitHeld && this.isPenToolArmed();
+        this.canvas.classList.toggle('poi-drawing-cursor', armed && !spaceOrbit);
+        this.canvas.classList.toggle('poi-space-orbit-cursor', spaceOrbit);
+    }
+
+    private clearPenDragState() {
+        if (!this.penDragState) return;
+        if (this.penDragState.rafId) {
+            cancelAnimationFrame(this.penDragState.rafId);
+        }
+        this.penDragState = null;
+    }
+
+    private applyPenHandleDrag(
+        state: NonNullable<PoiController['penDragState']>,
+        move: { canvasX: number; canvasY: number; altKey: boolean; shiftKey: boolean }
+    ) {
+        const node = this.draftNodes[state.nodeIndex];
+        if (!node || !this.draft) return;
+
+        let pickX = move.canvasX;
+        let pickY = move.canvasY;
+        if (move.shiftKey && this.worldToScreen) {
+            const anchorScreen = this.worldToScreen(state.anchor);
+            if (anchorScreen.z > 0) {
+                const snapped = snapScreenPointToAngle(anchorScreen.x, anchorScreen.y, pickX, pickY);
+                pickX = snapped.x;
+                pickY = snapped.y;
+            }
+        }
+
+        const { origin, direction } = this.getPickRay(pickX, pickY);
+        let targetPoint = intersectRayWithPlane(origin, direction, state.anchor, state.normal);
+        if (!targetPoint) {
+            targetPoint = this.pickSurfaceSync(pickX, pickY)?.point ?? null;
+        }
+        if (!targetPoint) return;
+
+        const cp2: [number, number, number] = [
+            Number(targetPoint.x.toFixed(5)),
+            Number(targetPoint.y.toFixed(5)),
+            Number(targetPoint.z.toFixed(5))
+        ];
+
+        if (move.altKey) {
+            if (state.altFrozenCp1 === null) {
+                state.altFrozenCp1 = node.cp1 ? [...node.cp1] as [number, number, number] : undefined;
+            }
+            if (state.altFrozenCp1) {
+                node.cp1 = [...state.altFrozenCp1] as [number, number, number];
+            } else {
+                delete node.cp1;
+            }
+            node.cp2 = cp2;
+        } else {
+            state.altFrozenCp1 = null;
+            node.cp1 = [
+                Number((2 * state.anchor.x - targetPoint.x).toFixed(5)),
+                Number((2 * state.anchor.y - targetPoint.y).toFixed(5)),
+                Number((2 * state.anchor.z - targetPoint.z).toFixed(5))
+            ];
+            node.cp2 = cp2;
+        }
+
+        this.rebuildDraftFromNodes(false);
     }
 
     private initBezierEditor() {
@@ -242,10 +338,6 @@ class PoiController {
             onNodesChange: (nodes, committing) => this.handleBezierNodesEdited(nodes, committing),
             onFinishDraft: () => this.finishActiveShape()
         });
-    }
-
-    private getCurveMode(): PoiCurveMode {
-        return this.observer.get('poi.curveMode') === 'linear' ? 'linear' : 'bezier';
     }
 
     private createBudgetedDrape(budgetMs: number) {
@@ -619,7 +711,7 @@ class PoiController {
             }
 
             if (event.target !== this.canvas) return;
-            if (this.bezierEditor?.isDragging) return;
+            if (this.bezierEditor?.isDragging || this.spaceOrbitHeld || this.penDragState || Date.now() < this.penSuppressClickUntil) return;
 
             this.poiClickDown = {
                 clientX: event.clientX,
@@ -631,13 +723,183 @@ class PoiController {
             this.poiIsPotentialClick = true;
         };
 
+        // Classic Pen Tool: capture LMB pointerdown on the canvas while Line/Polygon is armed
+        // BEFORE PlayCanvas KeyboardMouseSource starts orbiting. Short click places a sharp
+        // corner; click-and-drag pulls symmetric Bézier handles in the surface tangent plane.
+        // Holding Space temporarily lets pointerdown pass through to orbit the 3D camera.
+        this.onCanvasPointerDown = (event: PointerEvent) => {
+            if (event.button !== 0 || event.target !== this.canvas) return;
+            if (!this.isPenToolArmed() || this.spaceOrbitHeld || this.bezierEditor?.isDragging) return;
+
+            const tool = this.getDrawTool();
+            if (tool !== 'stroke' && tool !== 'polygon') return;
+
+            const rect = this.canvas.getBoundingClientRect();
+            const canvasX = event.clientX - rect.left;
+            const canvasY = event.clientY - rect.top;
+            const now = Date.now();
+            const minNodes = tool === 'polygon' ? 3 : 2;
+
+            // Rapid second click on the same spot finishes the active line/polygon.
+            const prev = this.lastVertexClick;
+            const isRapidSecondClick = !!prev &&
+                (now - prev.time) < 340 &&
+                Math.hypot(canvasX - prev.x, canvasY - prev.y) <= 10;
+            if (isRapidSecondClick && this.draft?.kind === tool && this.draftNodes.length >= minNodes) {
+                event.stopImmediatePropagation();
+                event.preventDefault();
+                this.penSuppressClickUntil = now + 120;
+                this.lastVertexClick = null;
+                this.finishActiveShape();
+                return;
+            }
+
+            // Clicking near vertex #0 closes an active polygon cleanly.
+            if (tool === 'polygon' && this.draft?.kind === 'polygon' && this.draftNodes.length >= 3 && this.worldToScreen) {
+                const firstScreen = this.worldToScreen(new Vec3(this.draftNodes[0].pos));
+                if (firstScreen.z > 0 && Math.hypot(firstScreen.x - canvasX, firstScreen.y - canvasY) <= 18) {
+                    event.stopImmediatePropagation();
+                    event.preventDefault();
+                    this.penSuppressClickUntil = now + 120;
+                    this.finishActiveShape();
+                    return;
+                }
+            }
+
+            const snapPoint = this.bezierEditor ?
+                this.bezierEditor.getSnappedDraftPoint(canvasX, canvasY, event.shiftKey) :
+                { x: canvasX, y: canvasY };
+            const hit = this.pickSurfaceSync(snapPoint.x, snapPoint.y);
+            if (!hit) return;
+
+            event.stopImmediatePropagation();
+            event.preventDefault();
+            this.penSuppressClickUntil = now + 400;
+            this.poiIsPotentialClick = false;
+            this.poiClickDown = null;
+            this.lastVertexClick = { time: now, x: snapPoint.x, y: snapPoint.y };
+
+            const newNode: PoiBezierNode = {
+                pos: [
+                    Number(hit.point.x.toFixed(5)),
+                    Number(hit.point.y.toFixed(5)),
+                    Number(hit.point.z.toFixed(5))
+                ],
+                normal: [
+                    Number(hit.normal.x.toFixed(4)),
+                    Number(hit.normal.y.toFixed(4)),
+                    Number(hit.normal.z.toFixed(4))
+                ]
+            };
+
+            if (!this.draft || this.draft.kind !== tool) {
+                this.draftUndoStack = [{ kind: tool, color: this.getDrawColor(), nodes: [] }];
+                this.draftRedoStack = [];
+                this.pendingDraftDragSnapshot = null;
+                this.draftNodes = [newNode];
+                this.draft = {
+                    kind: tool,
+                    color: this.getDrawColor(),
+                    points: [hit.point.clone()],
+                    normals: [hit.normal.clone()]
+                };
+                this.emitDraft();
+            } else {
+                const lastNode = this.draftNodes[this.draftNodes.length - 1];
+                if (lastNode && Math.hypot(
+                    lastNode.pos[0] - newNode.pos[0],
+                    lastNode.pos[1] - newNode.pos[1],
+                    lastNode.pos[2] - newNode.pos[2]
+                ) < 1e-5) {
+                    return;
+                }
+                this.draftUndoStack.push({
+                    kind: tool,
+                    color: this.draft.color,
+                    nodes: this.cloneBezierNodes(this.draftNodes)
+                });
+                if (this.draftUndoStack.length > 50) this.draftUndoStack.shift();
+                this.draftRedoStack.length = 0;
+                this.draftNodes.push(newNode);
+                this.rebuildDraftFromNodes(false);
+            }
+
+            this.clearPenDragState();
+            this.penDragState = {
+                kind: tool,
+                nodeIndex: this.draftNodes.length - 1,
+                startClientX: event.clientX,
+                startClientY: event.clientY,
+                anchor: hit.point.clone(),
+                normal: hit.normal.clone(),
+                dragged: false,
+                altFrozenCp1: null,
+                pendingMove: null,
+                rafId: 0
+            };
+        };
+
+        this.onWindowPointerMove = (event: PointerEvent) => {
+            const state = this.penDragState;
+            if (!state) return;
+            const dist = Math.hypot(event.clientX - state.startClientX, event.clientY - state.startClientY);
+            if (!state.dragged) {
+                if (dist <= POI_CLICK_DRAG_THRESHOLD) return;
+                state.dragged = true;
+                this.bezierEditor?.clearHoverCursor();
+            }
+            const rect = this.canvas.getBoundingClientRect();
+            state.pendingMove = {
+                canvasX: event.clientX - rect.left,
+                canvasY: event.clientY - rect.top,
+                altKey: event.altKey,
+                shiftKey: event.shiftKey
+            };
+            event.preventDefault();
+            if (!state.rafId) {
+                state.rafId = requestAnimationFrame(() => {
+                    state.rafId = 0;
+                    const move = state.pendingMove;
+                    state.pendingMove = null;
+                    if (move && this.penDragState === state) {
+                        this.applyPenHandleDrag(state, move);
+                    }
+                });
+            }
+        };
+
+        this.onWindowPointerUp = (event: PointerEvent) => {
+            const state = this.penDragState;
+            if (!state) return;
+            if (state.rafId) {
+                cancelAnimationFrame(state.rafId);
+                state.rafId = 0;
+            }
+            if (state.pendingMove) {
+                const move = state.pendingMove;
+                state.pendingMove = null;
+                this.applyPenHandleDrag(state, move);
+            }
+            this.penDragState = null;
+            this.penSuppressClickUntil = Date.now() + 80;
+            if (this.draft && this.draftNodes.length >= 2) {
+                this.rebuildDraftFromNodes(true);
+            }
+            const rect = this.canvas.getBoundingClientRect();
+            const canvasX = event.clientX - rect.left;
+            const canvasY = event.clientY - rect.top;
+            if (this.draft && canvasX >= 0 && canvasY >= 0 && canvasX <= rect.width && canvasY <= rect.height) {
+                this.bezierEditor?.setHoverCursor(canvasX, canvasY, event.shiftKey);
+            }
+        };
+
         this.onMouseMove = (event: MouseEvent) => {
-            if (this.bezierEditor?.isDragging) return;
+            if (this.bezierEditor?.isDragging || this.penDragState) return;
             const rect = this.canvas.getBoundingClientRect();
             const canvasX = event.clientX - rect.left;
             const canvasY = event.clientY - rect.top;
 
-            if (this.draft && (this.draft.kind === 'polygon' || this.draft.kind === 'stroke') && this.observer.get('poi.enabled')) {
+            if (this.draft && !this.spaceOrbitHeld && (this.draft.kind === 'polygon' || this.draft.kind === 'stroke') && this.observer.get('poi.enabled')) {
                 // Lightweight screen-space SVG rubber-band preview: zero CPU raycast, zero GPU rebuild.
                 this.bezierEditor?.setHoverCursor(canvasX, canvasY, event.shiftKey);
             }
@@ -682,7 +944,7 @@ class PoiController {
                 this.draggingPoiId = null;
                 this.renderNextFrame();
             }
-            if (this.poiIsPotentialClick && this.poiClickDown && !this.bezierEditor?.isDragging && this.observer.get('poi.enabled') && !this.observer.get('measure.enabled')) {
+            if (this.poiIsPotentialClick && this.poiClickDown && !this.spaceOrbitHeld && !this.penDragState && Date.now() >= this.penSuppressClickUntil && !this.bezierEditor?.isDragging && this.observer.get('poi.enabled') && !this.observer.get('measure.enabled')) {
                 const tool = this.getDrawTool();
                 if (tool === 'polygon' || tool === 'stroke') {
                     const now = Date.now();
@@ -699,7 +961,7 @@ class PoiController {
                             this.bezierEditor.getSnappedDraftPoint(this.poiClickDown.canvasX, this.poiClickDown.canvasY, this.poiClickDown.shiftKey) :
                             { x: this.poiClickDown.canvasX, y: this.poiClickDown.canvasY };
                         this.lastVertexClick = { time: now, x: snapPoint.x, y: snapPoint.y };
-                        this.addShapeVertexAt(tool, snapPoint.x, snapPoint.y, this.poiClickDown.shiftKey).catch(() => {});
+                        this.addShapeVertexAt(tool, snapPoint.x, snapPoint.y).catch(() => {});
                     }
                 } else if (tool === 'pin') {
                     this.addPoiAt(this.poiClickDown.canvasX, this.poiClickDown.canvasY).catch(() => {});
@@ -744,6 +1006,16 @@ class PoiController {
             if (!this.observer.get('poi.enabled')) return;
             const target = event.target as HTMLElement | null;
             if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+
+            if (event.code === 'Space' && this.isPenToolArmed() && !this.penDragState) {
+                event.preventDefault();
+                if (!this.spaceOrbitHeld) {
+                    this.spaceOrbitHeld = true;
+                    this.bezierEditor?.clearHoverCursor();
+                    this.updateDrawingCursor();
+                }
+                return;
+            }
 
             // Standard Undo (Ctrl/Cmd+Z) and Redo (Ctrl/Cmd+Shift+Z / Ctrl+Y) using physical key codes
             // so shortcuts work identically on English and Russian keyboard layouts.
@@ -806,20 +1078,57 @@ class PoiController {
             }
         };
 
+        this.onKeyUp = (event: KeyboardEvent) => {
+            if (event.code === 'Space' && this.spaceOrbitHeld) {
+                this.spaceOrbitHeld = false;
+                this.updateDrawingCursor();
+            }
+        };
+
+        this.onWindowBlur = () => {
+            if (this.spaceOrbitHeld) {
+                this.spaceOrbitHeld = false;
+                this.updateDrawingCursor();
+            }
+            this.clearPenDragState();
+        };
+
+        this.canvas.addEventListener('pointerdown', this.onCanvasPointerDown, true);
+        window.addEventListener('pointermove', this.onWindowPointerMove);
+        window.addEventListener('pointerup', this.onWindowPointerUp);
+        window.addEventListener('pointercancel', this.onWindowPointerUp);
         document.addEventListener('mousedown', this.onMouseDown, true);
         document.addEventListener('mousemove', this.onMouseMove);
         document.addEventListener('mouseup', this.onMouseUp);
         document.addEventListener('dblclick', this.onDblClick, true);
         document.addEventListener('contextmenu', this.onContextMenu, true);
         document.addEventListener('keydown', this.onKeyDown);
+        document.addEventListener('keyup', this.onKeyUp);
+        window.addEventListener('blur', this.onWindowBlur);
         this.canvas.addEventListener('mouseleave', this.onCanvasLeave);
     }
 
     dispose() {
         this.cancelActiveShape();
+        this.clearPenDragState();
+        this.spaceOrbitHeld = false;
         this.canvas.classList.remove('poi-drawing-cursor');
+        this.canvas.classList.remove('poi-space-orbit-cursor');
         this.bezierEditor?.dispose();
         this.bezierEditor = null;
+        if (this.onCanvasPointerDown) {
+            this.canvas.removeEventListener('pointerdown', this.onCanvasPointerDown, true);
+            this.onCanvasPointerDown = null;
+        }
+        if (this.onWindowPointerMove) {
+            window.removeEventListener('pointermove', this.onWindowPointerMove);
+            this.onWindowPointerMove = null;
+        }
+        if (this.onWindowPointerUp) {
+            window.removeEventListener('pointerup', this.onWindowPointerUp);
+            window.removeEventListener('pointercancel', this.onWindowPointerUp);
+            this.onWindowPointerUp = null;
+        }
         if (this.onMouseDown) {
             document.removeEventListener('mousedown', this.onMouseDown, true);
             this.onMouseDown = null;
@@ -843,6 +1152,14 @@ class PoiController {
         if (this.onKeyDown) {
             document.removeEventListener('keydown', this.onKeyDown);
             this.onKeyDown = null;
+        }
+        if (this.onKeyUp) {
+            document.removeEventListener('keyup', this.onKeyUp);
+            this.onKeyUp = null;
+        }
+        if (this.onWindowBlur) {
+            window.removeEventListener('blur', this.onWindowBlur);
+            this.onWindowBlur = null;
         }
         if (this.onCanvasLeave) {
             this.canvas.removeEventListener('mouseleave', this.onCanvasLeave);
@@ -1031,7 +1348,7 @@ class PoiController {
         return { point: hit.point.clone(), normal: hit.normal.clone(), t: hit.t };
     }
 
-    private async addShapeVertexAt(kind: 'stroke' | 'polygon', x: number, y: number, forceCorner = false) {
+    private async addShapeVertexAt(kind: 'stroke' | 'polygon', x: number, y: number) {
         const placement = this.pickSurfaceSync(x, y) ?? await this.pickPoiPlacement(x, y);
         if (!placement) return;
 
@@ -1088,22 +1405,12 @@ class PoiController {
         this.draftRedoStack.length = 0;
 
         this.draftNodes.push(newNode);
-        if (!forceCorner && this.getCurveMode() === 'bezier' && this.draftNodes.length >= 2) {
-            const closed = kind === 'polygon' && this.draftNodes.length >= 3;
-            const prevIdx = this.draftNodes.length - 2;
-            const currIdx = this.draftNodes.length - 1;
-            const prevHandles = computeSmoothNodeHandles(this.draftNodes, prevIdx, closed);
-            const currHandles = computeSmoothNodeHandles(this.draftNodes, currIdx, closed);
-            if (prevHandles.cp1) this.draftNodes[prevIdx].cp1 = prevHandles.cp1;
-            if (prevHandles.cp2) this.draftNodes[prevIdx].cp2 = prevHandles.cp2;
-            if (currHandles.cp1) this.draftNodes[currIdx].cp1 = currHandles.cp1;
-            if (currHandles.cp2) this.draftNodes[currIdx].cp2 = currHandles.cp2;
-        }
         this.rebuildDraftFromNodes(true);
     }
 
     /** Commit the active surface stroke or polygon into `poi.list`. */
     finishActiveShape() {
+        this.clearPenDragState();
         const draft = this.draft;
         const nodes = this.draftNodes.length > 0 ? this.draftNodes.map(n => ({
             pos: [...n.pos] as [number, number, number],
@@ -1125,14 +1432,6 @@ class PoiController {
         let committedId: string | null = null;
         if (nodes.length >= minPts) {
             const closed = draft.kind === 'polygon';
-            if (closed && this.getCurveMode() === 'bezier') {
-                const firstH = computeSmoothNodeHandles(nodes, 0, true);
-                if (!nodes[0].cp1 && firstH.cp1) nodes[0].cp1 = firstH.cp1;
-                if (!nodes[0].cp2 && firstH.cp2) nodes[0].cp2 = firstH.cp2;
-                const lastIdx = nodes.length - 1;
-                const lastH = computeSmoothNodeHandles(nodes, lastIdx, true);
-                if (!nodes[lastIdx].cp2 && lastH.cp2) nodes[lastIdx].cp2 = lastH.cp2;
-            }
             const tess = tessellateBezierNodes(nodes, closed, this.createBudgetedDrape(18));
             const vecPts = tess.points.map(p => new Vec3(p[0], p[1], p[2]));
             const vecNorms = tess.normals.map(n => new Vec3(n[0], n[1], n[2]));
@@ -1152,6 +1451,7 @@ class PoiController {
 
     /** Discard any in-progress stroke or polygon without modifying `poi.list`. */
     cancelActiveShape() {
+        this.clearPenDragState();
         this.lastVertexClick = null;
         this.draftUndoStack = [];
         this.draftRedoStack = [];

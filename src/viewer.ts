@@ -1918,6 +1918,15 @@ class Viewer {
                     // Let focused controls keep their native Space behavior and ignore key
                     // repeat so one long press cannot rapidly flip playback several times.
                     if (el && (el.tagName === 'BUTTON' || el.tagName === 'A' || el.tagName === 'SUMMARY')) break;
+                    // While sketching vector lines/polygons in Layers, Space temporarily unlocks
+                    // LMB camera orbit (Illustrator/Figma Pen Tool convention) instead of playback.
+                    const drawTool = this.observer.get('poi.drawTool');
+                    if (this.observer.get('poi.enabled') &&
+                        this.observer.get('poi.subTab') === 'layers' &&
+                        (drawTool === 'stroke' || drawTool === 'polygon')) {
+                        event.event?.preventDefault();
+                        break;
+                    }
                     if (this.cameraControls.mode === 'walk') {
                         event.event?.preventDefault();
                         if (!event.event?.repeat) this.cameraControls.jump();

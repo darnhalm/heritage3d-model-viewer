@@ -98,7 +98,7 @@ export const snapScreenPointToAngle = (
  * @param planeNormal - Plane normal vector.
  * @returns Intersection point, or `null` if ray is nearly parallel or behind origin.
  */
-const intersectRayWithPlane = (
+export const intersectRayWithPlane = (
     origin: Vec3,
     direction: Vec3,
     planePoint: Vec3,
@@ -140,7 +140,7 @@ export class PoiBezierEditor {
 
     private contentGroup: SVGGElement | null = null;
 
-    private previewLine: SVGLineElement | null = null;
+    private previewLine: SVGPathElement | null = null;
 
     private closePreviewLine: SVGLineElement | null = null;
 
@@ -171,6 +171,8 @@ export class PoiBezierEditor {
     private hoverSnap = false;
 
     private lastAnchorScreen: { x: number; y: number } | null = null;
+
+    private lastCp2Screen: { x: number; y: number } | null = null;
 
     private firstAnchorScreen: { x: number; y: number } | null = null;
 
@@ -249,7 +251,7 @@ export class PoiBezierEditor {
 
         const previewGroup = document.createElementNS(SVG_NS, 'g');
         previewGroup.setAttribute('class', 'poi-bezier-preview-layer');
-        const previewLine = document.createElementNS(SVG_NS, 'line');
+        const previewLine = document.createElementNS(SVG_NS, 'path');
         previewLine.setAttribute('class', 'poi-bezier-preview');
         previewLine.style.display = 'none';
         const closePreviewLine = document.createElementNS(SVG_NS, 'line');
@@ -321,10 +323,17 @@ export class PoiBezierEditor {
         this.previewLine.style.display = '';
         this.previewLine.style.stroke = color;
         this.previewLine.classList.toggle('snapped', snappedDeg !== null);
-        this.previewLine.setAttribute('x1', this.lastAnchorScreen.x.toFixed(1));
-        this.previewLine.setAttribute('y1', this.lastAnchorScreen.y.toFixed(1));
-        this.previewLine.setAttribute('x2', targetX.toFixed(1));
-        this.previewLine.setAttribute('y2', targetY.toFixed(1));
+        const x0 = this.lastAnchorScreen.x.toFixed(1);
+        const y0 = this.lastAnchorScreen.y.toFixed(1);
+        const x1 = targetX.toFixed(1);
+        const y1 = targetY.toFixed(1);
+        if (this.lastCp2Screen) {
+            const cx = this.lastCp2Screen.x.toFixed(1);
+            const cy = this.lastCp2Screen.y.toFixed(1);
+            this.previewLine.setAttribute('d', `M ${x0} ${y0} C ${cx} ${cy} ${x1} ${y1} ${x1} ${y1}`);
+        } else {
+            this.previewLine.setAttribute('d', `M ${x0} ${y0} L ${x1} ${y1}`);
+        }
 
         if (this.angleBadgeGroup && this.angleBadgeText && this.angleBadgeRect) {
             if (snappedDeg !== null && Math.hypot(targetX - this.lastAnchorScreen.x, targetY - this.lastAnchorScreen.y) >= 16) {
@@ -691,6 +700,7 @@ export class PoiBezierEditor {
             this.selectedIndex = null;
             this.dragTarget = null;
             this.lastAnchorScreen = null;
+            this.lastCp2Screen = null;
             this.firstAnchorScreen = null;
             this.lastRenderKey = '';
             this.svg.style.display = 'none';
@@ -719,6 +729,13 @@ export class PoiBezierEditor {
         const lastProj = proj[n - 1];
         this.firstAnchorScreen = firstProj && firstProj.z > 0 ? { x: firstProj.x, y: firstProj.y } : null;
         this.lastAnchorScreen = lastProj && lastProj.z > 0 ? { x: lastProj.x, y: lastProj.y } : null;
+        const lastCp2 = nodes[n - 1]?.cp2;
+        if (lastCp2) {
+            const cp2Proj = this.worldToScreen(new Vec3(lastCp2));
+            this.lastCp2Screen = cp2Proj.z > 0 ? { x: cp2Proj.x, y: cp2Proj.y } : null;
+        } else {
+            this.lastCp2Screen = null;
+        }
 
         // Build compact signature to skip DOM rebuild when nothing moved on screen.
         const sigParts: string[] = [

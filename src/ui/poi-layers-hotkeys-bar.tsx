@@ -59,6 +59,7 @@ const PoiLayersHotkeysBar = ({ observerData, setProperty }: PoiLayersHotkeysBarP
     const delKey = mac ? '⌫' : 'Del';
     const rmbKey = lang === 'ru' ? 'ПКМ' : (lang === 'zh' ? '右键' : 'RMB');
     const lmbKey = lang === 'ru' ? 'ЛКМ' : (lang === 'zh' ? '左键' : 'LMB');
+    const spaceKey = lang === 'ru' ? 'Пробел' : (lang === 'zh' ? '空格' : 'Space');
     const clickWord = lang === 'ru' ? 'клик' : (lang === 'zh' ? '点击' : 'click');
     const dragWord = lang === 'ru' ? 'тянуть' : (lang === 'zh' ? '拖动' : 'drag');
     const undoKeys = [modKey, 'Z'];
@@ -94,8 +95,16 @@ const PoiLayersHotkeysBar = ({ observerData, setProperty }: PoiLayersHotkeysBarP
 
                     <div className='poi-hotkeys-bar-group'>
                         <span className='poi-hotkeys-bar-item'>
-                            <span>{t('Snap 0° / 90° / 15°', lang)}</span>
+                            <span>{t('Curve', lang)}</span>
+                            <KbdCombo keys={[dragWord]} />
+                        </span>
+                        <span className='poi-hotkeys-bar-item'>
+                            <span>{t('Snap 15°', lang)}</span>
                             <KbdCombo keys={[shiftKey]} />
+                        </span>
+                        <span className='poi-hotkeys-bar-item'>
+                            <span>{t('Orbit camera', lang)}</span>
+                            <KbdCombo keys={[spaceKey]} />
                         </span>
                     </div>
 

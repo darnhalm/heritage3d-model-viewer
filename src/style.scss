@@ -7373,6 +7373,14 @@ canvas.poi-drawing-cursor {
     cursor: crosshair !important;
 }
 
+canvas.poi-space-orbit-cursor {
+    cursor: grab !important;
+
+    &:active {
+        cursor: grabbing !important;
+    }
+}
+
 .poi-markup-draft-actions {
     display: flex;
     gap: 6px;
@@ -7431,6 +7439,7 @@ canvas.poi-drawing-cursor {
 }
 
 .poi-bezier-preview {
+    fill: none;
     stroke-width: 2;
     stroke-linecap: round;
     stroke-dasharray: 5 4;
