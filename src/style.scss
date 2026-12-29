@@ -5936,7 +5936,9 @@ body.timeline-open #canvas-wrapper {
     justify-content: center;
     align-items: center;
     gap: 12px;
-    padding: 12px;
+    height: 42px;
+    box-sizing: border-box;
+    padding: 0 12px;
     margin-top: auto;
     flex-shrink: 0;
     border-top: 1px solid rgba(255, 255, 255, 0.1);
