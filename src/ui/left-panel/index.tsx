@@ -130,6 +130,8 @@ type ViewerApi = {
     updatePoiTitle?: (id: string, value: string) => void;
     finishPoiShape?: () => void;
     cancelPoiShape?: () => void;
+    undoPoiEdit?: () => void;
+    redoPoiEdit?: () => void;
     exportPoiGeoJson?: (kind: 'tour' | 'vector' | 'all', tourName?: string) => number;
     importPoiGeoJson?: (text: string, fileName: string) => { count: number; detectedType: 'tour' | 'vector' };
     createPoiTour?: (name?: string) => string;
@@ -1623,6 +1625,25 @@ const renderTourEditIcon = () => (
     </svg>
 );
 
+const isMacPlatform = () => {
+    if (typeof navigator === 'undefined') return false;
+    const plat = (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform ||
+        navigator.platform ||
+        navigator.userAgent;
+    return /mac/i.test(plat);
+};
+
+const renderKbdCombo = (keys: string[]) => (
+    <span className='poi-kbd-group'>
+        {keys.map((key, idx) => (
+            <React.Fragment key={`${key}-${idx}`}>
+                {idx > 0 && <span className='poi-kbd-sep'>+</span>}
+                <kbd className='poi-kbd'>{key}</kbd>
+            </React.Fragment>
+        ))}
+    </span>
+);
+
 const renderPlusIcon = () => (
     <svg width='12' height='12' viewBox='0 0 16 16' fill='none' aria-hidden='true'>
         <path d='M8 3v10M3 8h10' stroke='currentColor' strokeWidth='1.7' strokeLinecap='round' />
@@ -2858,7 +2879,120 @@ class LeftPanel extends React.Component<{ observerData: ObserverData, setPropert
                                         )}
                                     </div>
                                 )}
-                                <div className='materials-layer-inline-hint'>{toolHint}</div>
+                                {subTab === 'tours' ? (
+                                    <div className='materials-layer-inline-hint'>{toolHint}</div>
+                                ) : (() => {
+                                    const mac = isMacPlatform();
+                                    const shiftKey = mac ? '⇧' : 'Shift';
+                                    const modKey = mac ? '⌘' : 'Ctrl';
+                                    const altKey = mac ? '⌥' : 'Alt';
+                                    const enterKey = mac ? '↵' : 'Enter';
+                                    const delKey = mac ? '⌫' : 'Del';
+                                    const rmbKey = lang === 'ru' ? 'ПКМ' : (lang === 'zh' ? '右键' : 'RMB');
+                                    const lmbKey = lang === 'ru' ? 'ЛКМ' : (lang === 'zh' ? '左键' : 'LMB');
+                                    const clickWord = lang === 'ru' ? 'клик' : (lang === 'zh' ? '点击' : 'click');
+                                    const dragWord = lang === 'ru' ? 'тянуть' : (lang === 'zh' ? '拖动' : 'drag');
+                                    const undoKeys = [modKey, 'Z'];
+                                    const redoKeys = mac ? ['⇧', '⌘', 'Z'] : ['Ctrl', 'Y'];
+
+                                    if (drawTool === 'stroke' || drawTool === 'polygon') {
+                                        return (
+                                            <div className='poi-hotkey-card'>
+                                                <div className='poi-hotkey-row'>
+                                                    <span className='poi-hotkey-label'>{t('Snap 0° / 90° / 15°', lang)}</span>
+                                                    {renderKbdCombo([shiftKey])}
+                                                </div>
+                                                <div className='poi-hotkey-row'>
+                                                    <span className='poi-hotkey-label'>
+                                                        {drawTool === 'polygon' ? t('Close Area', lang) : t('Finish Line', lang)}
+                                                    </span>
+                                                    <span className='poi-kbd-alt-pair'>
+                                                        {renderKbdCombo([rmbKey])}
+                                                        <span className='poi-kbd-or'>/</span>
+                                                        {renderKbdCombo([enterKey])}
+                                                    </span>
+                                                </div>
+                                                <div className='poi-hotkey-actions'>
+                                                    <button
+                                                        type='button'
+                                                        className='poi-hotkey-action'
+                                                        onClick={() => getViewer()?.undoPoiEdit?.()}
+                                                    >
+                                                        <span>{t('Undo', lang)}</span>
+                                                        {renderKbdCombo(undoKeys)}
+                                                    </button>
+                                                    <button
+                                                        type='button'
+                                                        className='poi-hotkey-action'
+                                                        onClick={() => {
+                                                            if (draftCount > 0) getViewer()?.cancelPoiShape?.();
+                                                            else setProperty('poi.drawTool', 'none');
+                                                        }}
+                                                    >
+                                                        <span>{t('Cancel', lang)}</span>
+                                                        {renderKbdCombo(['Esc'])}
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        );
+                                    }
+
+                                    if (drawTool === 'pin') {
+                                        return (
+                                            <div className='poi-hotkey-card'>
+                                                <div className='poi-hotkey-row'>
+                                                    <span className='poi-hotkey-label'>{t('Place point', lang)}</span>
+                                                    {renderKbdCombo([lmbKey])}
+                                                </div>
+                                                <div className='poi-hotkey-actions'>
+                                                    <button
+                                                        type='button'
+                                                        className='poi-hotkey-action'
+                                                        onClick={() => setProperty('poi.drawTool', 'none')}
+                                                    >
+                                                        <span>{t('Exit tool', lang)}</span>
+                                                        {renderKbdCombo(['Esc'])}
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        );
+                                    }
+
+                                    return (
+                                        <div className='poi-hotkey-card'>
+                                            <div className='poi-hotkey-row'>
+                                                <span className='poi-hotkey-label'>{t('Corner / Bézier', lang)}</span>
+                                                {renderKbdCombo([shiftKey, clickWord])}
+                                            </div>
+                                            <div className='poi-hotkey-row'>
+                                                <span className='poi-hotkey-label'>{t('Break handles', lang)}</span>
+                                                {renderKbdCombo([altKey, dragWord])}
+                                            </div>
+                                            <div className='poi-hotkey-row'>
+                                                <span className='poi-hotkey-label'>{t('Delete node', lang)}</span>
+                                                {renderKbdCombo([delKey])}
+                                            </div>
+                                            <div className='poi-hotkey-actions'>
+                                                <button
+                                                    type='button'
+                                                    className='poi-hotkey-action'
+                                                    onClick={() => getViewer()?.undoPoiEdit?.()}
+                                                >
+                                                    <span>{t('Undo', lang)}</span>
+                                                    {renderKbdCombo(undoKeys)}
+                                                </button>
+                                                <button
+                                                    type='button'
+                                                    className='poi-hotkey-action'
+                                                    onClick={() => getViewer()?.redoPoiEdit?.()}
+                                                >
+                                                    <span>{t('Redo', lang)}</span>
+                                                    {renderKbdCombo(redoKeys)}
+                                                </button>
+                                            </div>
+                                        </div>
+                                    );
+                                })()}
                                 {subTab === 'layers' ? (
                                     <div className='poi-list'>
                                         {vectorPois.length === 0 && (

@@ -311,7 +311,12 @@ class PoiController {
         this.renderNextFrame();
     }
 
-    private undoVectorEdit(): boolean {
+    /**
+     * Undo the last draft vertex or committed vector shape edit.
+     *
+     * @returns `true` if a step was undone.
+     */
+    undoVectorEdit(): boolean {
         if (this.draft && this.draftUndoStack.length > 0) {
             const prev = this.draftUndoStack.pop()!;
             this.draftRedoStack.push({
@@ -350,7 +355,12 @@ class PoiController {
         return false;
     }
 
-    private redoVectorEdit(): boolean {
+    /**
+     * Redo the last undone draft vertex or vector shape edit.
+     *
+     * @returns `true` if a step was redone.
+     */
+    redoVectorEdit(): boolean {
         if (this.draftRedoStack.length > 0 && (this.draft || this.getDrawTool() === 'stroke' || this.getDrawTool() === 'polygon')) {
             const next = this.draftRedoStack.pop()!;
             this.draftUndoStack.push({

@@ -3377,6 +3377,14 @@ class Viewer {
         this.poiController?.cancelActiveShape();
     }
 
+    undoPoiEdit() {
+        this.poiController?.undoVectorEdit();
+    }
+
+    redoPoiEdit() {
+        this.poiController?.redoVectorEdit();
+    }
+
     updatePoiTitle(id: string, title: string) {
         this.poiController?.updatePoiTitle(id, title);
     }
