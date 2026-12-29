@@ -2415,6 +2415,11 @@ body.poi-timeline-open.timeline-open #canvas-wrapper {
     color: rgba(255, 255, 255, 0.88);
     text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
     white-space: nowrap;
+    transition: color 0.08s ease;
+
+    &.is-key-active {
+        color: var(--theme-bright);
+    }
 }
 
 .poi-hotkeys-bar-btn {
@@ -2433,7 +2438,13 @@ body.poi-timeline-open.timeline-open #canvas-wrapper {
     text-align: center;
     white-space: nowrap;
     cursor: pointer;
-    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+    transition: background-color 0.08s ease, border-color 0.08s ease, color 0.08s ease;
+
+    &.is-key-active:not(:disabled) {
+        background: rgba(var(--theme-primary-rgb), 0.16);
+        border-color: rgba(var(--theme-primary-rgb), 0.45);
+        color: var(--theme-bright);
+    }
 
     &:hover:not(:disabled) {
         background: rgba(255, 255, 255, 0.14);
@@ -7416,6 +7427,15 @@ canvas.poi-space-orbit-cursor {
     font-weight: 600;
     line-height: 1;
     white-space: nowrap;
+    transition: background-color 0.08s ease, border-color 0.08s ease, box-shadow 0.08s ease, color 0.08s ease;
+
+    &.is-pressed {
+        background: rgba(var(--theme-primary-rgb), 0.36);
+        border-color: var(--theme-primary);
+        border-bottom-color: var(--theme-bright);
+        box-shadow: 0 0 8px rgba(var(--theme-glow-rgb), 0.45), 0 1px 0 rgba(0, 0, 0, 0.35);
+        color: #ffffff;
+    }
 }
 
 .poi-bezier-overlay {
