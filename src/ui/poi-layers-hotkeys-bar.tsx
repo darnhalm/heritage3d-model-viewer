@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React from 'react';
 
 import { t } from '../i18n/translations';
 import type { ObserverData } from '../types';
@@ -42,13 +42,6 @@ const PoiLayersHotkeysBar = ({ observerData, setProperty }: PoiLayersHotkeysBarP
         observerData.poi.drawTool :
         'none';
     const draftCount = Number(observerData.poi?.draftCount ?? 0);
-
-    useEffect(() => {
-        document.body.classList.add('poi-layers-bar-open');
-        return () => {
-            document.body.classList.remove('poi-layers-bar-open');
-        };
-    }, []);
 
     const viewer = (window as unknown as { viewer?: ViewerUndoApi }).viewer;
     const mac = isMacPlatform();
