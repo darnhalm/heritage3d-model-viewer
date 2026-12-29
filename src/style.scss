@@ -3216,17 +3216,13 @@ input {
 }
 
 .panel-header-badge {
-    height: 21px;
-    padding: 0 5px;
+    width: 22px;
+    height: 22px;
     box-sizing: border-box;
     border-radius: 5px;
     background: rgba(var(--theme-primary-rgb), 0.14);
     border: 1px solid rgba(var(--theme-primary-rgb), 0.35);
     color: var(--theme-bright);
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.04em;
-    line-height: 1;
     display: inline-flex;
     align-items: center;
     justify-content: center;
