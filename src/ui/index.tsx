@@ -129,6 +129,39 @@ const rgbToCssColor = (color?: { r: number; g: number; b: number } | null) => {
 // проявляется размытая заставка и подгружается реальный цвет сцены.
 const DEFAULT_LOADING_BACKGROUND_COLOR = '#2b2e33';
 
+const getSceneHeaderTitle = (scene?: ObserverData['scene']): string => {
+    const projectName = typeof scene?.projectName === 'string' ? scene.projectName.trim() : '';
+    if (projectName) return projectName;
+
+    const stripExt = (raw: string) => raw
+    .replace(/\.(?:copc\.laz|glb|gltf|ply|sog|spz|3tz|tiff?|las|laz|json)$/i, '')
+    .trim();
+
+    const extractFromPath = (raw?: string) => {
+        if (!raw) return '';
+        const clean = raw.split(/[?#]/)[0];
+        let decoded = clean;
+        try {
+            decoded = decodeURIComponent(clean);
+        } catch {
+            // keep raw if malformed percent-encoding
+        }
+        const parts = decoded.split('/').filter(Boolean);
+        const last = parts[parts.length - 1] ?? '';
+        const base = stripExt(last);
+        if (/^(?:tileset|lod-meta|index|scene|model)$/i.test(base) && parts.length >= 2) {
+            return parts[parts.length - 2];
+        }
+        return base || last;
+    };
+
+    const fromFile = extractFromPath(scene?.filenames?.[0]);
+    if (fromFile) return fromFile;
+    const fromUrl = extractFromPath(scene?.urls?.[0]);
+    if (fromUrl) return fromUrl;
+    return 'HERITAGE3D';
+};
+
 class App extends React.Component<{ observer: Observer }> {
     state: ObserverData | null = null;
 
@@ -680,12 +713,14 @@ class App extends React.Component<{ observer: Observer }> {
         const loadProgressBackdropColor = this.state?.ui?.loadingBackgroundReady && this.state?.skybox?.background === 'Solid Color' ?
             rgbToCssColor(this.state.skybox.backgroundColor) :
             DEFAULT_LOADING_BACKGROUND_COLOR;
+        const sceneHeaderTitle = getSceneHeaderTitle(this.state?.scene);
         return <div id="application-container" className={showViewerBackdrop ? 'has-viewer-backdrop' : undefined}>
             {showLeftPanel && (
                 <Container id="panel-left" width={32} flex resizable='right' resizeMin={220} resizeMax={800}>
                     <div className="header" style={{ display: 'none' }}>
-                        <div id="title">
-                            <div>HERITAGE3D Viewer v1.0</div>
+                        <div id="title" title={sceneHeaderTitle}>
+                            <span className='panel-header-badge' aria-hidden='true'>H3D</span>
+                            <span className='panel-header-title'>{sceneHeaderTitle}</span>
                         </div>
                     </div>
                     <div id="panel-toggle">

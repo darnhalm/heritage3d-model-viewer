@@ -454,19 +454,15 @@ body:not(.ui-ready) #panel-left {
     overflow-y: hidden !important;
 }
 
-#panel-left:not(.expanded) #panel-toggle::before {
-    transform: translateY(-50%) translateX(-50%) rotateZ(90deg);
-}
-
 #title {
-    padding: 0px;
+    padding: 0;
 }
 
 #panel-toggle {
     width: 32px;
     height: 32px;
     position: absolute;
-    right: 0;
+    left: 0;
     top: 0;
     z-index: 1000;
     padding: 0;
@@ -474,29 +470,8 @@ body:not(.ui-ready) #panel-left {
     overflow: visible;
 }
 
-#panel-toggle::before {
-    font-family: 'pc-icon';
-    content: '\E183';
-    font-weight: 200;
-    font-size: 14px;
-    margin-right: 10px;
-    text-align: center;
-    color: #fff;
-    position: absolute;
-    left: 33%;
-    top: 67%;
-    transform: translateY(-50%) translateX(-50%);
-    transition: color 200ms ease;
-}
-
 .pcui-panel.pcui-collapsible > .pcui-panel-header:before {
     color: #FAD961 !important;
-}
-
-#panel-toggle:hover::before,
-#panel-toggle:active::before,
-#panel-left.expanded #panel-toggle::before {
-    color: var(--theme-primary);
 }
 
 #camera-panel > .pcui-panel-content,
@@ -3217,43 +3192,57 @@ input {
     background-color: 293538;
 }
 
-.header {
-    display: block !important;
-    margin: 0px 0px 16px 0px;
-    height: 42px;
-    line-height: 42px;
+#panel-left > .header {
+    display: flex !important;
+    align-items: center;
+    height: 40px;
+    margin: 0 0 6px 0;
+    padding: 0 12px 0 44px;
+    box-sizing: border-box;
     flex-shrink: 0;
     flex-grow: 0;
+    min-width: 0;
 }
 
-.header img {
-    width: 42px;
-    height: 42px;
+#panel-left > .header > #title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+    line-height: normal;
+    padding: 0;
+    cursor: pointer;
 }
 
-.header div {
-    color: #fff;
-    display: inline-block;
-    vertical-align: top;
-    line-height: 42px;
-    padding: 0px 0px 0px 8px;
-}
-
-#panel-left .header img {
-    z-index: 9999;
-    position: absolute;
-}
-
-#panel-left > .header > #title > div {
-    padding-left: 60px;
-    width: calc(100% + 3px);
-    color: white;
+.panel-header-badge {
+    height: 21px;
+    padding: 0 5px;
+    box-sizing: border-box;
+    border-radius: 5px;
+    background: rgba(var(--theme-primary-rgb), 0.14);
+    border: 1px solid rgba(var(--theme-primary-rgb), 0.35);
+    color: var(--theme-bright);
+    font-size: 10px;
     font-weight: 700;
-    font-size: 12px;
+    letter-spacing: 0.04em;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
 }
 
-.header span {
-    color: #b1b8ba;;
+.panel-header-title {
+    color: #eceff3;
+    font-size: 12.5px;
+    font-weight: 500;
+    line-height: 1.25;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+    flex: 1;
 }
 
 .pcui-infobox {
@@ -5554,6 +5543,19 @@ body.timeline-open #canvas-wrapper {
     stroke-width: 1.7;
     stroke-linecap: round;
     stroke-linejoin: round;
+    transition: color 150ms ease, background-color 150ms ease, border-color 150ms ease;
+}
+
+#panel-left.expanded #panel-toggle > .panel-toggle-icon {
+    top: 6px;
+    left: 8px;
+    width: 28px;
+    height: 28px;
+    padding: 4px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    color: #c9cdd4;
 }
 
 #panel-toggle:hover > .panel-toggle-icon,
