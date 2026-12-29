@@ -102,6 +102,18 @@ class PoiController {
 
     private draftNodes: PoiBezierNode[] = [];
 
+    private draftUndoStack: Array<{ kind: 'stroke' | 'polygon'; color: string; nodes: PoiBezierNode[] }> = [];
+
+    private draftRedoStack: Array<{ kind: 'stroke' | 'polygon'; color: string; nodes: PoiBezierNode[] }> = [];
+
+    private pendingDraftDragSnapshot: { kind: 'stroke' | 'polygon'; color: string; nodes: PoiBezierNode[] } | null = null;
+
+    private vectorUndoStack: Array<{ listRaw: string; activeId: string }> = [];
+
+    private vectorRedoStack: Array<{ listRaw: string; activeId: string }> = [];
+
+    private pendingDragUndoSnapshot: { listRaw: string; activeId: string } | null = null;
+
     private bezierEditor: PoiBezierEditor | null = null;
 
     private onDblClick: ((event: MouseEvent) => void) | null = null;
@@ -271,8 +283,127 @@ class PoiController {
         this.emitDraft();
     }
 
+    private cloneBezierNodes(nodes: PoiBezierNode[]): PoiBezierNode[] {
+        return nodes.map(n => ({
+            pos: [...n.pos] as [number, number, number],
+            normal: [...n.normal] as [number, number, number],
+            ...(n.cp1 ? { cp1: [...n.cp1] as [number, number, number] } : {}),
+            ...(n.cp2 ? { cp2: [...n.cp2] as [number, number, number] } : {})
+        }));
+    }
+
+    private pushVectorUndoSnapshot(snapshot?: { listRaw: string; activeId: string }) {
+        const entry = snapshot ?? {
+            listRaw: String(this.observer.get('poi.list') ?? '[]'),
+            activeId: String(this.observer.get('poi.activeId') ?? '')
+        };
+        const top = this.vectorUndoStack[this.vectorUndoStack.length - 1];
+        if (top && top.listRaw === entry.listRaw && top.activeId === entry.activeId) return;
+        this.vectorUndoStack.push(entry);
+        if (this.vectorUndoStack.length > 50) this.vectorUndoStack.shift();
+        this.vectorRedoStack.length = 0;
+    }
+
+    private restoreVectorSnapshot(entry: { listRaw: string; activeId: string }) {
+        this.poiListCacheRaw = null;
+        this.observer.set('poi.list', entry.listRaw);
+        this.setActivePoi(entry.activeId || null);
+        this.renderNextFrame();
+    }
+
+    private undoVectorEdit(): boolean {
+        if (this.draft && this.draftUndoStack.length > 0) {
+            const prev = this.draftUndoStack.pop()!;
+            this.draftRedoStack.push({
+                kind: this.draft.kind,
+                color: this.draft.color,
+                nodes: this.cloneBezierNodes(this.draftNodes)
+            });
+            this.draftNodes = this.cloneBezierNodes(prev.nodes);
+            if (this.draftNodes.length === 0) {
+                this.draft = null;
+                this.bezierEditor?.clearHoverCursor();
+                this.emitDraft();
+            } else {
+                this.draft = {
+                    kind: prev.kind,
+                    color: prev.color,
+                    points: [],
+                    normals: []
+                };
+                this.rebuildDraftFromNodes(false);
+            }
+            return true;
+        }
+
+        if (!this.draft && this.vectorUndoStack.length > 0) {
+            const current = {
+                listRaw: String(this.observer.get('poi.list') ?? '[]'),
+                activeId: String(this.observer.get('poi.activeId') ?? '')
+            };
+            const prev = this.vectorUndoStack.pop()!;
+            this.vectorRedoStack.push(current);
+            if (this.vectorRedoStack.length > 50) this.vectorRedoStack.shift();
+            this.restoreVectorSnapshot(prev);
+            return true;
+        }
+        return false;
+    }
+
+    private redoVectorEdit(): boolean {
+        if (this.draftRedoStack.length > 0 && (this.draft || this.getDrawTool() === 'stroke' || this.getDrawTool() === 'polygon')) {
+            const next = this.draftRedoStack.pop()!;
+            this.draftUndoStack.push({
+                kind: this.draft?.kind ?? next.kind,
+                color: this.draft?.color ?? next.color,
+                nodes: this.cloneBezierNodes(this.draftNodes)
+            });
+            this.draftNodes = this.cloneBezierNodes(next.nodes);
+            this.draft = {
+                kind: next.kind,
+                color: next.color,
+                points: [],
+                normals: []
+            };
+            this.rebuildDraftFromNodes(false);
+            return true;
+        }
+
+        if (!this.draft && this.vectorRedoStack.length > 0) {
+            const current = {
+                listRaw: String(this.observer.get('poi.list') ?? '[]'),
+                activeId: String(this.observer.get('poi.activeId') ?? '')
+            };
+            const next = this.vectorRedoStack.pop()!;
+            this.vectorUndoStack.push(current);
+            if (this.vectorUndoStack.length > 50) this.vectorUndoStack.shift();
+            this.restoreVectorSnapshot(next);
+            return true;
+        }
+        return false;
+    }
+
     private handleBezierNodesEdited(nodes: PoiBezierNode[], committing: boolean) {
         if (this.draft && this.draftNodes.length > 0) {
+            if (!committing) {
+                if (!this.pendingDraftDragSnapshot) {
+                    this.pendingDraftDragSnapshot = {
+                        kind: this.draft.kind,
+                        color: this.draft.color,
+                        nodes: this.cloneBezierNodes(this.draftNodes)
+                    };
+                }
+            } else {
+                const snap = this.pendingDraftDragSnapshot ?? {
+                    kind: this.draft.kind,
+                    color: this.draft.color,
+                    nodes: this.cloneBezierNodes(this.draftNodes)
+                };
+                this.pendingDraftDragSnapshot = null;
+                this.draftUndoStack.push(snap);
+                if (this.draftUndoStack.length > 50) this.draftUndoStack.shift();
+                this.draftRedoStack.length = 0;
+            }
             this.draftNodes = nodes;
             this.rebuildDraftFromNodes(committing);
             return;
@@ -287,6 +418,22 @@ class PoiController {
         const closed = target.shape.kind === 'polygon';
         const minNodes = closed ? 3 : 2;
         if (nodes.length < minNodes) return;
+
+        if (!committing) {
+            if (!this.pendingDragUndoSnapshot) {
+                this.pendingDragUndoSnapshot = {
+                    listRaw: String(this.observer.get('poi.list') ?? '[]'),
+                    activeId
+                };
+            }
+        } else {
+            const snap = this.pendingDragUndoSnapshot ?? {
+                listRaw: String(this.observer.get('poi.list') ?? '[]'),
+                activeId
+            };
+            this.pendingDragUndoSnapshot = null;
+            this.pushVectorUndoSnapshot(snap);
+        }
 
         const tess = tessellateBezierNodes(nodes, closed, committing ? this.createBudgetedDrape(12) : undefined);
         if (tess.points.length < minNodes) return;
@@ -585,6 +732,28 @@ class PoiController {
             const target = event.target as HTMLElement | null;
             if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
 
+            // Standard Undo (Ctrl/Cmd+Z) and Redo (Ctrl/Cmd+Shift+Z / Ctrl+Y) using physical key codes
+            // so shortcuts work identically on English and Russian keyboard layouts.
+            const mod = (event.ctrlKey || event.metaKey) && !event.altKey;
+            if (mod && this.observer.get('poi.subTab') === 'layers') {
+                const isUndo = event.code === 'KeyZ' && !event.shiftKey;
+                const isRedo = (event.code === 'KeyZ' && event.shiftKey) || (event.code === 'KeyY' && !event.shiftKey);
+                if (isUndo) {
+                    if (this.undoVectorEdit()) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                    }
+                    return;
+                }
+                if (isRedo) {
+                    if (this.redoVectorEdit()) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                    }
+                    return;
+                }
+            }
+
             if (this.draft) {
                 const minNodes = this.draft.kind === 'polygon' ? 3 : 2;
                 if (event.key === 'Escape') {
@@ -599,13 +768,15 @@ class PoiController {
                 }
                 if (event.key === 'Backspace' && this.draftNodes.length > 0) {
                     event.preventDefault();
-                    this.draftNodes.pop();
-                    if (this.draftNodes.length === 0) {
-                        this.draft = null;
-                        this.bezierEditor?.clearHoverCursor();
-                        this.emitDraft();
-                    } else {
-                        this.rebuildDraftFromNodes(false);
+                    if (!this.undoVectorEdit()) {
+                        this.draftNodes.pop();
+                        if (this.draftNodes.length === 0) {
+                            this.draft = null;
+                            this.bezierEditor?.clearHoverCursor();
+                            this.emitDraft();
+                        } else {
+                            this.rebuildDraftFromNodes(false);
+                        }
                     }
                 }
                 return;
@@ -865,6 +1036,9 @@ class PoiController {
         };
 
         if (!this.draft || this.draft.kind !== kind) {
+            this.draftUndoStack = [{ kind, color: this.getDrawColor(), nodes: [] }];
+            this.draftRedoStack = [];
+            this.pendingDraftDragSnapshot = null;
             this.draftNodes = [newNode];
             this.draft = {
                 kind,
@@ -892,6 +1066,14 @@ class PoiController {
             lastNode.pos[2] - newNode.pos[2]
         ) < 1e-5) return;
 
+        this.draftUndoStack.push({
+            kind,
+            color: this.draft.color,
+            nodes: this.cloneBezierNodes(this.draftNodes)
+        });
+        if (this.draftUndoStack.length > 50) this.draftUndoStack.shift();
+        this.draftRedoStack.length = 0;
+
         this.draftNodes.push(newNode);
         if (!forceCorner && this.getCurveMode() === 'bezier' && this.draftNodes.length >= 2) {
             const closed = kind === 'polygon' && this.draftNodes.length >= 3;
@@ -918,6 +1100,9 @@ class PoiController {
         })) : [];
         this.draft = null;
         this.draftNodes = [];
+        this.draftUndoStack = [];
+        this.draftRedoStack = [];
+        this.pendingDraftDragSnapshot = null;
         this.lastVertexClick = null;
         this.bezierEditor?.clearHoverCursor();
         this.emitDraft();
@@ -938,8 +1123,10 @@ class PoiController {
             const tess = tessellateBezierNodes(nodes, closed, this.createBudgetedDrape(18));
             const vecPts = tess.points.map(p => new Vec3(p[0], p[1], p[2]));
             const vecNorms = tess.normals.map(n => new Vec3(n[0], n[1], n[2]));
+            this.pushVectorUndoSnapshot();
             committedId = this.commitShapeAsPoi(draft.kind, vecPts, vecNorms, draft.color, undefined, nodes);
         } else if (draft.points.length >= minPts) {
+            this.pushVectorUndoSnapshot();
             committedId = this.commitShapeAsPoi(draft.kind, draft.points, draft.normals, draft.color);
         }
 
@@ -953,6 +1140,9 @@ class PoiController {
     /** Discard any in-progress stroke or polygon without modifying `poi.list`. */
     cancelActiveShape() {
         this.lastVertexClick = null;
+        this.draftUndoStack = [];
+        this.draftRedoStack = [];
+        this.pendingDraftDragSnapshot = null;
         this.bezierEditor?.clearHoverCursor();
         if (!this.draft && this.draftNodes.length === 0) return;
         this.draft = null;
@@ -1253,6 +1443,11 @@ class PoiController {
     }
 
     removePoi(id: string) {
+        const list = this.getPoiList();
+        const target = list.find(poi => poi.id === id);
+        if (target && this.isVectorEntry(target)) {
+            this.pushVectorUndoSnapshot();
+        }
         if (this.pinnedPoiId === id) {
             this.pinnedPoiId = null;
             this.expandedPoiId = null;
@@ -1260,7 +1455,7 @@ class PoiController {
         if (this.observer.get('poi.activeId') === id) {
             this.setActivePoi(null);
         }
-        const remaining = this.getPoiList()
+        const remaining = list
         .filter(poi => poi.id !== id)
         .map((poi, index) => ({ ...poi, number: index + 1, title: poi.title || `POI ${index + 1}` }));
         this.setPoiList(remaining);
