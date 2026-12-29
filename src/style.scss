@@ -2391,7 +2391,7 @@ body.poi-timeline-open.timeline-open #canvas-wrapper {
 #poi-layers-hotkeys-bar {
     position: absolute;
     left: 50%;
-    bottom: calc(var(--popup-toolbar-bottom) + 54px);
+    bottom: calc(var(--popup-toolbar-bottom) + 58px);
     transform: translateX(-50%);
     z-index: 25;
     width: max-content;
@@ -6529,6 +6529,12 @@ $panel-focus-shadow: 0 0 7px 1px rgba(var(--theme-glow-rgb), 0.18) !important;
 @media (max-width: 1240px) and (min-width: 951px) {
     .viewport-switcher-stack {
         bottom: calc(var(--popup-toolbar-bottom) + 58px);
+    }
+}
+
+@media (min-width: 951px) {
+    #canvas-wrapper:has(#poi-layers-hotkeys-bar) .viewport-switcher-stack {
+        bottom: calc(var(--popup-toolbar-bottom) + 104px);
     }
 }
 
