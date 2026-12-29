@@ -6533,6 +6533,7 @@ $panel-focus-shadow: 0 0 7px 1px rgba(var(--theme-glow-rgb), 0.18) !important;
 }
 
 @media (min-width: 951px) {
+    #panel-left.expanded ~ #canvas-wrapper:has(#poi-layers-hotkeys-bar) .viewport-switcher-stack,
     #canvas-wrapper:has(#poi-layers-hotkeys-bar) .viewport-switcher-stack {
         bottom: calc(var(--popup-toolbar-bottom) + 104px);
     }
