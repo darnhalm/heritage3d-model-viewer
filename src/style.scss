@@ -7504,6 +7504,14 @@ canvas.poi-space-orbit-cursor {
     }
 }
 
+.poi-bezier-marquee {
+    fill: rgba(var(--theme-primary-rgb), 0.16);
+    stroke: var(--theme-bright, #ff6633);
+    stroke-width: 1.5;
+    stroke-dasharray: 4 3;
+    pointer-events: none;
+}
+
 .poi-bezier-handle {
     fill: #1b1d21;
     stroke: #ffffff;

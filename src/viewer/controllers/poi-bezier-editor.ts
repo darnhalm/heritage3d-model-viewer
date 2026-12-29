@@ -150,9 +150,11 @@ export class PoiBezierEditor {
 
     private angleBadgeText: SVGTextElement | null = null;
 
+    private marqueeRect: SVGRectElement | null = null;
+
     private session: BezierEditorSession | null = null;
 
-    private selectedIndex: number | null = null;
+    private selectedIndices = new Set<number>();
 
     private hoveredIndex: number | null = null;
 
@@ -160,9 +162,13 @@ export class PoiBezierEditor {
 
     private dragTarget: DragTarget | null = null;
 
+    private dragNarrowOnRelease: number | null = null;
+
     private dragCoupleSymmetry = false;
 
     private dragMoved = false;
+
+    private marquee: { startX: number; startY: number; currX: number; currY: number; active: boolean } | null = null;
 
     private pendingDragMove: { x: number; y: number; altKey: boolean; shiftKey: boolean } | null = null;
 
@@ -181,6 +187,8 @@ export class PoiBezierEditor {
     private firstAnchorScreen: { x: number; y: number } | null = null;
 
     private lastRenderKey = '';
+
+    private onCanvasPointerDown: ((event: PointerEvent) => void) | null = null;
 
     private onWindowPointerMove: ((event: PointerEvent) => void) | null = null;
 
@@ -202,12 +210,12 @@ export class PoiBezierEditor {
     }
 
     /**
-     * True while the user is actively dragging an anchor or Bézier handle.
+     * True while the user is actively dragging an anchor, Bézier handle, or marquee selection box.
      *
-     * @returns `true` if a node or control handle drag is in progress.
+     * @returns `true` if a node, control handle, or marquee box drag is in progress.
      */
     get isDragging(): boolean {
-        return this.dragTarget !== null;
+        return this.dragTarget !== null || this.marquee !== null;
     }
 
     /**
@@ -281,11 +289,16 @@ export class PoiBezierEditor {
         const contentGroup = document.createElementNS(SVG_NS, 'g');
         contentGroup.setAttribute('class', 'poi-bezier-content');
 
-        svg.append(previewGroup, contentGroup);
+        const marqueeRect = document.createElementNS(SVG_NS, 'rect');
+        marqueeRect.setAttribute('class', 'poi-bezier-marquee');
+        marqueeRect.style.display = 'none';
+
+        svg.append(previewGroup, contentGroup, marqueeRect);
         wrapper.appendChild(svg);
         this.svg = svg;
         this.previewGroup = previewGroup;
         this.contentGroup = contentGroup;
+        this.marqueeRect = marqueeRect;
         this.previewLine = previewLine;
         this.closePreviewLine = closePreviewLine;
         this.angleBadgeGroup = angleBadgeGroup;
@@ -367,8 +380,62 @@ export class PoiBezierEditor {
         }
     }
 
+    private updateMarqueeSelection(m: NonNullable<PoiBezierEditor['marquee']>) {
+        if (!this.marqueeRect || !this.session) return;
+        const x = Math.min(m.startX, m.currX);
+        const y = Math.min(m.startY, m.currY);
+        const w = Math.abs(m.currX - m.startX);
+        const h = Math.abs(m.currY - m.startY);
+        this.marqueeRect.setAttribute('x', x.toFixed(1));
+        this.marqueeRect.setAttribute('y', y.toFixed(1));
+        this.marqueeRect.setAttribute('width', w.toFixed(1));
+        this.marqueeRect.setAttribute('height', h.toFixed(1));
+        this.marqueeRect.style.display = '';
+
+        const x2 = x + w;
+        const y2 = y + h;
+        const nextSel = new Set<number>();
+        const nodes = this.session.nodes;
+        for (let i = 0; i < nodes.length; i++) {
+            const s = this.worldToScreen(new Vec3(nodes[i].pos));
+            if (s.z > 0 && s.x >= x && s.x <= x2 && s.y >= y && s.y <= y2) {
+                nextSel.add(i);
+            }
+        }
+        this.selectedIndices = nextSel;
+        this.hoveredIndex = null;
+        this.sync(this.session);
+    }
+
     private bindEvents() {
+        this.onCanvasPointerDown = (event: PointerEvent) => {
+            if (event.button !== 0 || event.target !== this.canvas) return;
+            if (!event.shiftKey || !this.session || this.session.isDraft || this.dragTarget) return;
+            event.stopImmediatePropagation();
+            event.preventDefault();
+            const rect = this.canvas.getBoundingClientRect();
+            const x = event.clientX - rect.left;
+            const y = event.clientY - rect.top;
+            this.marquee = { startX: x, startY: y, currX: x, currY: y, active: false };
+        };
+
         this.onWindowPointerMove = (event: PointerEvent) => {
+            if (this.marquee && this.session) {
+                const rect = this.canvas.getBoundingClientRect();
+                this.marquee.currX = event.clientX - rect.left;
+                this.marquee.currY = event.clientY - rect.top;
+                if (!this.marquee.active && Math.hypot(
+                    this.marquee.currX - this.marquee.startX,
+                    this.marquee.currY - this.marquee.startY
+                ) > 3) {
+                    this.marquee.active = true;
+                }
+                if (this.marquee.active) {
+                    event.preventDefault();
+                    this.updateMarqueeSelection(this.marquee);
+                }
+                return;
+            }
             if (!this.dragTarget || !this.session) return;
             const rect = this.canvas.getBoundingClientRect();
             this.pendingDragMove = {
@@ -392,6 +459,16 @@ export class PoiBezierEditor {
         };
 
         this.onWindowPointerUp = () => {
+            if (this.marquee) {
+                const wasActive = this.marquee.active;
+                if (wasActive && this.session) {
+                    this.updateMarqueeSelection(this.marquee);
+                }
+                this.marquee = null;
+                if (this.marqueeRect) this.marqueeRect.style.display = 'none';
+                if (this.session) this.sync(this.session);
+                return;
+            }
             if (this.dragRafId) {
                 cancelAnimationFrame(this.dragRafId);
                 this.dragRafId = 0;
@@ -402,11 +479,50 @@ export class PoiBezierEditor {
                 this.applyDrag(move.x, move.y, move.altKey, move.shiftKey);
             }
             if (!this.dragTarget) return;
+            const target = this.dragTarget;
             const hadMove = this.dragMoved;
+            const narrowTo = this.dragNarrowOnRelease;
             this.dragTarget = null;
             this.dragMoved = false;
+            this.dragNarrowOnRelease = null;
+
+            if (!hadMove && narrowTo !== null && this.session) {
+                this.selectedIndices = new Set([narrowTo]);
+                this.sync(this.session);
+                return;
+            }
+
             if (hadMove && this.session) {
-                this.onNodesChange(cloneNodes(this.session.nodes), true);
+                const committedNodes = cloneNodes(this.session.nodes);
+                // When dragging a multi-node selection on a 3D mesh, gently snap the companion
+                // nodes back onto the surface while preserving their relative handle offsets.
+                if (target.kind === 'anchor' && this.selectedIndices.size > 1) {
+                    this.selectedIndices.forEach((idx) => {
+                        if (idx === target.index) return;
+                        const moved = committedNodes[idx];
+                        if (!moved) return;
+                        const screen = this.worldToScreen(new Vec3(moved.pos));
+                        if (screen.z <= 0) return;
+                        const hit = this.pickSurfaceSync(screen.x, screen.y);
+                        if (!hit) return;
+                        const maxDrift = Math.max(0.25, hit.t * 0.12);
+                        const prevPos = new Vec3(moved.pos);
+                        if (hit.point.distance(prevPos) > maxDrift) return;
+                        const sdx = hit.point.x - moved.pos[0];
+                        const sdy = hit.point.y - moved.pos[1];
+                        const sdz = hit.point.z - moved.pos[2];
+                        moved.pos = roundPos(hit.point);
+                        moved.normal = roundNorm(hit.normal);
+                        if (moved.cp1) {
+                            moved.cp1 = roundPos(new Vec3(moved.cp1[0] + sdx, moved.cp1[1] + sdy, moved.cp1[2] + sdz));
+                        }
+                        if (moved.cp2) {
+                            moved.cp2 = roundPos(new Vec3(moved.cp2[0] + sdx, moved.cp2[1] + sdy, moved.cp2[2] + sdz));
+                        }
+                    });
+                    this.session = { ...this.session, nodes: committedNodes };
+                }
+                this.onNodesChange(committedNodes, true);
             }
         };
 
@@ -415,21 +531,28 @@ export class PoiBezierEditor {
                 this.hoverSnap = true;
                 this.updatePreviewLines();
             }
-            if (!this.session || this.selectedIndex === null) return;
+            if (!this.session || this.selectedIndices.size === 0) return;
             if (this.session.isDraft) return;
             const target = event.target as HTMLElement | null;
             if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
             if (event.key !== 'Backspace' && event.key !== 'Delete') return;
 
             const minNodes = this.session.closed ? 3 : 2;
-            if (this.session.nodes.length <= minNodes) return;
-            if (this.selectedIndex < 0 || this.selectedIndex >= this.session.nodes.length) return;
+            const toDelete = Array.from(this.selectedIndices)
+            .filter(idx => idx >= 0 && idx < this.session!.nodes.length)
+            .sort((a, b) => b - a);
+            if (!toDelete.length) return;
+            if (this.session.nodes.length - toDelete.length < minNodes) return;
 
             event.preventDefault();
             event.stopPropagation();
             const next = cloneNodes(this.session.nodes);
-            next.splice(this.selectedIndex, 1);
-            this.selectedIndex = Math.min(this.selectedIndex, next.length - 1);
+            for (const idx of toDelete) {
+                next.splice(idx, 1);
+            }
+            const lastDeleted = toDelete[toDelete.length - 1];
+            this.selectedIndices = new Set([Math.min(lastDeleted, next.length - 1)]);
+            this.hoveredIndex = null;
             this.session = { ...this.session, nodes: next };
             this.onNodesChange(next, true);
         };
@@ -441,6 +564,7 @@ export class PoiBezierEditor {
             }
         };
 
+        this.canvas.addEventListener('pointerdown', this.onCanvasPointerDown, true);
         window.addEventListener('pointermove', this.onWindowPointerMove);
         window.addEventListener('pointerup', this.onWindowPointerUp);
         window.addEventListener('pointercancel', this.onWindowPointerUp);
@@ -484,6 +608,10 @@ export class PoiBezierEditor {
             cancelAnimationFrame(this.dragRafId);
             this.dragRafId = 0;
         }
+        if (this.onCanvasPointerDown) {
+            this.canvas.removeEventListener('pointerdown', this.onCanvasPointerDown, true);
+            this.onCanvasPointerDown = null;
+        }
         if (this.onWindowPointerMove) {
             window.removeEventListener('pointermove', this.onWindowPointerMove);
             this.onWindowPointerMove = null;
@@ -505,6 +633,7 @@ export class PoiBezierEditor {
         this.svg = null;
         this.previewGroup = null;
         this.contentGroup = null;
+        this.marqueeRect = null;
         this.previewLine = null;
         this.closePreviewLine = null;
         this.angleBadgeGroup = null;
@@ -512,6 +641,7 @@ export class PoiBezierEditor {
         this.angleBadgeText = null;
         this.session = null;
         this.dragTarget = null;
+        this.marquee = null;
     }
 
     private applyDrag(canvasX: number, canvasY: number, breakSymmetry: boolean, snapAngle = false) {
@@ -533,6 +663,20 @@ export class PoiBezierEditor {
             }
             if (node.cp2) {
                 node.cp2 = roundPos(new Vec3(node.cp2[0] + dx, node.cp2[1] + dy, node.cp2[2] + dz));
+            }
+            if (this.selectedIndices.size > 1 && this.selectedIndices.has(this.dragTarget.index)) {
+                this.selectedIndices.forEach((idx) => {
+                    if (idx === this.dragTarget!.index) return;
+                    const other = nodes[idx];
+                    if (!other) return;
+                    other.pos = roundPos(new Vec3(other.pos[0] + dx, other.pos[1] + dy, other.pos[2] + dz));
+                    if (other.cp1) {
+                        other.cp1 = roundPos(new Vec3(other.cp1[0] + dx, other.cp1[1] + dy, other.cp1[2] + dz));
+                    }
+                    if (other.cp2) {
+                        other.cp2 = roundPos(new Vec3(other.cp2[0] + dx, other.cp2[1] + dy, other.cp2[2] + dz));
+                    }
+                });
             }
         } else {
             const anchor = new Vec3(node.pos);
@@ -718,7 +862,7 @@ export class PoiBezierEditor {
 
         const insertAt = segmentIndex + 1;
         nodes.splice(insertAt, 0, newNode);
-        this.selectedIndex = insertAt;
+        this.selectedIndices = new Set([insertAt]);
         this.session = { ...this.session, nodes };
         this.onNodesChange(nodes, true);
     }
@@ -732,13 +876,15 @@ export class PoiBezierEditor {
         if (!this.svg || !this.contentGroup) return;
         if (!session || session.nodes.length === 0) {
             this.session = null;
-            this.selectedIndex = null;
+            this.selectedIndices.clear();
             this.hoveredIndex = null;
             if (this.hoverClearTimer) {
                 clearTimeout(this.hoverClearTimer);
                 this.hoverClearTimer = null;
             }
             this.dragTarget = null;
+            this.marquee = null;
+            if (this.marqueeRect) this.marqueeRect.style.display = 'none';
             this.lastAnchorScreen = null;
             this.lastCp2Screen = null;
             this.firstAnchorScreen = null;
@@ -750,17 +896,23 @@ export class PoiBezierEditor {
         }
 
         if (this.session?.key !== session.key) {
-            this.selectedIndex = null;
+            this.selectedIndices.clear();
             this.hoveredIndex = null;
             if (this.hoverClearTimer) {
                 clearTimeout(this.hoverClearTimer);
                 this.hoverClearTimer = null;
             }
             this.dragTarget = null;
+            this.marquee = null;
+            if (this.marqueeRect) this.marqueeRect.style.display = 'none';
         }
         this.session = session;
-        if (this.selectedIndex !== null && this.selectedIndex >= session.nodes.length) {
-            this.selectedIndex = session.nodes.length - 1;
+        if (this.selectedIndices.size > 0) {
+            const valid = new Set<number>();
+            this.selectedIndices.forEach((idx) => {
+                if (idx >= 0 && idx < session.nodes.length) valid.add(idx);
+            });
+            this.selectedIndices = valid;
         }
         if (this.hoveredIndex !== null && this.hoveredIndex >= session.nodes.length) {
             this.hoveredIndex = null;
@@ -786,34 +938,43 @@ export class PoiBezierEditor {
         }
 
         // Build compact signature to skip DOM rebuild when nothing moved on screen.
+        const selectedKey = Array.from(this.selectedIndices).sort((a, b) => a - b).join(',');
         const sigParts: string[] = [
             `${w}x${h}`,
             session.key,
             session.closed ? '1' : '0',
             session.isDraft ? 'd' : 'e',
             session.color,
-            String(this.selectedIndex ?? -1),
+            selectedKey,
             String(this.hoveredIndex ?? -1)
         ];
+        const multiSelected = this.selectedIndices.size > 1;
         const handleScreens: Array<{ cp1?: Vec3; cp2?: Vec3; cp1Virtual?: boolean; cp2Virtual?: boolean }> = [];
         for (let i = 0; i < n; i++) {
             const p = proj[i];
             sigParts.push(`${p.z > 0 ? `${p.x.toFixed(1)},${p.y.toFixed(1)}` : 'h'}`);
-            const showVirtualChords = !session.isDraft && n >= 2 && (i === this.selectedIndex || i === this.hoveredIndex);
             const hs: { cp1?: Vec3; cp2?: Vec3; cp1Virtual?: boolean; cp2Virtual?: boolean } = {};
-            const cp1World = nodes[i].cp1 ?? (showVirtualChords ? this.straightChordHandle(nodes, i, 'cp1') : undefined);
-            if (cp1World) {
-                const s = this.worldToScreen(new Vec3(cp1World));
-                hs.cp1 = s;
-                hs.cp1Virtual = !nodes[i].cp1;
-                sigParts.push(s.z > 0 ? `${s.x.toFixed(1)},${s.y.toFixed(1)}${hs.cp1Virtual ? 'v' : ''}` : 'h');
-            }
-            const cp2World = nodes[i].cp2 ?? (showVirtualChords ? this.straightChordHandle(nodes, i, 'cp2') : undefined);
-            if (cp2World) {
-                const s = this.worldToScreen(new Vec3(cp2World));
-                hs.cp2 = s;
-                hs.cp2Virtual = !nodes[i].cp2;
-                sigParts.push(s.z > 0 ? `${s.x.toFixed(1)},${s.y.toFixed(1)}${hs.cp2Virtual ? 'v' : ''}` : 'h');
+            // Show Bézier handles ONLY for the active/selected/hovered node (never clutter all
+            // nodes at once), and hide handles while multiple nodes are box-selected for group move.
+            const showHandlesForNode = session.isDraft ?
+                (i === n - 1 || this.dragTarget?.index === i) :
+                (!multiSelected && (this.selectedIndices.has(i) || i === this.hoveredIndex || this.dragTarget?.index === i));
+            if (showHandlesForNode) {
+                const allowVirtual = !session.isDraft && n >= 2;
+                const cp1World = nodes[i].cp1 ?? (allowVirtual ? this.straightChordHandle(nodes, i, 'cp1') : undefined);
+                if (cp1World) {
+                    const s = this.worldToScreen(new Vec3(cp1World));
+                    hs.cp1 = s;
+                    hs.cp1Virtual = !nodes[i].cp1;
+                    sigParts.push(s.z > 0 ? `${s.x.toFixed(1)},${s.y.toFixed(1)}${hs.cp1Virtual ? 'v' : ''}` : 'h');
+                }
+                const cp2World = nodes[i].cp2 ?? (allowVirtual ? this.straightChordHandle(nodes, i, 'cp2') : undefined);
+                if (cp2World) {
+                    const s = this.worldToScreen(new Vec3(cp2World));
+                    hs.cp2 = s;
+                    hs.cp2Virtual = !nodes[i].cp2;
+                    sigParts.push(s.z > 0 ? `${s.x.toFixed(1)},${s.y.toFixed(1)}${hs.cp2Virtual ? 'v' : ''}` : 'h');
+                }
             }
             handleScreens.push(hs);
         }
@@ -904,7 +1065,7 @@ export class PoiBezierEditor {
                     if (event.button !== 0) return;
                     event.stopPropagation();
                     event.preventDefault();
-                    this.selectedIndex = i;
+                    this.selectedIndices = new Set([i]);
                     // Shift+Click (or Cmd/Ctrl+Click) on a single handle snaps it onto the straight chord,
                     // keeping the handle visible and grabbable right on the straight line.
                     if (event.shiftKey || event.metaKey || event.ctrlKey) {
@@ -914,6 +1075,7 @@ export class PoiBezierEditor {
                     this.dragCoupleSymmetry = this.session ? this.isNodeSmoothCoupled(this.session.nodes[i]) : false;
                     this.dragTarget = { kind: handleKey, index: i };
                     this.dragMoved = false;
+                    this.dragNarrowOnRelease = null;
                 });
                 frag.appendChild(knob);
             });
@@ -923,7 +1085,7 @@ export class PoiBezierEditor {
         for (let i = 0; i < n; i++) {
             const s = proj[i];
             if (s.z <= 0) continue;
-            const isSelected = this.selectedIndex === i;
+            const isSelected = this.selectedIndices.has(i);
             const isFirstCloseTarget = session.isDraft && session.closed && i === 0 && n >= 3;
             const isLastFinishTarget = session.isDraft && !session.closed && i === n - 1 && n >= 2;
             const isSmooth = !!(nodes[i].cp1 || nodes[i].cp2);
@@ -957,7 +1119,7 @@ export class PoiBezierEditor {
                 // Shift+Click (or Cmd/Ctrl+Click) immediately toggles smooth Bézier <-> sharp corner.
                 if (event.shiftKey || event.metaKey || event.ctrlKey) {
                     this.lastClickInfo = null;
-                    this.selectedIndex = i;
+                    this.selectedIndices = new Set([i]);
                     this.toggleNodeSmooth(i);
                     return;
                 }
@@ -980,11 +1142,20 @@ export class PoiBezierEditor {
                     (now - this.lastClickInfo.time) < 340;
                 this.lastClickInfo = { index: i, time: now };
 
-                this.selectedIndex = i;
                 if (isDouble) {
                     this.lastClickInfo = null;
+                    this.selectedIndices = new Set([i]);
                     this.toggleNodeSmooth(i);
                     return;
+                }
+
+                if (this.selectedIndices.size > 1 && this.selectedIndices.has(i)) {
+                    // Keep multi-selection intact while dragging the group; narrow to single node on plain click.
+                    this.dragNarrowOnRelease = i;
+                } else {
+                    this.selectedIndices = new Set([i]);
+                    this.dragNarrowOnRelease = null;
+                    if (this.session) this.sync(this.session);
                 }
 
                 this.dragTarget = { kind: 'anchor', index: i };

@@ -179,6 +179,10 @@ const PoiLayersHotkeysBar = ({ observerData, setProperty }: PoiLayersHotkeysBarP
                             <KbdCombo keys={[shiftKey, clickWord]} />
                         </span>
                         <span className='poi-hotkeys-bar-item'>
+                            <span>{t('Box select', lang)}</span>
+                            <KbdCombo keys={[shiftKey, dragWord]} />
+                        </span>
+                        <span className='poi-hotkeys-bar-item'>
                             <span>{t('Break handles', lang)}</span>
                             <KbdCombo keys={[altKey, dragWord]} />
                         </span>
