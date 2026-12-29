@@ -7874,13 +7874,14 @@ class Viewer {
     }
 
     /**
-     * Углы AABB всей загруженной геометрии в мировых координатах — облако точек для
-     * подгонки ориентированного бокса. Для тайлсета берутся все `loaded` тайлы, для
-     * обычной модели — её mesh instances.
+     * Sample real world-space mesh vertices from all loaded geometry for tight OBB fitting.
+     * Uses a uniform per-mesh stride (~16,000 points max total) so even multi-million-triangle
+     * 3D Tilesets finish in a few milliseconds, falling back to AABB/octree corners only when
+     * no readable CPU vertex stream is available.
      *
-     * @returns Углы AABB в мировых координатах.
+     * @returns Sampled world-space points covering the model's silhouette.
      */
-    private collectGeometryCorners(): Vec3[] {
+    private collectGeometrySamplePoints(): Vec3[] {
         const points: Vec3[] = [];
         const addAabb = (aabb: BoundingBox) => {
             const c = aabb.center;
@@ -7893,82 +7894,205 @@ class Viewer {
                 }
             }
         };
+
         const meshInstances = this.tileManager ?
             this.tileManager.getLoadedMeshInstances() :
             this.meshInstances;
-        meshInstances.forEach(mi => addAabb(mi.aabb));
+
+        let totalVerts = 0;
+        for (const mi of meshInstances) {
+            totalVerts += mi.mesh?.vertexBuffer?.numVertices ?? 0;
+        }
+        const MAX_SAMPLES = 16000;
+        const globalStride = totalVerts > MAX_SAMPLES ? Math.ceil(totalVerts / MAX_SAMPLES) : 1;
+        const tmpLocal = new Vec3();
+        const scratchPos: number[] = [];
+
+        for (const mi of meshInstances) {
+            const mesh = mi.mesh;
+            const worldMat = mi.node?.getWorldTransform?.();
+            if (!mesh || !worldMat) {
+                if (mi.aabb) addAabb(mi.aabb);
+                continue;
+            }
+            scratchPos.length = 0;
+            const count = mesh.getVertexStream(SEMANTIC_POSITION, scratchPos);
+            if (count <= 0 || scratchPos.length < 3) {
+                if (mi.aabb) addAabb(mi.aabb);
+                continue;
+            }
+            const vertCount = Math.floor(scratchPos.length / 3);
+            const stride = Math.max(1, Math.min(globalStride, Math.max(1, Math.floor(vertCount / 16))));
+            for (let v = 0; v < vertCount; v += stride) {
+                const i3 = v * 3;
+                tmpLocal.set(scratchPos[i3], scratchPos[i3 + 1], scratchPos[i3 + 2]);
+                points.push(worldMat.transformPoint(tmpLocal, new Vec3()));
+            }
+        }
+
+        // Spatial LOD splats have no triangle meshes: sample their octree node OBB corners if present.
+        if (points.length === 0 && this.gsplatLastLiveNodes.length > 0) {
+            for (const node of this.gsplatLastLiveNodes) {
+                for (let sx = -1; sx <= 1; sx += 2) {
+                    for (let sy = -1; sy <= 1; sy += 2) {
+                        for (let sz = -1; sz <= 1; sz += 2) {
+                            points.push(new Vec3(
+                                node.worldCenter.x + sx * node.ax.x + sy * node.ay.x + sz * node.az.x,
+                                node.worldCenter.y + sx * node.ax.y + sy * node.ay.y + sz * node.az.y,
+                                node.worldCenter.z + sx * node.ax.z + sy * node.ay.z + sz * node.az.z
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
         return points;
     }
 
     /**
-     * Обтянуть alignment-бокс по контуру модели: бокс остаётся вертикальным (up = Y),
-     * но разворачивается вокруг Y так, чтобы аккуратно встать по широкой стороне модели.
-     * Ориентация берётся из PCA горизонтальной проекции (XZ), затем считаются плотные
-     * габариты вдоль повёрнутых осей. Если геометрия ещё не загрузилась — откат на
-     * осевой бокс по границам модели.
+     * Обтянуть alignment-бокс по реальному контуру модели: бокс остаётся вертикальным (up = Y),
+     * но разворачивается вокруг Y так, чтобы точно совпасть с прямоугольником минимальной
+     * площади (2D Convex Hull + перебор рёбер оболочки по реальным вершинам мешей).
+     * Если геометрия ещё не загрузилась — откат на осевой бокс по границам модели.
      */
     setDimensionBoxFittedToModel() {
         if (this.observer.get('debug.alignmentMode')) {
             this.pushAlignmentUndoSnapshot();
         }
         this.tileManager?.syncTransform();
-        const points = this.collectGeometryCorners();
-        if (points.length < 2) {
+        const points = this.collectGeometrySamplePoints();
+        if (points.length < 3) {
             this.setDimensionBoxFromModelBounds(false);
             return;
         }
 
-        const n = points.length;
-        let cx = 0;
-        let cz = 0;
-        for (const p of points) {
-            cx += p.x;
-            cz += p.z;
-        }
-        cx /= n;
-        cz /= n;
-
-        // Ковариация горизонтальной проекции → угол главной оси (широкой стороны).
-        let sxx = 0;
-        let sxz = 0;
-        let szz = 0;
-        for (const p of points) {
-            const dx = p.x - cx;
-            const dz = p.z - cz;
-            sxx += dx * dx;
-            sxz += dx * dz;
-            szz += dz * dz;
-        }
-        const theta = 0.5 * Math.atan2(2 * sxz, sxx - szz);
-        const cos = Math.cos(theta);
-        const sin = Math.sin(theta);
-
-        // Плотные габариты вдоль повёрнутых осей u (главная) / v и вертикали Y.
-        let uMin = Infinity;
-        let uMax = -Infinity;
-        let vMin = Infinity;
-        let vMax = -Infinity;
         let yMin = Infinity;
         let yMax = -Infinity;
+        const pts2d: Array<{ x: number; z: number }> = [];
         for (const p of points) {
-            const dx = p.x - cx;
-            const dz = p.z - cz;
-            const u = dx * cos + dz * sin;
-            const v = -dx * sin + dz * cos;
-            if (u < uMin) uMin = u;
-            if (u > uMax) uMax = u;
-            if (v < vMin) vMin = v;
-            if (v > vMax) vMax = v;
             if (p.y < yMin) yMin = p.y;
             if (p.y > yMax) yMax = p.y;
+            pts2d.push({ x: p.x, z: p.z });
         }
 
+        // 2D Convex Hull (Andrew's monotone chain) in the horizontal XZ plane.
+        pts2d.sort((a, b) => (a.x !== b.x ? a.x - b.x : a.z - b.z));
+        const cross = (o: { x: number; z: number }, a: { x: number; z: number }, b: { x: number; z: number }) => (
+            (a.x - o.x) * (b.z - o.z) - (a.z - o.z) * (b.x - o.x)
+        );
+        const lower: Array<{ x: number; z: number }> = [];
+        for (const p of pts2d) {
+            while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) {
+                lower.pop();
+            }
+            lower.push(p);
+        }
+        const upper: Array<{ x: number; z: number }> = [];
+        for (let i = pts2d.length - 1; i >= 0; i--) {
+            const p = pts2d[i];
+            while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) {
+                upper.pop();
+            }
+            upper.push(p);
+        }
+        lower.pop();
+        upper.pop();
+        const hull = lower.concat(upper);
+        if (hull.length < 2) {
+            this.setDimensionBoxFromModelBounds(false);
+            return;
+        }
+
+        // Exact Minimum-Area Bounding Rectangle: the optimal box always shares an edge with the hull.
+        let bestArea = Infinity;
+        let bestTheta = 0;
+        let bestUMin = 0;
+        let bestUMax = 0;
+        let bestVMin = 0;
+        let bestVMax = 0;
+
+        for (let i = 0; i < hull.length; i++) {
+            const a = hull[i];
+            const b = hull[(i + 1) % hull.length];
+            const ex = b.x - a.x;
+            const ez = b.z - a.z;
+            const len = Math.hypot(ex, ez);
+            if (len < 1e-8) continue;
+            const ux = ex / len;
+            const uz = ez / len;
+
+            let uMin = Infinity;
+            let uMax = -Infinity;
+            let vMin = Infinity;
+            let vMax = -Infinity;
+            for (const p of hull) {
+                const u = p.x * ux + p.z * uz;
+                const v = -p.x * uz + p.z * ux;
+                if (u < uMin) uMin = u;
+                if (u > uMax) uMax = u;
+                if (v < vMin) vMin = v;
+                if (v > vMax) vMax = v;
+            }
+            const area = (uMax - uMin) * (vMax - vMin);
+            if (area < bestArea) {
+                bestArea = area;
+                bestTheta = Math.atan2(uz, ux);
+                bestUMin = uMin;
+                bestUMax = uMax;
+                bestVMin = vMin;
+                bestVMax = vMax;
+            }
+        }
+
+        // Align local +X along the longer horizontal side of the fitted rectangle.
+        let theta = bestTheta;
+        let uMin = bestUMin;
+        let uMax = bestUMax;
+        let vMin = bestVMin;
+        let vMax = bestVMax;
+        if ((vMax - vMin) > (uMax - uMin)) {
+            theta += Math.PI * 0.5;
+            const nextUMin = vMin;
+            const nextUMax = vMax;
+            vMin = -uMax;
+            vMax = -uMin;
+            uMin = nextUMin;
+            uMax = nextUMax;
+        }
+
+        // Keep yaw compact in [-90°, 90°] so gizmo axes stay intuitive.
+        while (theta > Math.PI * 0.5) {
+            theta -= Math.PI;
+            const nextUMin = -uMax;
+            const nextUMax = -uMin;
+            const nextVMin = -vMax;
+            const nextVMax = -vMin;
+            uMin = nextUMin;
+            uMax = nextUMax;
+            vMin = nextVMin;
+            vMax = nextVMax;
+        }
+        while (theta <= -Math.PI * 0.5) {
+            theta += Math.PI;
+            const nextUMin = -uMax;
+            const nextUMax = -uMin;
+            const nextVMin = -vMax;
+            const nextVMax = -vMin;
+            uMin = nextUMin;
+            uMax = nextUMax;
+            vMin = nextVMin;
+            vMax = nextVMax;
+        }
+
+        const cos = Math.cos(theta);
+        const sin = Math.sin(theta);
         const uc = (uMin + uMax) * 0.5;
         const vc = (vMin + vMax) * 0.5;
         const center: [number, number, number] = [
-            cx + uc * cos - vc * sin,
+            uc * cos - vc * sin,
             (yMin + yMax) * 0.5,
-            cz + uc * sin + vc * cos
+            uc * sin + vc * cos
         ];
         const size: [number, number, number] = [
             Math.max(0.000001, uMax - uMin),
@@ -11735,10 +11859,10 @@ class Viewer {
     private transformPoisBetween(previousTransform: Mat4, nextTransform: Mat4) {
         const previousInverse = new Mat4().copy(previousTransform).invert();
 
-        // Бокс размеров следует за моделью: переносим его центр тем же
-        // преобразованием. Делаем это ДО раннего выхода по отсутствию POI,
-        // чтобы бокс двигался даже когда точек интереса нет.
-        if (this.observer.get('dimensionBox.enabled')) {
+        // Бокс размеров прилипает к модели: переносим и поворачиваем его тем же
+        // жёстким преобразованием (центр + ориентация). Делаем это ДО раннего выхода по
+        // отсутствию POI, чтобы бокс двигался и вращался даже когда точек интереса нет.
+        if (this.observer.get('dimensionBox.initialized') || this.observer.get('dimensionBox.enabled')) {
             const c = this.observer.get('dimensionBox.center') as unknown;
             if (Array.isArray(c) && c.length >= 3) {
                 const bp = new Vec3(Number(c[0]) || 0, Number(c[1]) || 0, Number(c[2]) || 0);
@@ -11747,6 +11871,17 @@ class Viewer {
                 previousInverse.transformPoint(bp, bl);
                 nextTransform.transformPoint(bl, bw);
                 this.observer.set('dimensionBox.center', [bw.x, bw.y, bw.z]);
+
+                const deltaMat = new Mat4().mul2(nextTransform, previousInverse);
+                const deltaQuat = new Quat().setFromMat4(deltaMat);
+                const r = this.observer.get('dimensionBox.rotation') as unknown;
+                const rx = Array.isArray(r) ? (Number(r[0]) || 0) : 0;
+                const ry = Array.isArray(r) ? (Number(r[1]) || 0) : 0;
+                const rz = Array.isArray(r) ? (Number(r[2]) || 0) : 0;
+                const boxQuat = new Quat().setFromEulerAngles(rx, ry, rz);
+                const nextEuler = deltaQuat.mul(boxQuat).getEulerAngles();
+                this.observer.set('dimensionBox.rotation', [nextEuler.x, nextEuler.y, nextEuler.z]);
+                this.syncDimensionBoxEntityFromObserver();
                 this.dirtyBounds = true;
             }
         }

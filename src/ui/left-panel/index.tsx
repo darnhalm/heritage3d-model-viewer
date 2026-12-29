@@ -1414,7 +1414,7 @@ class AlignmentPanel extends React.Component <{ observerData: ObserverData, setP
                             active: target === 'box',
                             onClick: () => {
                                 if (!dimensionBox?.initialized) {
-                                    getViewer()?.setDimensionBoxFromModelBounds?.();
+                                    getViewer()?.setDimensionBoxFittedToModel?.();
                                 } else {
                                     props.setProperty('dimensionBox.enabled', true);
                                 }
