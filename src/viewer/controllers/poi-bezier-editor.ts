@@ -154,6 +154,10 @@ export class PoiBezierEditor {
 
     private selectedIndex: number | null = null;
 
+    private hoveredIndex: number | null = null;
+
+    private hoverClearTimer: ReturnType<typeof setTimeout> | null = null;
+
     private dragTarget: DragTarget | null = null;
 
     private dragCoupleSymmetry = false;
@@ -444,7 +448,38 @@ export class PoiBezierEditor {
         window.addEventListener('keyup', this.onWindowKeyUp);
     }
 
+    private setHoveredNode(index: number | null) {
+        if (this.hoverClearTimer) {
+            clearTimeout(this.hoverClearTimer);
+            this.hoverClearTimer = null;
+        }
+        if (this.hoveredIndex === index) return;
+        this.hoveredIndex = index;
+        if (this.session) {
+            this.sync(this.session);
+        }
+    }
+
+    private scheduleHoverClear(index: number) {
+        if (this.hoverClearTimer) {
+            clearTimeout(this.hoverClearTimer);
+        }
+        this.hoverClearTimer = setTimeout(() => {
+            this.hoverClearTimer = null;
+            if (this.hoveredIndex === index && !this.dragTarget) {
+                this.hoveredIndex = null;
+                if (this.session) {
+                    this.sync(this.session);
+                }
+            }
+        }, 450);
+    }
+
     dispose() {
+        if (this.hoverClearTimer) {
+            clearTimeout(this.hoverClearTimer);
+            this.hoverClearTimer = null;
+        }
         if (this.dragRafId) {
             cancelAnimationFrame(this.dragRafId);
             this.dragRafId = 0;
@@ -698,6 +733,11 @@ export class PoiBezierEditor {
         if (!session || session.nodes.length === 0) {
             this.session = null;
             this.selectedIndex = null;
+            this.hoveredIndex = null;
+            if (this.hoverClearTimer) {
+                clearTimeout(this.hoverClearTimer);
+                this.hoverClearTimer = null;
+            }
             this.dragTarget = null;
             this.lastAnchorScreen = null;
             this.lastCp2Screen = null;
@@ -711,11 +751,19 @@ export class PoiBezierEditor {
 
         if (this.session?.key !== session.key) {
             this.selectedIndex = null;
+            this.hoveredIndex = null;
+            if (this.hoverClearTimer) {
+                clearTimeout(this.hoverClearTimer);
+                this.hoverClearTimer = null;
+            }
             this.dragTarget = null;
         }
         this.session = session;
         if (this.selectedIndex !== null && this.selectedIndex >= session.nodes.length) {
             this.selectedIndex = session.nodes.length - 1;
+        }
+        if (this.hoveredIndex !== null && this.hoveredIndex >= session.nodes.length) {
+            this.hoveredIndex = null;
         }
 
         const rect = this.canvas.getBoundingClientRect();
@@ -744,22 +792,28 @@ export class PoiBezierEditor {
             session.closed ? '1' : '0',
             session.isDraft ? 'd' : 'e',
             session.color,
-            String(this.selectedIndex ?? -1)
+            String(this.selectedIndex ?? -1),
+            String(this.hoveredIndex ?? -1)
         ];
-        const handleScreens: Array<{ cp1?: Vec3; cp2?: Vec3 }> = [];
+        const handleScreens: Array<{ cp1?: Vec3; cp2?: Vec3; cp1Virtual?: boolean; cp2Virtual?: boolean }> = [];
         for (let i = 0; i < n; i++) {
             const p = proj[i];
             sigParts.push(`${p.z > 0 ? `${p.x.toFixed(1)},${p.y.toFixed(1)}` : 'h'}`);
-            const hs: { cp1?: Vec3; cp2?: Vec3 } = {};
-            if (nodes[i].cp1) {
-                const s = this.worldToScreen(new Vec3(nodes[i].cp1));
+            const showVirtualChords = !session.isDraft && n >= 2 && (i === this.selectedIndex || i === this.hoveredIndex);
+            const hs: { cp1?: Vec3; cp2?: Vec3; cp1Virtual?: boolean; cp2Virtual?: boolean } = {};
+            const cp1World = nodes[i].cp1 ?? (showVirtualChords ? this.straightChordHandle(nodes, i, 'cp1') : undefined);
+            if (cp1World) {
+                const s = this.worldToScreen(new Vec3(cp1World));
                 hs.cp1 = s;
-                sigParts.push(s.z > 0 ? `${s.x.toFixed(1)},${s.y.toFixed(1)}` : 'h');
+                hs.cp1Virtual = !nodes[i].cp1;
+                sigParts.push(s.z > 0 ? `${s.x.toFixed(1)},${s.y.toFixed(1)}${hs.cp1Virtual ? 'v' : ''}` : 'h');
             }
-            if (nodes[i].cp2) {
-                const s = this.worldToScreen(new Vec3(nodes[i].cp2));
+            const cp2World = nodes[i].cp2 ?? (showVirtualChords ? this.straightChordHandle(nodes, i, 'cp2') : undefined);
+            if (cp2World) {
+                const s = this.worldToScreen(new Vec3(cp2World));
                 hs.cp2 = s;
-                sigParts.push(s.z > 0 ? `${s.x.toFixed(1)},${s.y.toFixed(1)}` : 'h');
+                hs.cp2Virtual = !nodes[i].cp2;
+                sigParts.push(s.z > 0 ? `${s.x.toFixed(1)},${s.y.toFixed(1)}${hs.cp2Virtual ? 'v' : ''}` : 'h');
             }
             handleScreens.push(hs);
         }
@@ -826,8 +880,9 @@ export class PoiBezierEditor {
                 const hScreen = hs[handleKey];
                 if (!hScreen || hScreen.z <= 0) return;
 
+                const isVirtual = handleKey === 'cp1' ? !!hs.cp1Virtual : !!hs.cp2Virtual;
                 const line = document.createElementNS(SVG_NS, 'line');
-                line.setAttribute('class', 'poi-bezier-guide');
+                line.setAttribute('class', isVirtual ? 'poi-bezier-guide virtual' : 'poi-bezier-guide');
                 line.setAttribute('x1', anchorScreen.x.toFixed(1));
                 line.setAttribute('y1', anchorScreen.y.toFixed(1));
                 line.setAttribute('x2', hScreen.x.toFixed(1));
@@ -835,10 +890,16 @@ export class PoiBezierEditor {
                 frag.appendChild(line);
 
                 const knob = document.createElementNS(SVG_NS, 'circle');
-                knob.setAttribute('class', 'poi-bezier-handle');
+                knob.setAttribute('class', isVirtual ? 'poi-bezier-handle virtual' : 'poi-bezier-handle');
                 knob.setAttribute('cx', hScreen.x.toFixed(1));
                 knob.setAttribute('cy', hScreen.y.toFixed(1));
                 knob.setAttribute('r', '4');
+                knob.addEventListener('pointerenter', () => {
+                    this.setHoveredNode(i);
+                });
+                knob.addEventListener('pointerleave', () => {
+                    this.scheduleHoverClear(i);
+                });
                 knob.addEventListener('pointerdown', (event) => {
                     if (event.button !== 0) return;
                     event.stopPropagation();
@@ -880,6 +941,14 @@ export class PoiBezierEditor {
             circle.setAttribute('cy', s.y.toFixed(1));
             circle.setAttribute('r', isSelected || isFirstCloseTarget ? '6' : '5');
             circle.style.stroke = session.color;
+            if (!session.isDraft) {
+                circle.addEventListener('pointerenter', () => {
+                    this.setHoveredNode(i);
+                });
+                circle.addEventListener('pointerleave', () => {
+                    this.scheduleHoverClear(i);
+                });
+            }
             circle.addEventListener('pointerdown', (event) => {
                 if (event.button !== 0) return;
                 event.stopPropagation();
