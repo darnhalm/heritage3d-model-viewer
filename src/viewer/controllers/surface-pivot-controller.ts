@@ -112,7 +112,7 @@ class SurfacePivotController {
         const inverted = this.mouseButtonsInverted();
         const orbitButton = inverted ? 2 : 0;
         const gesture: SurfaceGesture = event.pointerType === 'mouse' ?
-            (event.button === 1 ? 'pan' : (event.button === orbitButton ? 'orbit' : 'pan')) :
+            (event.button === 1 ? 'orbit' : (event.button === orbitButton ? 'orbit' : 'pan')) :
             (inverted ? 'pan' : 'orbit');
         // Alt + левая кнопка — это поворот карты окружения, он разбирается в `CameraControls`.
         // Поверхностная навигация на этот жест не встаёт: иначе камера облетала бы точку под
