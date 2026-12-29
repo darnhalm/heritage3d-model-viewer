@@ -88,4 +88,57 @@ const SD_PIXEL_SCALE = 2;
 // на сплатовых сценах ощутим — они упираются в заполнение, а не в геометрию.
 const SPLAT_PIXEL_SCALE = 1.5;
 
-export { addEventListenerOnClickOnly, extract, isMobileLayout, SD_PIXEL_SCALE, SPLAT_PIXEL_SCALE };
+/**
+ * Resolve a clean display title for the active 3D scene from its project name, filename, or URL.
+ *
+ * @param scene - Scene slice containing optional project metadata.
+ * @param scene.projectName - Explicit project title (e.g. from Geoscan Cloud).
+ * @param scene.filenames - Loaded file names.
+ * @param scene.urls - Loaded asset URLs.
+ * @returns Human-readable title without 3D file extensions, or an empty string if unloaded.
+ */
+const resolveSceneDisplayName = (scene?: {
+    projectName?: string;
+    filenames?: string[];
+    urls?: string[];
+}): string => {
+    const projectName = typeof scene?.projectName === 'string' ? scene.projectName.trim() : '';
+    if (projectName) return projectName;
+
+    const stripExt = (raw: string) => raw
+    .replace(/\.(?:copc\.laz|glb|gltf|ply|sog|spz|3tz|tiff?|las|laz|json)$/i, '')
+    .trim();
+
+    const extractFromPath = (raw?: string) => {
+        if (!raw) return '';
+        const clean = raw.split(/[?#]/)[0];
+        let decoded = clean;
+        try {
+            decoded = decodeURIComponent(clean);
+        } catch {
+            // keep raw if malformed percent-encoding
+        }
+        const parts = decoded.split('/').filter(Boolean);
+        const last = parts[parts.length - 1] ?? '';
+        const base = stripExt(last);
+        if (/^(?:tileset|lod-meta|index|scene|model)$/i.test(base) && parts.length >= 2) {
+            return parts[parts.length - 2];
+        }
+        return base || last;
+    };
+
+    const fromFile = extractFromPath(scene?.filenames?.[0]);
+    if (fromFile) return fromFile;
+    const fromUrl = extractFromPath(scene?.urls?.[0]);
+    if (fromUrl) return fromUrl;
+    return '';
+};
+
+export {
+    addEventListenerOnClickOnly,
+    extract,
+    isMobileLayout,
+    resolveSceneDisplayName,
+    SD_PIXEL_SCALE,
+    SPLAT_PIXEL_SCALE
+};

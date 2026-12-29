@@ -123,7 +123,7 @@ import { HdrDisplay } from './hdr/display';
 import { EmbeddedHdrDocument, EmbeddedHdrSurface, readEmbeddedHdr } from './hdr/embedded';
 import { HdrOutput, type HdrLut } from './hdr/output';
 import { HdrSurface } from './hdr/surface';
-import { SD_PIXEL_SCALE } from './helpers';
+import { resolveSceneDisplayName, SD_PIXEL_SCALE } from './helpers';
 import { t } from './i18n/translations';
 import {
     createLazyMaterialVariantPlan,
@@ -2854,6 +2854,16 @@ class Viewer {
         };
     }
 
+    private syncDocumentTitle() {
+        if (typeof document === 'undefined') return;
+        const name = resolveSceneDisplayName({
+            projectName: this.observer.get('scene.projectName') as string | undefined,
+            filenames: this.observer.get('scene.filenames') as string[] | undefined,
+            urls: this.observer.get('scene.urls') as string[] | undefined
+        });
+        document.title = name ? `${name} — H3D Viewer` : 'H3D Viewer';
+    }
+
     private canUseSurfacePivot() {
         return (this.observer.get('camera.surfacePivot') ?? true) &&
             this.cameraControls.enabled &&
@@ -3799,12 +3809,9 @@ class Viewer {
                 this.renderNextFrame();
             },
             'scene.imageHd': () => this.renderNextFrame(),
-            'scene.projectName': (name: string) => {
-                const trimmed = typeof name === 'string' ? name.trim() : '';
-                if (typeof document !== 'undefined') {
-                    document.title = trimmed ? `${trimmed} — H3D Viewer` : 'H3D Viewer';
-                }
-            },
+            'scene.projectName': () => this.syncDocumentTitle(),
+            'scene.filenames': () => this.syncDocumentTitle(),
+            'scene.urls': () => this.syncDocumentTitle(),
             'scene.imageFilter': (mode: 'auto' | 'nearest' | 'linear') => {
                 this.tileManager?.setImageFilterMode(mode === 'nearest' || mode === 'linear' ? mode : 'auto');
                 this.renderNextFrame();
