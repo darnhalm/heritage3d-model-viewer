@@ -4256,6 +4256,7 @@ class Viewer {
                     this.setPoiObserverMode(false);
                 }
                 this.canvas.style.cursor = enabled ? 'crosshair' : '';
+                this.updateViewCubeVisibility();
                 this.renderNextFrame();
             },
             'measure.unit': () => {
@@ -8243,10 +8244,16 @@ class Viewer {
             this.observer.set('camera.ortho', ortho);
         }
         if (ortho) {
-            const bbox = new BoundingBox();
-            this.calcSceneBounds(bbox);
-            const radius = Math.max(bbox.halfExtents.x, bbox.halfExtents.y, bbox.halfExtents.z, 0.001);
-            this.camera.camera.orthoHeight = radius * 1.2;
+            const distance = this.cameraControls?.getPosition?.().distance(this.cameraControls.getFocus());
+            if (Number.isFinite(distance) && distance > 1e-4) {
+                const half = Math.tan(0.5 * this.camera.camera.fov * Math.PI / 180);
+                this.camera.camera.orthoHeight = Math.max(0.001, distance * half);
+            } else {
+                const bbox = new BoundingBox();
+                this.calcSceneBounds(bbox);
+                const radius = Math.max(bbox.halfExtents.x, bbox.halfExtents.y, bbox.halfExtents.z, 0.001);
+                this.camera.camera.orthoHeight = radius * 1.2;
+            }
         }
         this.renderNextFrame();
     }
@@ -8310,15 +8317,17 @@ class Viewer {
     }
 
     /**
-     * Куб ориентации нужен в выравнивании, изолированном просмотре, визуализации тайлов и
-     * инспекторе камеры. В изолированном просмотре он особенно уместен: срезы ставят по
-     * стандартным видам сверху/спереди/сбоку и в ортографии.
+     * Куб ориентации нужен в выравнивании, во вкладке POI/Слои (рисование в ортографии
+     * и выравнивание по осям), в изолированном просмотре и при отладке тайлов.
      */
     private updateViewCubeVisibility() {
-        const visible = !!this.observer.get('debug.alignmentMode') ||
+        const visible = !this.orthoCanvas && (
+            !!this.observer.get('debug.alignmentMode') ||
+            !!this.observer.get('poi.enabled') ||
             this.observer.get('ui.active') === 'fragment' ||
             (!!this.observer.get('scene.isTileset') &&
-                (!!this.observer.get('debug.tileDebug') || !!this.observer.get('debug.tileFreeze')));
+                (!!this.observer.get('debug.tileDebug') || !!this.observer.get('debug.tileFreeze')))
+        );
         this.setViewCubeVisible(visible);
     }
 
