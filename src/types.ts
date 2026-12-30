@@ -114,6 +114,8 @@ export interface ObserverData {
         hazeDensity?: number,
         /** Цвет дымки в диапазоне 0..1. */
         hazeColor?: { r: number, g: number, b: number },
+        /** Бюджет сплатов для стриминговых LOD-сцен в миллионах (0.5..6). */
+        splatBudget?: number,
         /** Autofocus blur for close surface inspection, disabled during walking. */
         autoDof?: boolean,
         dofStrength?: number,

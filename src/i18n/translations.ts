@@ -40,6 +40,9 @@ export const translations: Record<Lang, Record<string, string>> = {
         'Haze color': 'Haze color',
         'Adds atmospheric distance haze, useful for architectural scenes and first-person walk mode.':
             'Adds atmospheric distance haze, useful for architectural scenes and first-person walk mode.',
+        'Splat budget (M)': 'Splat budget (M)',
+        'Maximum splats in streaming LOD scenes. HD / SD switches between presets; single-file PLY/SOG/SPZ scenes render in full.':
+            'Maximum splats in streaming LOD scenes. HD / SD switches between presets; single-file PLY/SOG/SPZ scenes render in full.',
         'Color LUT must be a horizontal strip, for example 256 x 16 pixels.': 'Color LUT must be a horizontal strip, for example 256 x 16 pixels.',
         'Color LUT file must be 8 MB or smaller.': 'Color LUT file must be 8 MB or smaller.',
         'Color LUT must be no larger than 4096 x 64 pixels (64³ colors).': 'Color LUT must be no larger than 4096 x 64 pixels (64³ colors).',
@@ -732,6 +735,9 @@ export const translations: Record<Lang, Record<string, string>> = {
         'Haze color': 'Цвет дымки',
         'Adds atmospheric distance haze, useful for architectural scenes and first-person walk mode.':
             'Добавляет атмосферную дымку по расстоянию — удобно для архитектуры и прогулки от первого лица.',
+        'Splat budget (M)': 'Бюджет сплатов (млн)',
+        'Maximum splats in streaming LOD scenes. HD / SD switches between presets; single-file PLY/SOG/SPZ scenes render in full.':
+            'Потолок сплатов для стриминговых LOD-сцен. Переключатель HD / SD меняет пресет; одиночные PLY/SOG/SPZ рисуются целиком.',
         'Color LUT must be a horizontal strip, for example 256 x 16 pixels.': 'Color LUT должна быть горизонтальной полосой, например 256 × 16 пикселей.',
         'Color LUT file must be 8 MB or smaller.': 'Файл Color LUT должен быть не больше 8 МБ.',
         'Color LUT must be no larger than 4096 x 64 pixels (64³ colors).': 'Color LUT должна быть не больше 4096 × 64 пикселей (64³ цветов).',
@@ -1424,6 +1430,9 @@ export const translations: Record<Lang, Record<string, string>> = {
         'Haze color': '雾效颜色',
         'Adds atmospheric distance haze, useful for architectural scenes and first-person walk mode.':
             '按距离添加大气雾效，适合建筑场景和第一人称漫游视角。',
+        'Splat budget (M)': '高斯预算 (M)',
+        'Maximum splats in streaming LOD scenes. HD / SD switches between presets; single-file PLY/SOG/SPZ scenes render in full.':
+            '流式 LOD 场景的高斯点上限。HD / SD 切换预设；单文件 PLY/SOG/SPZ 始终完整渲染。',
         'Color LUT must be a horizontal strip, for example 256 x 16 pixels.': 'Color LUT 必须是水平条带，例如 256 × 16 像素。',
         'Color LUT file must be 8 MB or smaller.': 'Color LUT 文件不得超过 8 MB。',
         'Color LUT must be no larger than 4096 x 64 pixels (64³ colors).': 'Color LUT 不得大于 4096 × 64 像素（64³ 种颜色）。',

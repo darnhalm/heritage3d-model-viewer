@@ -2710,6 +2710,18 @@ class Viewer {
         }
     }
 
+    private getDefaultSplatBudgetMillions(hq: boolean): number {
+        return platform.mobile ? (hq ? 2 : 1.25) : (hq ? 3 : 1.5);
+    }
+
+    private applySplatBudget(millions: number): void {
+        const safeMillions = Number.isFinite(millions) ?
+            Math.max(0.5, Math.min(6, millions)) :
+            this.getDefaultSplatBudgetMillions(this.observer.get('camera.hq') !== false);
+        this.app.scene.gsplat.splatBudget = Math.round(safeMillions * 1_000_000);
+        this.renderNextFrame();
+    }
+
     /**
      * Configure the engine's unified gsplat pipeline. Called once from the constructor.
      *
@@ -2730,7 +2742,10 @@ class Viewer {
         // PlayCanvas штатно использует это значение как цель и повышает детализацию, чтобы заполнить
         // свободный бюджет. Ниже syncGSplatBudgetCeilings меняет семантику на «только потолок»:
         // естественный выбор по расстоянию сохраняется, а дальние узлы огрубляются лишь при превышении.
-        gsplatParams.splatBudget = platform.mobile ? 1500000 : 3000000;
+        const initialBudget = Number(this.observer.get('camera.splatBudget'));
+        this.applySplatBudget(Number.isFinite(initialBudget) && initialBudget > 0 ?
+            initialBudget :
+            this.getDefaultSplatBudgetMillions(this.observer.get('camera.hq') !== false));
 
         // Let detail drop behind the camera. The engine picks a LOD per octree node from its
         // distance to the camera, and only applies a direction penalty when lodBehindPenalty > 1 —
@@ -3816,6 +3831,9 @@ class Viewer {
             'camera.hazeColor': () => {
                 this.syncSceneFog();
             },
+            'camera.splatBudget': (value: number) => {
+                this.applySplatBudget(value);
+            },
             'camera.colorLutIntensity': () => {
                 this.renderNextFrame();
             },
@@ -3874,6 +3892,8 @@ class Viewer {
                 if (this.observer.get('camera.multisampleSupported')) {
                     this.observer.set('camera.multisample', enabled);
                 }
+                // В LOD-сплатах кнопка HD / SD задаёт соответствующий пресет бюджета сплатов.
+                this.observer.set('camera.splatBudget', this.getDefaultSplatBudgetMillions(enabled));
                 this.renderNextFrame();
             },
             'camera.mode': (mode: CameraMode) => {

@@ -568,6 +568,7 @@ class CameraPanel extends React.Component <{ observerData: ObserverData, setProp
                a.scene?.selectedCamera !== b.scene?.selectedCamera ||
                a.scene?.imageHd !== b.scene?.imageHd ||
                a.scene?.imageFilter !== b.scene?.imageFilter ||
+               a.scene?.hasGsplat !== b.scene?.hasGsplat ||
                a.camera?.mode !== b.camera?.mode ||
                a.camera?.fov !== b.camera?.fov ||
                a.camera?.tonemapping !== b.camera?.tonemapping ||
@@ -578,6 +579,7 @@ class CameraPanel extends React.Component <{ observerData: ObserverData, setProp
                a.camera?.distanceMin !== b.camera?.distanceMin ||
                a.camera?.distanceMax !== b.camera?.distanceMax ||
                a.camera?.hq !== b.camera?.hq ||
+               a.camera?.splatBudget !== b.camera?.splatBudget ||
                a.camera?.hdrExposure !== b.camera?.hdrExposure ||
                a.runtime?.hdrSource !== b.runtime?.hdrSource ||
                a.runtime?.cameraDistance !== b.runtime?.cameraDistance ||
@@ -671,6 +673,19 @@ class CameraPanel extends React.Component <{ observerData: ObserverData, setProp
                             value={props.observerData.camera.hq}
                             setProperty={(value: boolean) => props.setProperty('camera.hq', value)}
                         />
+                        {props.observerData.scene?.hasGsplat && (
+                            <span title={t('Maximum splats in streaming LOD scenes. HD / SD switches between presets; single-file PLY/SOG/SPZ scenes render in full.', lang)} style={{ display: 'contents' }}>
+                                <Slider
+                                    label={t('Splat budget (M)', lang)}
+                                    precision={2}
+                                    min={0.5}
+                                    max={6}
+                                    step={0.25}
+                                    value={props.observerData.camera.splatBudget ?? 3}
+                                    setProperty={(value: number) => props.setProperty('camera.splatBudget', value)}
+                                />
+                            </span>
+                        )}
                     </>
                 )}
             </Panel>

@@ -432,6 +432,7 @@ class SettingsService {
         o.set('camera.haze', false);
         o.set('camera.hazeDensity', 0.35);
         o.set('camera.hazeColor', { r: 0.73, g: 0.77, b: 0.82 });
+        o.set('camera.splatBudget', hq ? 3 : 1.25);
         o.set('camera.colorLutName', '');
         o.set('camera.colorLutIntensity', 1);
         o.set('camera.hq', hq);
