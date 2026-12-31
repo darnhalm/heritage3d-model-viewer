@@ -2623,7 +2623,7 @@ class Viewer {
                 onMovePin: (id, point, normal) => {
                     this.poiController?.movePoiToWorldPoint(id, point, normal);
                 },
-                onCommitShape: (kind, points, normals, color) => {
+                onCommitShape: (kind, points, normals, color, bezierNodes) => {
                     const headPos = this.camera.getPosition();
                     const last = points[Math.floor(points.length * 0.5)] ?? points[0];
                     const camView = last ? {
@@ -2631,7 +2631,7 @@ class Viewer {
                         focus: [last.x, last.y, last.z] as [number, number, number],
                         fov: 50
                     } : undefined;
-                    this.poiController?.commitShapeAsPoi(kind, points, normals, color, camView);
+                    this.poiController?.commitShapeAsPoi(kind, points, normals, color, camView, bezierNodes);
                 },
                 onUndoLast: () => {
                     this.poiController?.removeLastPoi();

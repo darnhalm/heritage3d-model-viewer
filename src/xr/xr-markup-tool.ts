@@ -10,11 +10,15 @@ import {
 
 import {
     DEFAULT_MARKUP_COLOR,
+    evaluateCubicBezier3d,
     hexToColor,
+    tessellateBezierNodes,
+    type PoiBezierNode,
     type PoiDrawTool
 } from '../poi-shape';
 import { getHandPalmDotUp, getScaledRayOrigin } from './xr-ray-utils';
 import type { WalkSurfaceProbeFn } from './xr-teleport';
+import { intersectRayWithPlane } from '../viewer/controllers/poi-bezier-editor';
 import type { LiveShapeDraft } from '../viewer/poi-shape-renderer';
 
 export type XrExistingPinHit = {
@@ -29,7 +33,13 @@ export type XrMarkupCallbacks = {
     onDraftChange: (draft: LiveShapeDraft | null) => void;
     onAddPin: (point: Vec3, normal: Vec3, color: string, layerType?: 'tour' | 'vector') => void;
     onMovePin?: (id: string, point: Vec3, normal: Vec3) => void;
-    onCommitShape: (kind: 'stroke' | 'polygon', points: Vec3[], normals: Vec3[], color: string) => void;
+    onCommitShape: (
+        kind: 'stroke' | 'polygon',
+        points: Vec3[],
+        normals: Vec3[],
+        color: string,
+        bezierNodes?: PoiBezierNode[]
+    ) => void;
     onUndoLast: () => void;
     pickExistingPin?: (
         rayOrigin: Vec3,
@@ -48,8 +58,39 @@ const tmpRayDir = new Vec3();
 const tmpRayEnd = new Vec3();
 const tmpLineA = new Vec3();
 const tmpLineB = new Vec3();
+const tmpBezP0 = new Vec3();
+const tmpBezP1 = new Vec3();
+const tmpBezP2 = new Vec3();
+const tmpBezP3 = new Vec3();
+const tmpBezPrev = new Vec3();
+const tmpBezCurr = new Vec3();
+const tmpPlaneHit = new Vec3();
+const tmpHandleVec = new Vec3();
 const tmpColor = new Color(0.94, 0.27, 0.27, 1);
 const tmpSnapColor = new Color(1, 1, 1, 1);
+const tmpHandleColor = new Color(0.96, 0.97, 1, 0.9);
+
+const roundPos3 = (v: Vec3): [number, number, number] => [
+    Number(v.x.toFixed(5)),
+    Number(v.y.toFixed(5)),
+    Number(v.z.toFixed(5))
+];
+
+const roundNorm3 = (v: Vec3): [number, number, number] => [
+    Number(v.x.toFixed(4)),
+    Number(v.y.toFixed(4)),
+    Number(v.z.toFixed(4))
+];
+
+type VrPenDragState = {
+    nodeIndex: number;
+    anchor: Vec3;
+    normal: Vec3;
+    distance: number;
+    dragged: boolean;
+    filteredHandle: Vec3;
+    lastTimeMs: number;
+};
 
 const isBtnPressed = (source: XrInputSource | null, index: number): boolean => {
     const btn = source?.gamepad?.buttons?.[index];
@@ -77,11 +118,21 @@ export class XrMarkupTool {
 
     private readonly cursorMat: StandardMaterial;
 
+    private readonly handleCp1Marker: Entity;
+
+    private readonly handleCp2Marker: Entity;
+
+    private readonly handleMat: StandardMaterial;
+
     private enabled = false;
 
     private draft: LiveShapeDraft | null = null;
 
-    private drawingStroke = false;
+    private draftNodes: PoiBezierNode[] = [];
+
+    private penDrag: VrPenDragState | null = null;
+
+    private lastSurfaceProbe: WalkSurfaceProbeFn | null = null;
 
     private draggingPinId: string | null = null;
 
@@ -95,7 +146,7 @@ export class XrMarkupTool {
 
     private wasGripHeld = false;
 
-    private lastPolygonClickMs = 0;
+    private lastVertexClickMs = 0;
 
     private lastColorHex = DEFAULT_MARKUP_COLOR;
 
@@ -127,6 +178,30 @@ export class XrMarkupTool {
         });
         this.cursorMarker.enabled = false;
         this.app.root.addChild(this.cursorMarker);
+
+        this.handleMat = new StandardMaterial();
+        this.handleMat.name = 'XrMarkupHandleMat';
+        this.handleMat.useLighting = false;
+        this.handleMat.useSkybox = false;
+        this.handleMat.useFog = false;
+        this.handleMat.diffuse = new Color(0, 0, 0);
+        this.handleMat.emissive = new Color(1, 1, 1);
+        this.handleMat.update();
+
+        const makeHandleSphere = (name: string) => {
+            const e = new Entity(name);
+            e.addComponent('render', {
+                type: 'sphere',
+                material: this.handleMat,
+                castShadows: false,
+                receiveShadows: false
+            });
+            e.enabled = false;
+            this.app.root.addChild(e);
+            return e;
+        };
+        this.handleCp1Marker = makeHandleSphere('XrMarkupHandleCp1');
+        this.handleCp2Marker = makeHandleSphere('XrMarkupHandleCp2');
     }
 
     get active(): boolean {
@@ -134,7 +209,7 @@ export class XrMarkupTool {
     }
 
     get draftPointCount(): number {
-        return this.draft ? this.draft.points.length : 0;
+        return this.draftNodes.length;
     }
 
     get tool(): PoiDrawTool {
@@ -165,9 +240,11 @@ export class XrMarkupTool {
             this.cancelDraft();
             this.clearPinDrag();
             this.cursorMarker.enabled = false;
+            this.handleCp1Marker.enabled = false;
+            this.handleCp2Marker.enabled = false;
             this.wasTriggerHeld = false;
             this.wasGripHeld = false;
-            this.drawingStroke = false;
+            this.penDrag = null;
         }
     }
 
@@ -192,40 +269,81 @@ export class XrMarkupTool {
         }
     }
 
-    finishDraft() {
-        this.lastPolygonClickMs = 0;
-        if (!this.draft) {
-            this.drawingStroke = false;
+    private syncDraftFromNodes() {
+        if (!this.draft || this.draftNodes.length === 0) {
             this.callbacks.onDraftChange(null);
             return;
         }
-        const { kind, points, normals, color } = this.draft;
+        const tess = tessellateBezierNodes(this.draftNodes, false);
+        this.draft.points = tess.points.map(p => new Vec3(p[0], p[1], p[2]));
+        this.draft.normals = tess.normals.map(n => new Vec3(n[0], n[1], n[2]));
+        this.emitDraft();
+    }
+
+    finishDraft() {
+        this.lastVertexClickMs = 0;
+        this.penDrag = null;
+        this.handleCp1Marker.enabled = false;
+        this.handleCp2Marker.enabled = false;
+        if (!this.draft || this.draftNodes.length === 0) {
+            this.draft = null;
+            this.draftNodes = [];
+            this.callbacks.onDraftChange(null);
+            return;
+        }
+        const { kind, color } = this.draft;
+        const nodes = this.draftNodes.map(n => ({
+            pos: [...n.pos] as [number, number, number],
+            normal: [...n.normal] as [number, number, number],
+            ...(n.cp1 ? { cp1: [...n.cp1] as [number, number, number] } : {}),
+            ...(n.cp2 ? { cp2: [...n.cp2] as [number, number, number] } : {})
+        }));
         this.draft = null;
-        this.drawingStroke = false;
+        this.draftNodes = [];
         this.callbacks.onDraftChange(null);
 
         const minPts = kind === 'polygon' ? 3 : 2;
-        if (points.length >= minPts) {
-            this.callbacks.onCommitShape(kind, points, normals, color);
+        if (nodes.length >= minPts) {
+            const probe = this.lastSurfaceProbe;
+            const headPos = this.cameraEntity.getPosition();
+            const drape = probe ? (worldPt: Vec3, approxNorm: Vec3) => {
+                const rayDir = worldPt.clone().sub(headPos);
+                const dist = rayDir.length();
+                if (dist > 1e-4) {
+                    rayDir.mulScalar(1 / dist);
+                    const hit = probe(headPos, rayDir, dist * 1.35);
+                    if (hit && hit.point.distance(worldPt) <= Math.max(0.25, dist * 0.12)) {
+                        return { point: hit.point, normal: hit.normal };
+                    }
+                }
+                return { point: worldPt, normal: approxNorm };
+            } : undefined;
+            const tess = tessellateBezierNodes(nodes, kind === 'polygon', drape);
+            const vecPts = tess.points.map(p => new Vec3(p[0], p[1], p[2]));
+            const vecNorms = tess.normals.map(n => new Vec3(n[0], n[1], n[2]));
+            this.callbacks.onCommitShape(kind, vecPts, vecNorms, color, nodes);
         }
     }
 
     cancelDraft() {
-        this.lastPolygonClickMs = 0;
+        this.lastVertexClickMs = 0;
+        this.penDrag = null;
         this.draft = null;
-        this.drawingStroke = false;
+        this.draftNodes = [];
+        this.handleCp1Marker.enabled = false;
+        this.handleCp2Marker.enabled = false;
         this.callbacks.onDraftChange(null);
     }
 
-    /** Remove the last vertex of an active polygon draft, or remove the most recently created POI/shape. */
+    /** Remove the last vertex of an active Bézier draft, or remove the most recently created POI/shape. */
     undo() {
-        if (this.draft && this.draft.kind === 'polygon' && this.draft.points.length > 0) {
-            this.draft.points.pop();
-            this.draft.normals.pop();
-            if (this.draft.points.length === 0) {
+        if (this.draft && this.draftNodes.length > 0) {
+            this.penDrag = null;
+            this.draftNodes.pop();
+            if (this.draftNodes.length === 0) {
                 this.cancelDraft();
             } else {
-                this.emitDraft();
+                this.syncDraftFromNodes();
             }
             return;
         }
@@ -252,7 +370,11 @@ export class XrMarkupTool {
     }
 
     private drawLiveDraftPreview(rigScale: number) {
-        if (!this.draft || this.draft.points.length === 0) return;
+        if (!this.draft || this.draftNodes.length === 0) {
+            this.handleCp1Marker.enabled = false;
+            this.handleCp2Marker.enabled = false;
+            return;
+        }
         const pts = this.draft.points;
         const norms = this.draft.normals;
         const lift = 0.008 * rigScale;
@@ -264,16 +386,64 @@ export class XrMarkupTool {
             this.app.drawLine(tmpLineA, tmpLineB, tmpColor);
         }
 
-        if (this.draft.kind === 'polygon' && this.draft.previewPoint) {
-            const lastIdx = pts.length - 1;
-            const prevNorm = this.draft.previewNormal ?? norms[lastIdx] ?? Vec3.UP;
-            tmpLineA.copy(pts[lastIdx]).addScaled(norms[lastIdx] ?? Vec3.UP, lift);
-            tmpLineB.copy(this.draft.previewPoint).addScaled(prevNorm, lift);
-            this.app.drawLine(tmpLineA, tmpLineB, tmpColor);
+        const lastNode = this.draftNodes[this.draftNodes.length - 1];
+        const headPos = this.cameraEntity.getPosition();
 
-            if (pts.length >= 2) {
+        // Draw active node Bézier handle spheres and tangent arms (only for the last placed node).
+        if (lastNode && (lastNode.cp1 || lastNode.cp2)) {
+            tmpBezP0.set(lastNode.pos[0], lastNode.pos[1], lastNode.pos[2]);
+            tmpBezP1.set(lastNode.normal[0], lastNode.normal[1], lastNode.normal[2]);
+            tmpLineA.copy(tmpBezP0).addScaled(tmpBezP1, lift);
+            const distToHead = tmpBezP0.distance(headPos);
+            const handleSize = Math.min(0.042 * rigScale, Math.max(0.011 * rigScale, distToHead * 0.0065));
+
+            if (lastNode.cp1) {
+                tmpLineB.set(lastNode.cp1[0], lastNode.cp1[1], lastNode.cp1[2]).addScaled(tmpBezP1, lift);
+                this.app.drawLine(tmpLineA, tmpLineB, tmpHandleColor);
+                this.handleCp1Marker.enabled = true;
+                this.handleCp1Marker.setPosition(tmpLineB);
+                this.handleCp1Marker.setLocalScale(handleSize, handleSize, handleSize);
+            } else {
+                this.handleCp1Marker.enabled = false;
+            }
+            if (lastNode.cp2) {
+                tmpLineB.set(lastNode.cp2[0], lastNode.cp2[1], lastNode.cp2[2]).addScaled(tmpBezP1, lift);
+                this.app.drawLine(tmpLineA, tmpLineB, tmpHandleColor);
+                this.handleCp2Marker.enabled = true;
+                this.handleCp2Marker.setPosition(tmpLineB);
+                this.handleCp2Marker.setLocalScale(handleSize, handleSize, handleSize);
+            } else {
+                this.handleCp2Marker.enabled = false;
+            }
+        } else {
+            this.handleCp1Marker.enabled = false;
+            this.handleCp2Marker.enabled = false;
+        }
+
+        // Live curved cubic Bézier rubber-band from the last node to the cursor preview point.
+        if (!this.penDrag && this.draft.previewPoint && lastNode) {
+            const prevNorm = this.draft.previewNormal ?? Vec3.UP;
+            tmpBezP0.set(lastNode.pos[0], lastNode.pos[1], lastNode.pos[2]);
+            if (lastNode.cp2) tmpBezP1.set(lastNode.cp2[0], lastNode.cp2[1], lastNode.cp2[2]);
+            else tmpBezP1.copy(tmpBezP0);
+            tmpBezP3.copy(this.draft.previewPoint);
+            tmpBezP2.copy(tmpBezP3);
+
+            const steps = lastNode.cp2 ? 12 : 1;
+            tmpBezPrev.copy(tmpBezP0).addScaled(new Vec3(lastNode.normal[0], lastNode.normal[1], lastNode.normal[2]), lift);
+            for (let s = 1; s <= steps; s++) {
+                const t = s / steps;
+                const sample = evaluateCubicBezier3d(tmpBezP0, tmpBezP1, tmpBezP2, tmpBezP3, t);
+                tmpBezCurr.copy(sample).addScaled(prevNorm, lift);
+                this.app.drawLine(tmpBezPrev, tmpBezCurr, tmpColor);
+                tmpBezPrev.copy(tmpBezCurr);
+            }
+
+            if (this.draft.kind === 'polygon' && this.draftNodes.length >= 2) {
+                const firstNode = this.draftNodes[0];
                 tmpLineA.copy(this.draft.previewPoint).addScaled(prevNorm, lift);
-                tmpLineB.copy(pts[0]).addScaled(norms[0] ?? Vec3.UP, lift);
+                tmpLineB.set(firstNode.pos[0], firstNode.pos[1], firstNode.pos[2]);
+                tmpLineB.addScaled(new Vec3(firstNode.normal[0], firstNode.normal[1], firstNode.normal[2]), lift);
                 this.app.drawLine(tmpLineA, tmpLineB, tmpSnapColor);
             }
         }
@@ -298,8 +468,11 @@ export class XrMarkupTool {
     ): boolean {
         if (this.disposed || !this.enabled) {
             this.cursorMarker.enabled = false;
+            this.handleCp1Marker.enabled = false;
+            this.handleCp2Marker.enabled = false;
             return false;
         }
+        this.lastSurfaceProbe = probeSurface;
 
         const activeTool = this.tool;
         const colorHex = this.color;
@@ -307,6 +480,7 @@ export class XrMarkupTool {
 
         if (pointingAtUi || !dominantSource) {
             this.cursorMarker.enabled = false;
+            this.penDrag = null;
             if (this.draggingPinId) {
                 if (this.draggingPinMoved) {
                     this.callbacks.onMovePin?.(this.draggingPinId, this.draggingPinPoint.clone(), this.draggingPinNormal.clone());
@@ -315,9 +489,7 @@ export class XrMarkupTool {
             } else {
                 this.callbacks.onExternalPinState?.(null, null);
             }
-            if (this.drawingStroke) {
-                this.finishDraft();
-            } else if (this.draft?.previewPoint) {
+            if (this.draft?.previewPoint) {
                 this.draft.previewPoint = undefined;
                 this.draft.previewNormal = undefined;
                 this.emitDraft();
@@ -351,10 +523,13 @@ export class XrMarkupTool {
             activeTool === 'polygon' &&
             this.draft &&
             this.draft.kind === 'polygon' &&
-            this.draft.points.length >= 3
+            this.draftNodes.length >= 3 &&
+            !this.penDrag
         ) {
+            const firstNode = this.draftNodes[0];
+            tmpBezP0.set(firstNode.pos[0], firstNode.pos[1], firstNode.pos[2]);
             const snapDist = Math.max(0.06 * rigScale, hit.distance * 0.04);
-            snappingToStart = this.draft.points[0].distance(hit.point) <= snapDist;
+            snappingToStart = tmpBezP0.distance(hit.point) <= snapDist;
         }
 
         const highlightWhite = snappingToStart || !!hoveredExistingPin || !!this.draggingPinId;
@@ -464,74 +639,134 @@ export class XrMarkupTool {
             }
         }
 
-        if (activeTool === 'stroke') {
-            if (triggerJustPressed && hit) {
-                this.draft = {
-                    kind: 'stroke',
-                    color: colorHex,
-                    points: [hit.point.clone()],
-                    normals: [hit.normal.clone()]
-                };
-                this.drawingStroke = true;
-                this.emitDraft();
-            } else if (triggerHeld && this.drawingStroke && hit && this.draft) {
-                const lastPt = this.draft.points[this.draft.points.length - 1];
-                const minStep = Math.max(0.012 * rigScale, hit.distance * 0.01);
-                if (lastPt && lastPt.distance(hit.point) >= minStep && this.draft.points.length < 400) {
-                    this.draft.points.push(hit.point.clone());
-                    this.draft.normals.push(hit.normal.clone());
-                    this.emitDraft();
-                }
-            } else if (triggerJustReleased && this.drawingStroke) {
-                this.finishDraft();
-            }
-        } else if (activeTool === 'polygon') {
-            if (this.draft && this.draft.kind === 'polygon') {
-                if (hit) {
-                    const prevPt = this.draft.previewPoint;
-                    const targetPt = snappingToStart ? this.draft.points[0] : hit.point;
-                    const moveEps = Math.max(0.002 * rigScale, hit.distance * 0.002);
-                    if (!prevPt || prevPt.distance(targetPt) >= moveEps) {
-                        this.draft.previewPoint = targetPt.clone();
-                        this.draft.previewNormal = (snappingToStart ? this.draft.normals[0] : hit.normal).clone();
-                        this.emitDraft();
+        if (activeTool === 'stroke' || activeTool === 'polygon') {
+            const shapeKind: 'stroke' | 'polygon' = activeTool;
+            const minPts = shapeKind === 'polygon' ? 3 : 2;
+
+            // Update active Click-Drag Bézier handle pull with adaptive One-Euro-style tremor filter.
+            if (this.penDrag) {
+                if (triggerHeld && this.draft && this.draftNodes[this.penDrag.nodeIndex]) {
+                    const planeHit = intersectRayWithPlane(
+                        tmpRayOrigin,
+                        tmpRayDir,
+                        this.penDrag.anchor,
+                        this.penDrag.normal
+                    );
+                    if (planeHit) {
+                        tmpPlaneHit.copy(planeHit);
+                        const nowMs = performance.now();
+                        const dtSec = Math.max(0.004, Math.min(0.1, (nowMs - this.penDrag.lastTimeMs) / 1000));
+                        this.penDrag.lastTimeMs = nowMs;
+
+                        // Adaptive smoothing: strong damping when hand is slow (kills VR laser tremor),
+                        // crisp response when intentionally sweeping out a curve handle.
+                        const rawDelta = tmpPlaneHit.distance(this.penDrag.filteredHandle);
+                        const speedPerSec = rawDelta / (dtSec * Math.max(0.05, rigScale));
+                        const alpha = Math.max(0.14, Math.min(0.72, 0.14 + speedPerSec * 0.32));
+                        this.penDrag.filteredHandle.lerp(this.penDrag.filteredHandle, tmpPlaneHit, alpha);
+
+                        tmpHandleVec.sub2(this.penDrag.filteredHandle, this.penDrag.anchor);
+                        const handleLen = tmpHandleVec.length();
+                        const deadzone = Math.max(0.028 * rigScale, this.penDrag.distance * 0.018);
+                        if (this.penDrag.dragged || handleLen >= deadzone) {
+                            this.penDrag.dragged = true;
+                            const maxLen = Math.max(1.5 * rigScale, this.penDrag.distance * 0.45);
+                            if (handleLen > maxLen && handleLen > 1e-6) {
+                                tmpHandleVec.mulScalar(maxLen / handleLen);
+                            }
+                            const node = this.draftNodes[this.penDrag.nodeIndex];
+                            const cp2Vec = this.penDrag.anchor.clone().add(tmpHandleVec);
+                            const cp1Vec = this.penDrag.anchor.clone().sub(tmpHandleVec);
+                            node.cp2 = roundPos3(cp2Vec);
+                            node.cp1 = roundPos3(cp1Vec);
+                            this.syncDraftFromNodes();
+                        }
                     }
-                } else if (this.draft.previewPoint) {
-                    this.draft.previewPoint = undefined;
-                    this.draft.previewNormal = undefined;
-                    this.emitDraft();
-                }
-            }
-
-            if (triggerJustPressed && hit) {
-                const nowMs = performance.now();
-                const isDoubleTap = this.lastPolygonClickMs > 0 && (nowMs - this.lastPolygonClickMs) <= 460;
-
-                if (!this.draft || this.draft.kind !== 'polygon') {
-                    this.draft = {
-                        kind: 'polygon',
-                        color: colorHex,
-                        points: [hit.point.clone()],
-                        normals: [hit.normal.clone()],
-                        previewPoint: hit.point.clone(),
-                        previewNormal: hit.normal.clone()
-                    };
-                    this.lastPolygonClickMs = nowMs;
-                    this.emitDraft();
-                } else if (snappingToStart || (isDoubleTap && this.draft.points.length >= 3)) {
-                    this.finishDraft();
                 } else {
-                    const lastPt = this.draft.points[this.draft.points.length - 1];
-                    const minVertexStep = Math.max(0.008 * rigScale, hit.distance * 0.004);
-                    if (!lastPt || lastPt.distance(hit.point) >= minVertexStep) {
-                        this.draft.points.push(hit.point.clone());
-                        this.draft.normals.push(hit.normal.clone());
+                    this.penDrag = null;
+                }
+            } else {
+                // Live hover preview point for the next Bézier segment.
+                if (this.draft && this.draft.kind === shapeKind) {
+                    if (hit) {
+                        const prevPt = this.draft.previewPoint;
+                        const firstNode = this.draftNodes[0];
+                        const targetPt = (snappingToStart && firstNode) ?
+                            new Vec3(firstNode.pos[0], firstNode.pos[1], firstNode.pos[2]) :
+                            hit.point;
+                        const targetNorm = (snappingToStart && firstNode) ?
+                            new Vec3(firstNode.normal[0], firstNode.normal[1], firstNode.normal[2]) :
+                            hit.normal;
+                        const moveEps = Math.max(0.002 * rigScale, hit.distance * 0.002);
+                        if (!prevPt || prevPt.distance(targetPt) >= moveEps) {
+                            this.draft.previewPoint = targetPt.clone();
+                            this.draft.previewNormal = targetNorm.clone();
+                            this.emitDraft();
+                        }
+                    } else if (this.draft.previewPoint) {
+                        this.draft.previewPoint = undefined;
+                        this.draft.previewNormal = undefined;
                         this.emitDraft();
                     }
-                    this.lastPolygonClickMs = nowMs;
                 }
-            } else if (gripJustPressed && this.draft && this.draft.kind === 'polygon' && this.draft.points.length >= 3) {
-                this.finishDraft();
+
+                if (triggerJustPressed && hit) {
+                    const nowMs = performance.now();
+                    const isDoubleTap = this.lastVertexClickMs > 0 && (nowMs - this.lastVertexClickMs) <= 440;
+
+                    if (!this.draft || this.draft.kind !== shapeKind) {
+                        const firstNode: PoiBezierNode = {
+                            pos: roundPos3(hit.point),
+                            normal: roundNorm3(hit.normal)
+                        };
+                        this.draftNodes = [firstNode];
+                        this.draft = {
+                            kind: shapeKind,
+                            color: colorHex,
+                            points: [hit.point.clone()],
+                            normals: [hit.normal.clone()],
+                            previewPoint: hit.point.clone(),
+                            previewNormal: hit.normal.clone()
+                        };
+                        this.penDrag = {
+                            nodeIndex: 0,
+                            anchor: hit.point.clone(),
+                            normal: hit.normal.clone(),
+                            distance: hit.distance,
+                            dragged: false,
+                            filteredHandle: hit.point.clone(),
+                            lastTimeMs: nowMs
+                        };
+                        this.lastVertexClickMs = nowMs;
+                        this.emitDraft();
+                    } else if (snappingToStart || (isDoubleTap && this.draftNodes.length >= minPts)) {
+                        this.finishDraft();
+                    } else {
+                        const lastNode = this.draftNodes[this.draftNodes.length - 1];
+                        tmpBezP0.set(lastNode.pos[0], lastNode.pos[1], lastNode.pos[2]);
+                        const minVertexStep = Math.max(0.008 * rigScale, hit.distance * 0.004);
+                        if (tmpBezP0.distance(hit.point) >= minVertexStep && this.draftNodes.length < 160) {
+                            const nextNode: PoiBezierNode = {
+                                pos: roundPos3(hit.point),
+                                normal: roundNorm3(hit.normal)
+                            };
+                            this.draftNodes.push(nextNode);
+                            this.penDrag = {
+                                nodeIndex: this.draftNodes.length - 1,
+                                anchor: hit.point.clone(),
+                                normal: hit.normal.clone(),
+                                distance: hit.distance,
+                                dragged: false,
+                                filteredHandle: hit.point.clone(),
+                                lastTimeMs: nowMs
+                            };
+                            this.syncDraftFromNodes();
+                        }
+                        this.lastVertexClickMs = nowMs;
+                    }
+                } else if (gripJustPressed && this.draft && this.draft.kind === shapeKind && this.draftNodes.length >= minPts) {
+                    this.finishDraft();
+                }
             }
         }
 
@@ -548,5 +783,8 @@ export class XrMarkupTool {
         this.disposed = true;
         this.cursorMarker.destroy();
         this.cursorMat.destroy();
+        this.handleCp1Marker.destroy();
+        this.handleCp2Marker.destroy();
+        this.handleMat.destroy();
     }
 }

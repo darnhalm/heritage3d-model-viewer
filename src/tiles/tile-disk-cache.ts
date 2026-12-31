@@ -120,6 +120,10 @@ export class DiskCachedTileResourceProvider implements TileResourceProvider {
 
     private metaFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
+    private writeChain: Promise<void> = Promise.resolve();
+
+    private pendingWriteThroughs = 0;
+
     private closed = false;
 
     constructor(inner: TileResourceProvider | undefined, datasetKey: string) {
@@ -248,13 +252,23 @@ export class DiskCachedTileResourceProvider implements TileResourceProvider {
     }
 
     /**
+     * Check whether a resolved tile URI is eligible for persistent flash disk caching.
+     *
+     * @param resolvedUrl - Resolved tile resource URL.
+     * @returns True if Cache Storage is available and the URL matches a cacheable tile asset.
+     */
+    isCacheable(resolvedUrl: string): boolean {
+        return this.available && isCacheableTileUrl(resolvedUrl, this.rootTilesetUrl);
+    }
+
+    /**
      * Synchronous O(1) check whether a resolved tile URI is already cached on disk.
      *
      * @param resolvedUrl - Resolved tile resource URL.
      * @returns True if the entry is present in the open disk cache index.
      */
     hasCached(resolvedUrl: string): boolean {
-        if (!this.available || !isCacheableTileUrl(resolvedUrl, this.rootTilesetUrl)) return false;
+        if (!this.isCacheable(resolvedUrl)) return false;
         return this.knownKeys.has(toCacheRequestUrl(resolvedUrl));
     }
 
@@ -293,35 +307,53 @@ export class DiskCachedTileResourceProvider implements TileResourceProvider {
         }
     }
 
-    private async storeBytes(reqUrl: string, buffer: ArrayBuffer, contentType: string | null) {
-        if (!this.available || this.closed || this.quotaExhausted) return;
-        if (buffer.byteLength <= 0 || buffer.byteLength > MAX_SINGLE_ENTRY_BYTES) return;
+    private enqueueDiskWrite<T>(task: () => Promise<T>): Promise<T> {
+        const next = this.writeChain.then(task, task);
+        this.writeChain = next.then((): void => undefined, (): void => undefined);
+        return next;
+    }
+
+    private async storeBytes(reqUrl: string, buffer: ArrayBuffer, contentType: string | null): Promise<boolean> {
+        if (!this.available || this.closed || this.quotaExhausted) return false;
+        if (buffer.byteLength <= 0 || buffer.byteLength > MAX_SINGLE_ENTRY_BYTES) return false;
+        if (this.knownKeys.has(reqUrl)) return true;
         if (this.storedBytes + buffer.byteLength > this.budgetBytes) {
             await this.refreshBudget();
             if (this.storedBytes + buffer.byteLength > this.budgetBytes) {
                 this.quotaExhausted = true;
-                return;
+                return false;
             }
         }
         const cache = await this.ensureOpen();
-        if (!cache || this.closed) return;
-        try {
+        if (!cache || this.closed) return false;
+        return this.enqueueDiskWrite(async () => {
+            if (this.closed || this.quotaExhausted) return false;
+            if (this.knownKeys.has(reqUrl)) return true;
             const headers: Record<string, string> = {
                 'Content-Type': contentType || 'application/octet-stream',
                 [DISK_CACHE_HEADER]: 'disk'
             };
-            const alreadyHad = this.knownKeys.has(reqUrl);
-            await cache.put(reqUrl, new Response(buffer, { status: 200, headers }));
-            if (!alreadyHad) {
+            let putTimer: ReturnType<typeof setTimeout> | null = null;
+            try {
+                await Promise.race([
+                    cache.put(reqUrl, new Response(buffer, { status: 200, headers })),
+                    new Promise<never>((_, reject) => {
+                        putTimer = setTimeout(() => reject(new Error('CacheStorage put timeout')), 10000);
+                    })
+                ]);
                 this.knownKeys.add(reqUrl);
                 this.storedBytes += buffer.byteLength;
+                this.scheduleMetaFlush();
+                return true;
+            } catch (err) {
+                if (err instanceof DOMException && err.name === 'QuotaExceededError') {
+                    this.quotaExhausted = true;
+                }
+                return false;
+            } finally {
+                if (putTimer !== null) clearTimeout(putTimer);
             }
-            this.scheduleMetaFlush();
-        } catch (err) {
-            if (err instanceof DOMException && err.name === 'QuotaExceededError') {
-                this.quotaExhausted = true;
-            }
-        }
+        });
     }
 
     resolve(uri: string, baseUrl: string): string {
@@ -357,9 +389,15 @@ export class DiskCachedTileResourceProvider implements TileResourceProvider {
         const buf = await upstream.arrayBuffer();
         init?.signal?.throwIfAborted();
 
-        // Persist asynchronously to flash storage without blocking GPU decoding.
-        const copyForDisk = buf.slice(0);
-        this.storeBytes(reqUrl, copyForDisk, contentType).catch(() => {});
+        // Persist asynchronously to flash storage without blocking GPU decoding, capping
+        // concurrent background copies so Quest 3 Chromium Simple Cache never backlogs.
+        if (this.pendingWriteThroughs < 8) {
+            const copyForDisk = buf.slice(0);
+            this.pendingWriteThroughs++;
+            this.storeBytes(reqUrl, copyForDisk, contentType).catch(() => {}).finally(() => {
+                this.pendingWriteThroughs = Math.max(0, this.pendingWriteThroughs - 1);
+            });
+        }
 
         return new Response(buf, {
             status: upstream.status,
@@ -410,8 +448,11 @@ export class DiskCachedTileResourceProvider implements TileResourceProvider {
         }
         const contentType = upstream.headers.get('content-type');
         signal?.throwIfAborted();
-        await this.storeBytes(reqUrl, buf, contentType);
-        return buf.byteLength;
+        const stored = await this.storeBytes(reqUrl, buf, contentType);
+        if (!stored && !this.quotaExhausted && !this.closed) {
+            throw new Error(`Disk cache write failed for ${url}`);
+        }
+        return stored ? buf.byteLength : 0;
     }
 
     async close(): Promise<void> {

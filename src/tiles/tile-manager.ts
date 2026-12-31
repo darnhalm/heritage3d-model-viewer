@@ -744,6 +744,8 @@ export class TileManager {
 
     private readonly preloadZoneDiskRetries = new Map<string, number>();
 
+    private readonly preloadZoneDiskRetryAfter = new Map<string, number>();
+
     private preloadZoneDiskAbort: AbortController | null = null;
 
     /** Одноразовый таймер пробуждения для троттлинга предзагрузки и бэкоффа ретраев при `autoRender === false`. */
@@ -3230,10 +3232,13 @@ export class TileManager {
      * @returns One covered support LOD, or visible meshes while regional support is unavailable.
      */
     getWalkMeshInstances(): MeshInstance[] {
-        if (!this.walkingActive || !this.root.enabled || this.walking.support.size === 0) return this.getVisibleMeshInstances();
-        // Use one regional coverage LOD, avoiding overlapping cached/visual ancestors.
-        const meshes = new Set<MeshInstance>();
-        this.walking.support.forEach(tile => this.getTileMeshInstances(tile).forEach(mesh => meshes.add(mesh)));
+        // Always include currently visible tile meshes so VR trigger teleport, ruler, and markup
+        // hit floors/walls across the entire room in interior mode, plus off-screen underfoot
+        // support tiles so floor gravity never falls through when looking straight up.
+        const meshes = new Set<MeshInstance>(this.getVisibleMeshInstances());
+        if (this.walkingActive && this.root.enabled && this.walking.support.size > 0) {
+            this.walking.support.forEach(tile => this.getTileMeshInstances(tile).forEach(mesh => meshes.add(mesh)));
+        }
         return [...meshes];
     }
 
@@ -3305,6 +3310,7 @@ export class TileManager {
         this.preloadZoneDiskInFlight.clear();
         this.preloadZoneDiskFailed.clear();
         this.preloadZoneDiskRetries.clear();
+        this.preloadZoneDiskRetryAfter.clear();
         if (this.preloadZone && this.preloadZonePhase !== 'ram') {
             this.preloadZonePhase = 'ram';
             this.preloadZoneDone = false;
@@ -3370,6 +3376,7 @@ export class TileManager {
             this.preloadZoneDiskInFlight.clear();
             this.preloadZoneDiskFailed.clear();
             this.preloadZoneDiskRetries.clear();
+            this.preloadZoneDiskRetryAfter.clear();
             this.preloadZonePhase = 'ram';
             this.preloadZoneCompletedDepth = 0;
             this.preloadZoneDone = false;
@@ -3407,6 +3414,7 @@ export class TileManager {
         this.preloadZoneDiskInFlight.clear();
         this.preloadZoneDiskFailed.clear();
         this.preloadZoneDiskRetries.clear();
+        this.preloadZoneDiskRetryAfter.clear();
         this.preloadZonePhase = 'ram';
         this.preloadZoneCompletedDepth = 0;
         this.preloadZoneDone = false;
@@ -3461,14 +3469,27 @@ export class TileManager {
 
     private launchDiskPrefetch(uri: string) {
         if (!this.diskCache || this.preloadZoneDiskInFlight.has(uri) || this.preloadZoneDiskFailed.has(uri)) return;
+        const retryAt = this.preloadZoneDiskRetryAfter.get(uri);
+        if (retryAt !== undefined) {
+            const rem = retryAt - performance.now();
+            if (rem > 0) {
+                this.scheduleWakeup(rem + 20);
+                return;
+            }
+            this.preloadZoneDiskRetryAfter.delete(uri);
+        }
         const abort = this.preloadZoneDiskAbort ?? (this.preloadZoneDiskAbort = new AbortController());
         const signal = abort.signal;
         this.preloadZoneDiskInFlight.add(uri);
         const started = performance.now();
         this.diskCache.prefetchToDisk(uri, signal).then((fetchedBytes) => {
             this.preloadZoneDiskRetries.delete(uri);
+            this.preloadZoneDiskRetryAfter.delete(uri);
             if (fetchedBytes > 0) {
                 this.recordNetworkSample(fetchedBytes, started, performance.now());
+            } else if (this.diskCache && !this.diskCache.hasCached(uri) && !this.diskCache.getStats().quotaExhausted) {
+                // Non-cacheable or empty entry: mark failed so Phase B never stalls forever on it.
+                this.preloadZoneDiskFailed.add(uri);
             }
         }).catch((err) => {
             if (!(err instanceof DOMException && err.name === 'AbortError')) {
@@ -3476,8 +3497,11 @@ export class TileManager {
                 this.preloadZoneDiskRetries.set(uri, attempt);
                 if (attempt > MAX_TILE_RETRIES) {
                     this.preloadZoneDiskFailed.add(uri);
+                    this.preloadZoneDiskRetryAfter.delete(uri);
                 } else {
-                    this.scheduleWakeup(TILE_RETRY_DELAYS_MS[Math.min(attempt - 1, TILE_RETRY_DELAYS_MS.length - 1)]);
+                    const delayMs = TILE_RETRY_DELAYS_MS[Math.min(attempt - 1, TILE_RETRY_DELAYS_MS.length - 1)];
+                    this.preloadZoneDiskRetryAfter.set(uri, performance.now() + delayMs);
+                    this.scheduleWakeup(delayMs + 20);
                 }
             }
         }).finally(() => {
@@ -3582,6 +3606,7 @@ export class TileManager {
                     if (hi > zoneMaxY) zoneMaxY = hi;
                 }
                 if (tile.externalTilesetUri && !tile.externalRoot) {
+                    if (tile.state === TILE_FAILED) return;
                     metaPending++;
                     if (tile.state === TILE_UNLOADED && issuedMeta < maxNewMeta) {
                         tile.error = Math.max(tile.error, 20);
@@ -3744,21 +3769,30 @@ export class TileManager {
             const diskTargets = this.preloadZoneDiskTargets;
             let diskReady = 0;
             let diskUnfinished = 0;
-            const maxDiskInFlight = eyesBusy ? 1 : 3;
+            const maxDiskInFlight = eyesBusy ? 1 : 2;
+            const nowMs = performance.now();
+            let earliestRetryMs = Number.POSITIVE_INFINITY;
             for (let i = 0; i < diskTargets.length; i++) {
                 const tile = diskTargets[i];
                 let missingDisk = false;
                 for (let u = 0; u < tile.contentUris.length; u++) {
                     const uri = tile.contentUris[u];
+                    if (!this.diskCache.isCacheable(uri)) continue;
                     if (!this.diskCache.hasCached(uri) && !this.preloadZoneDiskFailed.has(uri)) {
                         missingDisk = true;
-                        if (this.preloadZoneDiskInFlight.size < maxDiskInFlight) {
+                        const retryAt = this.preloadZoneDiskRetryAfter.get(uri);
+                        if (retryAt !== undefined && retryAt > nowMs) {
+                            if (retryAt < earliestRetryMs) earliestRetryMs = retryAt;
+                        } else if (this.preloadZoneDiskInFlight.size < maxDiskInFlight) {
                             this.launchDiskPrefetch(uri);
                         }
                     }
                 }
                 if (!missingDisk) diskReady++;
                 else diskUnfinished++;
+            }
+            if (diskUnfinished > 0 && this.preloadZoneDiskInFlight.size === 0 && Number.isFinite(earliestRetryMs)) {
+                this.scheduleWakeup(earliestRetryMs - nowMs + 25);
             }
             this.preloadZoneCompletedDepth = this.preloadZoneDiskDepth;
             this.preloadZoneReady = diskReady;
@@ -4845,6 +4879,7 @@ export class TileManager {
         this.preloadZoneDiskInFlight.clear();
         this.preloadZoneDiskFailed.clear();
         this.preloadZoneDiskRetries.clear();
+        this.preloadZoneDiskRetryAfter.clear();
         this.preloadZoneReadyAncestors.clear();
         if (this.disposed) return;
         this.disposed = true;

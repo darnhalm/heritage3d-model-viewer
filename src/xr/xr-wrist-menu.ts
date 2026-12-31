@@ -2240,13 +2240,16 @@ export class XrWristMenu {
                 }
                 dy += swatchSize + 12;
 
-                // Row 3: Action buttons (Undo + Finish Polygon / Turn Off).
+                // Row 3: Action buttons (Undo + Finish Line/Polygon / Turn Off).
                 const actH = 44;
-                const undoLabel = s.markupTool === 'polygon' && s.markupDraftCount > 0 ?
-                    tr('Убрать вершину', 'Undo Vertex', '撤销顶点') :
+                const isBezierTool = s.markupTool === 'stroke' || s.markupTool === 'polygon';
+                const minFinishPts = s.markupTool === 'polygon' ? 3 : 2;
+                const canFinishDraft = isBezierTool && s.markupDraftCount >= minFinishPts;
+                const undoLabel = isBezierTool && s.markupDraftCount > 0 ?
+                    tr('Убрать узел', 'Undo Node', '撤销节点') :
                     tr('Отменить последн.', 'Undo Last', '撤销上一步');
 
-                if (s.markupTool === 'polygon' && s.markupDraftCount >= 3) {
+                if (canFinishDraft) {
                     const finishW = (innerW - 10) * 0.52;
                     const undoW = innerW - finishW - 10;
                     const finishHovered = this.hoveredId === 'mk-finish';
@@ -2257,8 +2260,11 @@ export class XrWristMenu {
                     ctx.fillStyle = '#ffffff';
                     ctx.textAlign = 'center';
                     ctx.textBaseline = 'middle';
+                    const finishText = s.markupTool === 'polygon' ?
+                        `${tr('Замкнуть полигон', 'Close Polygon', '闭合多边形')} (${s.markupDraftCount})` :
+                        `${tr('Завершить линию', 'Finish Line', '完成线条')} (${s.markupDraftCount})`;
                     ctx.fillText(
-                        `${tr('Замкнуть полигон', 'Close Polygon', '闭合多边形')} (${s.markupDraftCount})`,
+                        finishText,
                         innerX + finishW * 0.5,
                         dy + actH * 0.5
                     );
@@ -2311,9 +2317,9 @@ export class XrWristMenu {
                 // Compact context hint.
                 let primaryHint: string;
                 if (s.markupTool === 'stroke') {
-                    primaryHint = tr('Зажмите курок / щипок и ведите по модели', 'Hold trigger / pinch and drag along surface', '按住扳机或捏合并沿表面拖动绘制');
+                    primaryHint = tr('Клик — угол · Зажать и тянуть — Безье · Двойной клик / Grip — готово', 'Click corner · Hold & drag Bézier · Double-click / Grip to finish', '点击尖角 · 按住拖动贝塞尔 · 双击/侧键完成');
                 } else if (s.markupTool === 'polygon') {
-                    primaryHint = tr('Кликайте вершины · Двойной клик / щипок — замкнуть', 'Click vertices · Double-click / pinch to close', '依次点击顶点 · 双击或双捏合闭合');
+                    primaryHint = tr('Клик — угол · Зажать и тянуть — Безье · 1-я точка / Grip — замкнуть', 'Click corner · Hold & drag Bézier · 1st node / Grip to close', '点击尖角 · 按住拖动贝塞尔 · 首点/侧键闭合');
                 } else if (s.markupTool === 'point') {
                     primaryHint = tr('Курок / щипок — точка · Зажать на точке — перенести', 'Trigger / pinch to place · Hold on dot to drag', '扳机/捏合放置 · 按住已有点可拖动调整');
                 } else {
@@ -3568,8 +3574,10 @@ export class XrWristMenu {
         }
         y += 26;
 
-        // Section 3: Conditional Polygon finish bar + Undo + Counter.
-        if (s.markupTool === 'polygon' && s.markupDraftCount >= 3) {
+        // Section 3: Conditional Line/Polygon finish bar + Undo + Counter.
+        const dockBezierTool = s.markupTool === 'stroke' || s.markupTool === 'polygon';
+        const dockMinPts = s.markupTool === 'polygon' ? 3 : 2;
+        if (dockBezierTool && s.markupDraftCount >= dockMinPts) {
             const finishId = 'md-finish';
             const finishHovered = this.markupHoveredId === finishId;
             drawRoundedRect(ctx, padX, y, innerW, 44, 12);
@@ -3579,8 +3587,11 @@ export class XrWristMenu {
             ctx.fillStyle = '#ffffff';
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
+            const dockFinishText = s.markupTool === 'polygon' ?
+                `${tr('Замкнуть полигон', 'Close Polygon', '闭合多边形')} (${s.markupDraftCount})` :
+                `${tr('Завершить линию', 'Finish Line', '完成线条')} (${s.markupDraftCount})`;
             ctx.fillText(
-                `${tr('Замкнуть полигон', 'Close Polygon', '闭合多边形')} (${s.markupDraftCount})`,
+                dockFinishText,
                 padX + innerW * 0.5,
                 y + 22
             );
@@ -3593,7 +3604,7 @@ export class XrWristMenu {
                 onClick: () => this.opts.onFinishMarkup()
             });
             y += 52;
-        } else if (s.markupTool === 'polygon' && s.markupDraftCount > 0) {
+        } else if (dockBezierTool && s.markupDraftCount > 0) {
             drawRoundedRect(ctx, padX, y, innerW, 40, 12);
             ctx.fillStyle = BG_CARD;
             ctx.fill();
@@ -3601,8 +3612,11 @@ export class XrWristMenu {
             ctx.fillStyle = TEXT_SECONDARY;
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
+            const minLabel = s.markupTool === 'polygon' ?
+                tr('нужно от 3', 'need 3+', '至少需要 3 点') :
+                tr('нужно от 2', 'need 2+', '至少需要 2 点');
             ctx.fillText(
-                `${tr('Вершин', 'Vertices', '顶点数')}: ${s.markupDraftCount} · ${tr('нужно от 3', 'need 3+', '至少需要 3 点')}`,
+                `${tr('Узлов', 'Nodes', '节点数')}: ${s.markupDraftCount} · ${minLabel}`,
                 padX + innerW * 0.5,
                 y + 20
             );
@@ -3622,8 +3636,8 @@ export class XrWristMenu {
         ctx.fillStyle = TEXT_PRIMARY;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        const undoLabel = s.markupTool === 'polygon' && s.markupDraftCount > 0 ?
-            tr('Убрать вершину', 'Undo Vertex', '撤销顶点') :
+        const undoLabel = dockBezierTool && s.markupDraftCount > 0 ?
+            tr('Убрать узел', 'Undo Node', '撤销节点') :
             tr('Отменить последн.', 'Undo Last', '撤销上一步');
         ctx.fillText(undoLabel, padX + undoW * 0.5, y + 22);
         this.markupHitboxes.push({
