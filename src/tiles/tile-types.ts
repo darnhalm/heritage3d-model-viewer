@@ -147,6 +147,15 @@ export type Tile = {
     walkPriority?: 'support' | 'prefetch';
     /** Токен отмены текущей загрузки контента. */
     loadToken: { cancelled: boolean; controller?: AbortController } | null;
+    /** Сколько раз повторялась загрузка этого тайла после временных сетевых сбоев. */
+    retryCount?: number;
+    /** Временная метка (`performance.now()`), до которой повторная попытка отложена. */
+    retryAfterMs?: number;
+    /**
+     * Измеренная фактическая плотность текселей тайла (текселей на единицу сцены),
+     * вычисляется один раз при `attachContent` для VR PPD-ограничителя.
+     */
+    texelDensity?: number;
 
     /**
      * Узел неявного дерева, за которым стоит ещё не загруженное поддерево масок.

@@ -21,6 +21,51 @@ import { readBounded } from '../loaders/bounded-response';
 
 const H3DR_MAGIC = 0x48443348; // 'H3DH'
 const H3DR_HEADER_BYTES = 48;
+export const TILE_FETCH_TIMEOUT_MS = 15000;
+
+/**
+ * Create an AbortSignal that aborts either when the parent signal fires or when `timeoutMs`
+ * elapses, preventing silent TCP/HTTP2 stalls from holding tile queue slots indefinitely.
+ *
+ * @param parent - Optional upstream cancellation signal.
+ * @param timeoutMs - Maximum wait duration in milliseconds.
+ * @returns Combined signal and a cleanup callback that clears the timer and listener.
+ */
+export function createTimeoutSignal(
+    parent: AbortSignal | undefined,
+    timeoutMs: number
+): { signal: AbortSignal; cleanup: () => void } {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const onParentAbort = () => {
+        if (timer !== null) {
+            clearTimeout(timer);
+            timer = null;
+        }
+        controller.abort(parent?.reason);
+    };
+    if (parent) {
+        if (parent.aborted) {
+            controller.abort(parent.reason);
+            return { signal: controller.signal, cleanup: () => {} };
+        }
+        parent.addEventListener('abort', onParentAbort, { once: true });
+    }
+    timer = setTimeout(() => {
+        timer = null;
+        controller.abort(new Error(`Tile fetch timeout after ${timeoutMs}ms`));
+    }, timeoutMs);
+    return {
+        signal: controller.signal,
+        cleanup: () => {
+            if (timer !== null) {
+                clearTimeout(timer);
+                timer = null;
+            }
+            parent?.removeEventListener('abort', onParentAbort);
+        }
+    };
+}
 
 /** Результат загрузки контента тайла. */
 export type TileContentResult = {
@@ -299,12 +344,20 @@ export async function loadTileContent(
 
     try {
         const completed = await Promise.allSettled(uris.map(async (uri) => {
-            const response = await provider.fetch(uri, { signal: token.controller?.signal });
-            if (!response.ok) {
-                throw new Error(`HTTP ${response.status} на ${uri}`);
+            const timeout = createTimeoutSignal(token.controller?.signal, TILE_FETCH_TIMEOUT_MS);
+            let response: Response;
+            let buffer: ArrayBuffer;
+            try {
+                response = await provider.fetch(uri, { signal: timeout.signal });
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status} на ${uri}`);
+                }
+                buffer = await readBounded(response, 1024 * 1024 * 1024);
+                timeout.signal.throwIfAborted();
+            } finally {
+                timeout.cleanup();
             }
             const fromDisk = response.headers.get(DISK_CACHE_HEADER) === 'disk';
-            let buffer = await readBounded(response, 1024 * 1024 * 1024);
             token.controller?.signal.throwIfAborted();
             const bytes = buffer.byteLength;
 

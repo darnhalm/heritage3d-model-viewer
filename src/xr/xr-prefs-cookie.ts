@@ -29,6 +29,7 @@ type SerializedXrPrefs = {
     ho?: number;
     hg?: number;
     lf?: number;
+    td?: number;
     mp?: number;
     sp?: number;
     dh?: string;
@@ -146,6 +147,9 @@ export const loadXrPrefsCookie = (observer: Observer): XrExtraPrefs => {
         if (parsed.lf === 0 || parsed.lf === 1) {
             observer.set('xr.lodFade', parsed.lf === 1);
         }
+        if (parsed.td === 0 || parsed.td === 1) {
+            observer.set('xr.texelDensityCap', parsed.td === 1);
+        }
         if (parsed.sp === 0 || parsed.sp === 1) {
             observer.set('xr.showPois', parsed.sp === 1);
         }
@@ -195,6 +199,7 @@ export const saveXrPrefsCookie = (observer: Observer, extra: XrExtraPrefs) => {
             ho: Number(clamp(extra.heightOffset, -0.8, 2.0).toFixed(1)),
             hg: observer.get('xr.handGestures') !== false ? 1 : 0,
             lf: observer.get('xr.lodFade') !== false ? 1 : 0,
+            td: observer.get('xr.texelDensityCap') === true ? 1 : 0,
             mp: extra.mapEnabled ? 1 : 0,
             sp: observer.get('xr.showPois') !== false ? 1 : 0,
             dh: observer.get('xr.dominantHand') === 'left' ? 'left' : 'right',

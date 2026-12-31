@@ -426,7 +426,9 @@ export interface ObserverData {
         snapAngle: number,
         moveSpeed: number,
         turnSpeed: number,
-        handGestures?: boolean
+        handGestures?: boolean,
+        /** Экспериментальный VR-лимит LOD по фактическому Texel Density / PPD шлема. */
+        texelDensityCap?: boolean
     },
     poi: {
         enabled: boolean,

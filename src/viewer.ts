@@ -12667,6 +12667,7 @@ class Viewer {
             this.observer.set('xr.preloadZoneStatus', '');
         }
         this.tileManager?.setLodFadeEnabled(xrActive && this.observer.get('xr.lodFade') !== false);
+        this.tileManager?.setVrTexelDensityCap(xrActive && this.observer.get('xr.texelDensityCap') === true);
         this.tileManager?.setDynamicSseMode(xrActive ? 'vr' : (this.cameraControls.mode === 'walk' ? 'walk' : 'off'));
         this.tileManager?.update(interior ? {
             metersPerSceneUnit,

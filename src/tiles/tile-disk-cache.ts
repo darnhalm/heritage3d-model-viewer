@@ -386,12 +386,29 @@ export class DiskCachedTileResourceProvider implements TileResourceProvider {
         if (!cache || this.closed) return 0;
         if (this.knownKeys.has(reqUrl)) return 0;
 
-        const upstream = await this.inner.fetch(url, { signal });
-        if (!upstream.ok) {
-            throw new Error(`HTTP ${upstream.status} on ${url}`);
+        const timeoutController = new AbortController();
+        const onAbort = () => timeoutController.abort(signal?.reason);
+        if (signal) {
+            if (signal.aborted) return 0;
+            signal.addEventListener('abort', onAbort, { once: true });
+        }
+        const timer = setTimeout(() => {
+            timeoutController.abort(new Error(`Disk prefetch timeout on ${url}`));
+        }, 15000);
+        let upstream: Response;
+        let buf: ArrayBuffer;
+        try {
+            upstream = await this.inner.fetch(url, { signal: timeoutController.signal });
+            if (!upstream.ok) {
+                throw new Error(`HTTP ${upstream.status} on ${url}`);
+            }
+            buf = await upstream.arrayBuffer();
+            timeoutController.signal.throwIfAborted();
+        } finally {
+            clearTimeout(timer);
+            signal?.removeEventListener('abort', onAbort);
         }
         const contentType = upstream.headers.get('content-type');
-        const buf = await upstream.arrayBuffer();
         signal?.throwIfAborted();
         await this.storeBytes(reqUrl, buf, contentType);
         return buf.byteLength;

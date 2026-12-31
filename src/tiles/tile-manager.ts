@@ -30,7 +30,10 @@ import type { SourceFrame } from '../embed-scene-view';
 import { lodColorAbgr } from '../lod-palette';
 import { expandSubtree, loadSubtreeAt, readImplicitTiling } from './implicit-tiling';
 import { readOrthoProfile, readOrthoRasterDetails, type OrthoProfile, type OrthoRasterDetails } from './ortho-profile';
-import { destroyTileContent, gltfUpAxisTransform, loadTileContent, type TileContentResult } from './tile-content';
+import {
+    createTimeoutSignal, destroyTileContent, gltfUpAxisTransform, loadTileContent,
+    TILE_FETCH_TIMEOUT_MS, type TileContentResult
+} from './tile-content';
 import { DiskCachedTileResourceProvider, type DiskCacheStats } from './tile-disk-cache';
 import { TileLodFade } from './tile-lod-fade';
 import { TileMaterialLighting } from './tile-material-lighting';
@@ -252,6 +255,12 @@ const UP_AXIS_ROTATION = -90;
 
 /** Ширина зоны гистерезиса вокруг порога SSE, доля от порога. */
 const HYSTERESIS = 0.15;
+
+/** Сколько авто-повторов делаем на временных сетевых сбоях/таймаутах, прежде чем пометить тайл FAILED. */
+const MAX_TILE_RETRIES = 2;
+
+/** Задержки перед повторной загрузкой тайла (мс). */
+const TILE_RETRY_DELAYS_MS = [1500, 4000];
 
 /**
  * Бюджет кэша тайлов: байт контента на пиксель вьюпорта.
@@ -733,7 +742,15 @@ export class TileManager {
 
     private readonly preloadZoneDiskFailed = new Set<string>();
 
+    private readonly preloadZoneDiskRetries = new Map<string, number>();
+
     private preloadZoneDiskAbort: AbortController | null = null;
+
+    /** Одноразовый таймер пробуждения для троттлинга предзагрузки и бэкоффа ретраев при `autoRender === false`. */
+    private wakeupTimer: ReturnType<typeof setTimeout> | null = null;
+
+    /** Экспериментальный VR-ограничитель LOD по фактическому Texel Density / PPD шлема. */
+    private vrTexelDensityCapEnabled = false;
 
     /** True when the live camera/interior view has pending or active downloads this frame. */
     private frameHasPendingVisibleTiles = false;
@@ -1799,7 +1816,17 @@ export class TileManager {
         // This prevents 190+ slow Wi-Fi L13 requests from flooding the queue and thrashing RAM.
         const vrDiskZoneCap = this.xrFrustums.length > 0 && inZone && this.preloadZoneDone &&
             tile.depth >= this.preloadZoneDiskDepth && tile.state === TILE_READY;
-        const vrMicroCap = vrDiskZoneCap || (this.xrFrustums.length > 0 && this.lastFrameMemoryRatio > 0.70 &&
+        const vrTexelCap = (() => {
+            if (!this.vrTexelDensityCapEnabled || this.xrFrustums.length === 0) return false;
+            if (tile.state !== TILE_READY || !tile.texelDensity || tile.texelDensity <= 0) return false;
+            // Below 35 cm (nose-close inspection of carvings/paintings), never cap by texel density.
+            if (tile.distance < 0.35) return false;
+            const denom = Math.max(this.view.sseDenominator, 1e-4);
+            const pxPerWorldUnit = this.view.viewportHeight / (tile.distance * denom);
+            const oversample = tile.wasRefined ? 1.4 : 1.2;
+            return tile.texelDensity >= pxPerWorldUnit * oversample;
+        })();
+        const vrMicroCap = vrDiskZoneCap || vrTexelCap || (this.xrFrustums.length > 0 && this.lastFrameMemoryRatio > 0.70 &&
             tile.geometricError > 0 && tile.geometricError <= 0.07 && tile.state === TILE_READY);
 
         // Уточняем по экранной ошибке (near/крупные — раньше), но при изоляции не глубже
@@ -1954,6 +1981,10 @@ export class TileManager {
             if (child.state === TILE_READY) {
                 return true;
             }
+            if (child.state === TILE_FAILED) {
+                // Permanently broken after retries: keep parent fallback without keeping eyesBusy stuck.
+                return false;
+            }
             const projErr = child.obb ? this.projectedError(child) : Infinity;
             child.error = Math.max(projErr, parentError * 0.5);
             if (!this.preloadZonePinned.has(child) && child.central && child.distance < 30) {
@@ -2082,6 +2113,14 @@ export class TileManager {
         }
     }
 
+    private scheduleWakeup(delayMs: number) {
+        if (this.disposed || this.wakeupTimer !== null) return;
+        this.wakeupTimer = setTimeout(() => {
+            this.wakeupTimer = null;
+            if (!this.disposed) this.onChange();
+        }, Math.max(16, Math.round(delayMs)));
+    }
+
     /**
      * Поставить контент тайла в очередь загрузки.
      *
@@ -2090,6 +2129,14 @@ export class TileManager {
      */
     private requestContent(tile: Tile, force = false) {
         if (tile.contentUris.length === 0 || tile.state !== TILE_UNLOADED) return;
+        if (tile.retryAfterMs !== undefined) {
+            const remaining = tile.retryAfterMs - performance.now();
+            if (remaining > 0) {
+                this.scheduleWakeup(remaining + 20);
+                return;
+            }
+            tile.retryAfterMs = undefined;
+        }
         // In VR, pause queuing new fine-detail requests while the user is rapidly turning their
         // head (Cesium cullRequestsWhileMoving equivalent) so GLB parsing does not hitch frames.
         if (this.vrFastTurning && !force && tile.depth > 3 && tile.walkPriority !== 'support' &&
@@ -2129,6 +2176,7 @@ export class TileManager {
                 tile.state = TILE_LOADING;
                 this.runningTiles.add(tile);
                 this.diagnosticTrace?.event('content-start', tile);
+                let attached = false;
                 try {
                     const started = performance.now();
                     const content = await loadTileContent(this.app, tile.contentUris, token, this.resourceProvider);
@@ -2148,19 +2196,40 @@ export class TileManager {
                         }
                     }
                     this.attachContent(tile, content);
+                    attached = Boolean(content && !this.disposed);
                     this.diagnosticTrace?.event(content ? 'content-ready' : 'content-cancelled', tile);
                 } catch (err) {
                     // Отменённая загрузка — не ошибка: тайл просто снова «не загружен» и
-                    // будет заказан заново, если понадобится.
-                    if (!token.cancelled) this.failedTilesCount++;
-                    tile.state = token.cancelled ? TILE_UNLOADED : TILE_FAILED;
-                    this.diagnosticTrace?.event(token.cancelled ? 'content-cancelled' : 'content-failed', tile, err);
-                    if (!token.cancelled) {
-                        console.warn(`Тайл не загрузился: ${tile.contentUris.join(', ')}`, err);
+                    // будет заказан заново, если понадобится. При временном сетевом сбое/таймауте
+                    // делаем до MAX_TILE_RETRIES авто-повторов с бэкоффом, чтобы один сбой не
+                    // запирал ветку REPLACE навсегда.
+                    if (token.cancelled) {
+                        tile.state = TILE_UNLOADED;
+                        this.diagnosticTrace?.event('content-cancelled', tile, err);
+                    } else {
+                        const attempt = (tile.retryCount ?? 0) + 1;
+                        tile.retryCount = attempt;
+                        if (attempt <= MAX_TILE_RETRIES) {
+                            const delayMs = TILE_RETRY_DELAYS_MS[Math.min(attempt - 1, TILE_RETRY_DELAYS_MS.length - 1)];
+                            tile.state = TILE_UNLOADED;
+                            tile.retryAfterMs = performance.now() + delayMs;
+                            this.scheduleWakeup(delayMs + 20);
+                            this.diagnosticTrace?.event('content-cancelled', tile, err);
+                        } else {
+                            this.failedTilesCount++;
+                            tile.state = TILE_FAILED;
+                            this.diagnosticTrace?.event('content-failed', tile, err);
+                            console.warn(`Тайл не загрузился: ${tile.contentUris.join(', ')}`, err);
+                        }
                     }
                 } finally {
                     this.runningTiles.delete(tile);
                     if (token.cancelled) this.walking.invalidate();
+                    // Wake up traversal on cancellation/failure so freed concurrency slots refill
+                    // immediately even when the camera is stationary (`autoRender === false`).
+                    if (!this.disposed && !attached) {
+                        this.onChange();
+                    }
                 }
             }
         });
@@ -2251,6 +2320,8 @@ export class TileManager {
         const tileDepthBias = lodCoarseness * 24 + spatialSlot * 6;
         const tileSlopeBias = lodCoarseness * 1.4 + spatialSlot * 0.45;
 
+        let totalTexAreaPx = 0;
+        const countedMaps = new Set<Texture>();
         this.getTileMeshInstances(tile).forEach((meshInstance) => {
             this.materialLighting.apply(meshInstance.material);
             if (!this.imageLayer) {
@@ -2261,6 +2332,11 @@ export class TileManager {
                 const mat = meshInstance.material;
                 upgradeTileMap(mat.diffuseMap);
                 upgradeTileMap(mat.emissiveMap);
+                const primaryMap = mat.diffuseMap ?? mat.emissiveMap;
+                if (primaryMap && primaryMap.width > 0 && primaryMap.height > 0 && !countedMaps.has(primaryMap)) {
+                    countedMaps.add(primaryMap);
+                    totalTexAreaPx += primaryMap.width * primaryMap.height;
+                }
             }
             if (this.imageLayer) {
                 meshInstance.drawOrder = tile.depth;
@@ -2288,6 +2364,30 @@ export class TileManager {
             this.meshToTile.set(meshInstance, tile);
         });
 
+        if (totalTexAreaPx > 0 && tile.obb) {
+            const ax0 = tile.obb.halfAxes[0].length();
+            const ax1 = tile.obb.halfAxes[1].length();
+            const ax2 = tile.obb.halfAxes[2].length();
+            // Two largest half-axes define the dominant surface patch span of the tile.
+            let max1 = ax0;
+            let max2 = ax1;
+            if (max2 > max1) {
+                const tmp = max1;
+                max1 = max2;
+                max2 = tmp;
+            }
+            if (ax2 > max1) {
+                max2 = max1;
+                max1 = ax2;
+            } else if (ax2 > max2) {
+                max2 = ax2;
+            }
+            const span = max2 > 1e-4 ? 2 * Math.sqrt(max1 * max2) : Math.max(2 * max1, 1e-4);
+            // ~0.85 conservative UV packing efficiency factor.
+            tile.texelDensity = (Math.sqrt(totalTexAreaPx) * 0.85) / span;
+        }
+        tile.retryCount = 0;
+        tile.retryAfterMs = undefined;
         tile.state = TILE_READY;
         this.markLoadOrder(tile);
         this.loaded.add(tile);
@@ -2592,6 +2692,15 @@ export class TileManager {
      */
     private requestExternalTileset(tile: Tile) {
         const uri = tile.externalTilesetUri;
+        if (!uri || tile.state !== TILE_UNLOADED) return;
+        if (tile.retryAfterMs !== undefined) {
+            const remaining = tile.retryAfterMs - performance.now();
+            if (remaining > 0) {
+                this.scheduleWakeup(remaining + 20);
+                return;
+            }
+            tile.retryAfterMs = undefined;
+        }
         tile.state = TILE_QUEUED;
         const token = { cancelled: false, controller: new AbortController() };
         tile.loadToken = token;
@@ -2601,12 +2710,16 @@ export class TileManager {
         this.queue.push({
             tile,
             run: async () => {
-                if (token.cancelled || this.disposed) return;
+                if (token.cancelled || this.disposed) {
+                    tile.state = TILE_UNLOADED;
+                    return;
+                }
                 tile.state = TILE_LOADING;
                 this.runningTiles.add(tile);
                 this.diagnosticTrace?.event('external-start', tile);
+                const timeout = createTimeoutSignal(token.controller.signal, TILE_FETCH_TIMEOUT_MS);
                 try {
-                    const json = await fetchTilesetJson(uri, this.resourceProvider, token.controller.signal);
+                    const json = await fetchTilesetJson(uri, this.resourceProvider, timeout.signal);
                     token.controller.signal.throwIfAborted();
                     if (this.disposed) return;
                     const warnings: string[] = [];
@@ -2618,6 +2731,8 @@ export class TileManager {
                         warnings,
                         provider: this.resourceProvider
                     });
+                    tile.retryCount = 0;
+                    tile.retryAfterMs = undefined;
                     tile.state = TILE_READY;
                     this.diagnosticTrace?.event('external-ready', tile);
                     this.walking.invalidate();
@@ -2625,13 +2740,32 @@ export class TileManager {
                     [...new Set(warnings)].forEach(w => this.onWarning(w));
                     this.onChange();
                 } catch (err) {
-                    if (!token.cancelled) this.failedTilesCount++;
-                    tile.state = token.cancelled ? TILE_UNLOADED : TILE_FAILED;
-                    this.diagnosticTrace?.event(token.cancelled ? 'external-cancelled' : 'external-failed', tile, err);
-                    if (!token.cancelled) console.warn(`Внешний тайлсет не загрузился: ${uri}`, err);
+                    if (token.cancelled) {
+                        tile.state = TILE_UNLOADED;
+                        this.diagnosticTrace?.event('external-cancelled', tile, err);
+                    } else {
+                        const attempt = (tile.retryCount ?? 0) + 1;
+                        tile.retryCount = attempt;
+                        if (attempt <= MAX_TILE_RETRIES) {
+                            const delayMs = TILE_RETRY_DELAYS_MS[Math.min(attempt - 1, TILE_RETRY_DELAYS_MS.length - 1)];
+                            tile.state = TILE_UNLOADED;
+                            tile.retryAfterMs = performance.now() + delayMs;
+                            this.scheduleWakeup(delayMs + 20);
+                            this.diagnosticTrace?.event('external-cancelled', tile, err);
+                        } else {
+                            this.failedTilesCount++;
+                            tile.state = TILE_FAILED;
+                            this.diagnosticTrace?.event('external-failed', tile, err);
+                            console.warn(`Внешний тайлсет не загрузился: ${uri}`, err);
+                        }
+                    }
                 } finally {
+                    timeout.cleanup();
                     this.runningTiles.delete(tile);
                     if (token.cancelled) this.walking.invalidate();
+                    if (!this.disposed && tile.state !== TILE_READY) {
+                        this.onChange();
+                    }
                 }
             }
         });
@@ -2655,6 +2789,20 @@ export class TileManager {
             this.applyDebugVisibility();
             this.onChange();
         }
+    }
+
+    /**
+     * Enable or disable experimental VR Texel-Density / PPD LOD refinement cap.
+     * When enabled in VR, ready tiles whose measured texel density already exceeds
+     * ~1.2x the headset's eye pixel resolution at their current distance do not refine deeper.
+     *
+     * @param enabled - Whether to cap VR tile refinement by measured texel density.
+     */
+    setVrTexelDensityCap(enabled: boolean) {
+        const next = Boolean(enabled);
+        if (this.vrTexelDensityCapEnabled === next) return;
+        this.vrTexelDensityCapEnabled = next;
+        this.onChange();
     }
 
     private applySelection(selection: Tile[]) {
@@ -3156,6 +3304,7 @@ export class TileManager {
         this.preloadZoneDiskAbort = null;
         this.preloadZoneDiskInFlight.clear();
         this.preloadZoneDiskFailed.clear();
+        this.preloadZoneDiskRetries.clear();
         if (this.preloadZone && this.preloadZonePhase !== 'ram') {
             this.preloadZonePhase = 'ram';
             this.preloadZoneDone = false;
@@ -3220,6 +3369,7 @@ export class TileManager {
             this.preloadZoneDiskAbort = null;
             this.preloadZoneDiskInFlight.clear();
             this.preloadZoneDiskFailed.clear();
+            this.preloadZoneDiskRetries.clear();
             this.preloadZonePhase = 'ram';
             this.preloadZoneCompletedDepth = 0;
             this.preloadZoneDone = false;
@@ -3256,6 +3406,7 @@ export class TileManager {
         this.preloadZoneDiskAbort = new AbortController();
         this.preloadZoneDiskInFlight.clear();
         this.preloadZoneDiskFailed.clear();
+        this.preloadZoneDiskRetries.clear();
         this.preloadZonePhase = 'ram';
         this.preloadZoneCompletedDepth = 0;
         this.preloadZoneDone = false;
@@ -3315,12 +3466,19 @@ export class TileManager {
         this.preloadZoneDiskInFlight.add(uri);
         const started = performance.now();
         this.diskCache.prefetchToDisk(uri, signal).then((fetchedBytes) => {
+            this.preloadZoneDiskRetries.delete(uri);
             if (fetchedBytes > 0) {
                 this.recordNetworkSample(fetchedBytes, started, performance.now());
             }
         }).catch((err) => {
             if (!(err instanceof DOMException && err.name === 'AbortError')) {
-                this.preloadZoneDiskFailed.add(uri);
+                const attempt = (this.preloadZoneDiskRetries.get(uri) ?? 0) + 1;
+                this.preloadZoneDiskRetries.set(uri, attempt);
+                if (attempt > MAX_TILE_RETRIES) {
+                    this.preloadZoneDiskFailed.add(uri);
+                } else {
+                    this.scheduleWakeup(TILE_RETRY_DELAYS_MS[Math.min(attempt - 1, TILE_RETRY_DELAYS_MS.length - 1)]);
+                }
             }
         }).finally(() => {
             this.preloadZoneDiskInFlight.delete(uri);
@@ -3331,8 +3489,13 @@ export class TileManager {
     private stepPreloadZone(cachedBytes: number, byteBudget: number) {
         if (!this.preloadZone || !this.rootTile || this.disposed || this.frozen || this.queue.isPaused) return;
         // Throttle to 4 Hz (250 ms) instead of 90 Hz so Quest 3 CPU stays < 0.05 ms/frame.
+        // Schedule a one-shot wakeup when throttled so stationary desktop/VR views never stall.
         const now = performance.now();
-        if (now - this.preloadZoneLastStepMs < 250) return;
+        const elapsed = now - this.preloadZoneLastStepMs;
+        if (elapsed < 250) {
+            if (!this.preloadZoneDone) this.scheduleWakeup(260 - elapsed);
+            return;
+        }
         this.preloadZoneLastStepMs = now;
 
         // Calculate actual memory occupied by zone tiles in RAM (fast scan of <=640 loaded tiles).
@@ -4671,12 +4834,17 @@ export class TileManager {
 
     /** Снять тайлсет со сцены и освободить всё, что он занимал. */
     destroy() {
+        if (this.wakeupTimer !== null) {
+            clearTimeout(this.wakeupTimer);
+            this.wakeupTimer = null;
+        }
         this.lodFade.clear();
         this.overviewProtectedTiles.clear();
         this.preloadZoneDiskAbort?.abort();
         this.preloadZoneDiskAbort = null;
         this.preloadZoneDiskInFlight.clear();
         this.preloadZoneDiskFailed.clear();
+        this.preloadZoneDiskRetries.clear();
         this.preloadZoneReadyAncestors.clear();
         if (this.disposed) return;
         this.disposed = true;

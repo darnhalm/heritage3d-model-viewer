@@ -94,6 +94,7 @@ type MenuStateSnapshot = {
     tileLodColor: boolean;
     tileDebug: boolean;
     tileLodFade: boolean;
+    tileTexelCap: boolean;
     tileRays: boolean;
     tileFocusCone: boolean;
     tileDebugMode: 'lod' | 'resolution' | 'quality';
@@ -1066,6 +1067,7 @@ export class XrWristMenu {
                 snapshot.tileLodColor,
                 snapshot.tileDebug,
                 snapshot.tileLodFade,
+                snapshot.tileTexelCap,
                 snapshot.tileRays,
                 snapshot.tileFocusCone,
                 snapshot.tileDebugMode,
@@ -1628,6 +1630,7 @@ export class XrWristMenu {
             tileLodColor: Boolean(obs.get('debug.tileLodColor')),
             tileDebug: Boolean(obs.get('debug.tileDebug')),
             tileLodFade: obs.get('xr.lodFade') !== false,
+            tileTexelCap: obs.get('xr.texelDensityCap') === true,
             tileRays: Boolean(obs.get('debug.tileRays')),
             tileFocusCone: Boolean(obs.get('debug.tileFocusCone')),
             tileDebugMode: obs.get('debug.tileDebugMode') === 'resolution' ?
@@ -2890,14 +2893,16 @@ export class XrWristMenu {
         const isoText = s.tileLodLock ? `LOD ${currentIso}` : tr('LOD: Все', 'LOD: All', 'LOD: 全部');
         ctx.fillText(isoText, isoX + isoW * 0.5, y4 + btnH * 0.5 + 1);
 
-        // Row 6: Debug visualizers — Enclosure Rays (with distances) | Foveated Center Cone Tint.
+        // Row 6: Debug visualizers + experimental VR PPD Texel-Density cap.
         const y5 = y4 + btnH + gap;
-        const halfW = (rowW - gap) / 2;
-        this.drawDockButton(ctx, 'dock-debug-rays', padX, y5, halfW, btnH, tr('Лучи (интерьер)', 'Interior Rays', '室内射线'), s.tileRays, s.accent, null, () => {
+        this.drawDockButton(ctx, 'dock-debug-rays', padX, y5, thirdW, btnH, tr('Лучи', 'Rays', '射线'), s.tileRays, s.accent, null, () => {
             obs.set('debug.tileRays', !s.tileRays);
         });
-        this.drawDockButton(ctx, 'dock-debug-focus', padX + halfW + gap, y5, halfW, btnH, tr('Зона взгляда', 'Focus Cone', '注视区'), s.tileFocusCone, s.accent, null, () => {
+        this.drawDockButton(ctx, 'dock-debug-focus', padX + thirdW + gap, y5, thirdW, btnH, tr('Зона взгляда', 'Focus Cone', '注视区'), s.tileFocusCone, s.accent, null, () => {
             obs.set('debug.tileFocusCone', !s.tileFocusCone);
+        });
+        this.drawDockButton(ctx, 'dock-texel-cap', padX + (thirdW + gap) * 2, y5, thirdW, btnH, tr('Тексель PPD', 'Texel PPD', '纹素 PPD'), s.tileTexelCap, s.accent, null, () => {
+            obs.set('xr.texelDensityCap', !s.tileTexelCap);
         });
     }
 

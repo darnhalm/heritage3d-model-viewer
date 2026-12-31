@@ -418,7 +418,8 @@ const observerData: ObserverData = {
         snapAngle: 45,
         moveSpeed: 1.8,
         turnSpeed: 90,
-        handGestures: true
+        handGestures: true,
+        texelDensityCap: false
     },
     poi: {
         enabled: false,
