@@ -27,6 +27,7 @@ import { XrHelpPanel } from './xr-help-panel';
 import { XrLookDownMap, type XrMapOverviewState } from './xr-map';
 import { XrMarkupTool, type XrMarkupCallbacks } from './xr-markup-tool';
 import { XrPoiTour } from './xr-poi-tour';
+import { attachXrTrackingGuard, isXrSourceTracked } from './xr-pose-guard';
 import { loadXrPrefsCookie, loadXrSceneSkyCookie, normalizeXrTurnMode, saveXrPrefsCookie, saveXrSceneSkyCookie, type XrTurnMode } from './xr-prefs-cookie';
 import { getHandPalmDotUp, getScaledRayOrigin } from './xr-ray-utils';
 import { XrRulerTool } from './xr-ruler';
@@ -314,6 +315,8 @@ export class XrSessionController {
 
     private readonly xrPrefObserverHandle: { unbind: () => void } | null = null;
 
+    private readonly detachTrackingGuard: () => void;
+
     constructor(opts: XrControllerOptions) {
         this.opts = opts;
         this.hands = new XrHandsVisuals(opts.app, opts.camera);
@@ -361,6 +364,7 @@ export class XrSessionController {
         this.lookDownMap.setActive(restoredPrefs.mapEnabled);
         this.controllerTurnMode = restoredPrefs.controllerTurnMode;
         this.handTurnMode = restoredPrefs.handTurnMode;
+        this.detachTrackingGuard = attachXrTrackingGuard(opts.app.xr);
         this.xrPrefObserverHandle = opts.observer.on('*:set', (path: string) => {
             if (path === 'xr.turnMode' && !this.syncingTurnMode) {
                 const mode = normalizeXrTurnMode(this.opts.observer.get('xr.turnMode'), 'smooth');
@@ -1463,11 +1467,15 @@ export class XrSessionController {
             }
         }
 
+        const trackedDominantSource = isXrSourceTracked(dominantSource) ? dominantSource : null;
+
         // 2b. PCUI 2D wrist / floating menu (off-hand wrist or pinned in space; toggled by X/A).
-        const pointingAtMenu = this.wristMenu.update(this.activeMode!, offHandSource, dominantSource, rigScale);
+        // Pass raw offHandSource so X button still works over Bluetooth when the controller is at
+        // the waist; wristMenu internally gates 3D wrist placement via `isXrSourceTracked`.
+        const pointingAtMenu = this.wristMenu.update(this.activeMode!, offHandSource, trackedDominantSource, rigScale);
 
         // 2b2. Floating IKEA-style Help Panel (if open).
-        const pointingAtHelp = this.helpPanel.update(dominantSource, rigScale);
+        const pointingAtHelp = this.helpPanel.update(trackedDominantSource, rigScale);
 
         // 2c. 3D VR/MR Ruler tool (places point-to-point measurements with floating distance badge).
         const bounds = this.opts.getSceneBounds();
@@ -1476,7 +1484,7 @@ export class XrSessionController {
             (o, d, m) => this.galleryWall.probePaintingSurface(o, d, m) :
             this.opts.probeWalkSurface;
         const rulerActive = this.ruler.update(
-            dominantSource,
+            trackedDominantSource,
             pointingAtMenu || pointingAtHelp,
             metersPerSceneUnit,
             rigScale,
@@ -1486,7 +1494,7 @@ export class XrSessionController {
 
         // 2c2. 3D/2D VR Surface Markup tool (Pin / Freehand Stroke / Polygon Area -> shared poi.list).
         const markupActive = this.markup.update(
-            dominantSource,
+            trackedDominantSource,
             pointingAtMenu || pointingAtHelp || rulerActive,
             rigScale,
             maxRulerDist,
@@ -1497,7 +1505,7 @@ export class XrSessionController {
         const pointingAtMap = this.lookDownMap.update(
             this.activeMode === 'vr' && !isGalleryWall,
             !pointingAtMenu && !pointingAtHelp && !markupActive,
-            dominantSource,
+            trackedDominantSource,
             metersPerSceneUnit,
             rigScale,
             this.opts.probeWalkSurface
@@ -1512,7 +1520,7 @@ export class XrSessionController {
         const pointingAtPoi = this.poiTour.update(
             poisVisible,
             poisInteractive,
-            dominantSource,
+            trackedDominantSource,
             rigScale,
             surfaceProbe
         );
@@ -1530,19 +1538,19 @@ export class XrSessionController {
             this.teleportCandidate = null;
             this.wasTriggerHeld = false;
         } else {
-            const rawTriggerHeld = isButtonPressed(dominantSource, 0);
-            const isBareHand = !!dominantSource?.hand;
+            const rawTriggerHeld = isButtonPressed(trackedDominantSource, 0);
+            const isBareHand = !!trackedDominantSource?.hand;
             let palmAllowsTeleport = true;
             if (isBareHand) {
-                const palmDotUp = getHandPalmDotUp(dominantSource, this.opts.camera);
+                const palmDotUp = getHandPalmDotUp(trackedDominantSource, this.opts.camera);
                 palmAllowsTeleport = palmDotUp !== null && palmDotUp < (this.wasTriggerHeld ? -0.12 : -0.30);
             }
             const triggerHeld = rawTriggerHeld && palmAllowsTeleport;
 
-            if (triggerHeld && dominantSource) {
+            if (triggerHeld && trackedDominantSource) {
                 handTeleportArmedNow = isBareHand;
-                getScaledRayOrigin(dominantSource, this.opts.camera, tmpRayOrigin);
-                tmpRayDir.copy(dominantSource.getDirection()).normalize();
+                getScaledRayOrigin(trackedDominantSource, this.opts.camera, tmpRayOrigin);
+                tmpRayDir.copy(trackedDominantSource.getDirection()).normalize();
                 readThemeAccentColor(this.opts.observer.get('theme.primaryColor'), tmpAccentColor);
                 const teleportMetersPerUnit = isGalleryWall ? (1 / rigScale) : metersPerSceneUnit;
                 const teleportProbe: WalkSurfaceProbeFn = isGalleryWall ?
@@ -1921,6 +1929,7 @@ export class XrSessionController {
         this.disposed = true;
         this.opts.app.off('frameupdate', this.onAppFrameUpdate);
         this.opts.app.off('frameend', this.onAppFrameEnd);
+        this.detachTrackingGuard();
         this.xrPrefObserverHandle?.unbind();
         this.hands.destroy();
         this.ruler.destroy();

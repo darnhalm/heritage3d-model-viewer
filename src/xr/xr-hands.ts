@@ -26,6 +26,7 @@ import {
     type XrJoint
 } from 'playcanvas';
 
+import { isXrPoseInHumanReach, isXrSourceTracked } from './xr-pose-guard';
 import { getRigUp, getScaledRayOrigin } from './xr-ray-utils';
 
 const PROFILES_BASE_URL = 'https://cdn.jsdelivr.net/npm/@webxr-input-profiles/assets/dist/profiles';
@@ -435,7 +436,7 @@ export class XrHandsVisuals {
 
         const activeBareHands = new Set<string>();
         for (const source of this.controllers.keys()) {
-            if (source.hand?.tracking && source.handedness) {
+            if (source.hand && isXrSourceTracked(source) && source.handedness) {
                 activeBareHands.add(source.handedness);
             }
         }
@@ -447,10 +448,11 @@ export class XrHandsVisuals {
                 const wristPos = wrist?.getPosition();
                 const tipPos = tip?.getPosition();
 
-                const validHand = !!source.hand.tracking &&
+                const validHand = isXrSourceTracked(source) &&
                     !!wristPos &&
                     wristPos.lengthSq() > 1e-4 &&
                     wristPos.distance(camPos) > minEyeDist &&
+                    isXrPoseInHumanReach(wristPos, camPos, rigScale) &&
                     (!tipPos || tipPos.distance(wristPos) > 0.02 * rigScale);
 
                 visual.entity.enabled = validHand;
@@ -498,12 +500,13 @@ export class XrHandsVisuals {
                 const rot = source.getRotation();
                 const overriddenByHand = !!source.handedness && activeBareHands.has(source.handedness);
                 const hasValidGrip = !overriddenByHand &&
-                    !!source.grip &&
+                    isXrSourceTracked(source) &&
                     !!localPos &&
                     !!pos &&
                     !!rot &&
                     localPos.lengthSq() > 1e-4 &&
-                    pos.distance(camPos) > minEyeDist;
+                    pos.distance(camPos) > minEyeDist &&
+                    isXrPoseInHumanReach(pos, camPos, rigScale);
 
                 if (hasValidGrip) {
                     visual.entity.enabled = true;

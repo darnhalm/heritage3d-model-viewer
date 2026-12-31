@@ -23,6 +23,7 @@ import {
 import { lodColorCss, lodContrastTextColor } from '../lod-palette';
 import { DEFAULT_MARKUP_COLOR, POI_MARKUP_COLORS, type PoiDrawTool } from '../poi-shape';
 import type { XrSessionMode } from './xr-controller';
+import { isXrPoseInHumanReach, isXrSourceTracked } from './xr-pose-guard';
 import { nextXrLang, normalizeXrLang, normalizeXrTurnMode, xrLangBadge, xrText, type XrDominantHand, type XrLang, type XrTurnMode } from './xr-prefs-cookie';
 import { getRigUp, getScaledRayOrigin } from './xr-ray-utils';
 
@@ -434,6 +435,10 @@ export class XrWristMenu {
 
     private lastHandFacingDot = 0;
 
+    private lastHandInViewDot = 0;
+
+    private lastHandDistM = 0;
+
     private lastUpdateMs = 0;
 
     private wristGazeOpen = false;
@@ -789,6 +794,8 @@ export class XrWristMenu {
         this.activePanelH = COLLAPSED_PANEL_H;
         this.hasSmoothedWristPose = false;
         this.lastHandFacingDot = 0;
+        this.lastHandInViewDot = 0;
+        this.lastHandDistM = 0;
         this.lastUpdateMs = 0;
         this.lodDockQuad.enabled = false;
         this.markupDockQuad.enabled = false;
@@ -823,7 +830,7 @@ export class XrWristMenu {
             } else {
                 this.manuallyClosed = false;
                 this.manuallyOpened = true;
-                if (!leftSource || !leftSource.grip) {
+                if (!leftSource || !isXrSourceTracked(leftSource)) {
                     this.pinInFrontOfHead(rigScale);
                 }
                 this.visible = true;
@@ -848,27 +855,31 @@ export class XrWristMenu {
             const hasPose = this.updateWristPose(leftSource, rigScale, dtSec, wasVisible);
             if (!hasPose) {
                 this.hasSmoothedWristPose = false;
+                this.wristGazeOpen = false;
                 this.visible = false;
             } else {
                 const facingHead = this.lastHandFacingDot;
+                const inGazeCone = this.lastHandInViewDot >= 0.45 && this.lastHandDistM <= 0.85;
+                const keptInGaze = this.lastHandInViewDot >= 0.25 && this.lastHandDistM <= 1.05;
                 if (this.manuallyOpened) {
                     this.visible = true;
                 } else if (!this.manuallyClosed) {
-                    if (!this.wristGazeOpen && facingHead >= WRIST_SHOW_DOT) {
+                    if (!this.wristGazeOpen && facingHead >= WRIST_SHOW_DOT && inGazeCone) {
                         this.wristGazeOpen = true;
-                    } else if (this.wristGazeOpen && facingHead <= WRIST_HIDE_DOT) {
+                    } else if (this.wristGazeOpen && (facingHead <= WRIST_HIDE_DOT || !keptInGaze)) {
                         this.wristGazeOpen = false;
                     }
                     this.visible = this.wristGazeOpen;
                 } else {
-                    if (facingHead < WRIST_HIDE_DOT * 0.5) {
+                    if (facingHead < WRIST_HIDE_DOT * 0.5 || !keptInGaze) {
                         this.manuallyClosed = false;
                     }
                     this.visible = false;
                 }
             }
-        } else if (!this.manuallyOpened) {
+        } else {
             this.hasSmoothedWristPose = false;
+            this.wristGazeOpen = false;
             this.visible = false;
         }
 
@@ -1253,6 +1264,7 @@ export class XrWristMenu {
      * @returns True when a valid pose was computed.
      */
     private updateWristPose(leftSource: XrInputSource, rigScale: number, dtSec: number, wasVisible: boolean): boolean {
+        if (!isXrSourceTracked(leftSource)) return false;
         const isRightSide = leftSource.handedness === 'right';
         if (leftSource.hand) {
             if (!leftSource.hand.tracking) return false;
@@ -1286,12 +1298,20 @@ export class XrWristMenu {
         tmpHeadPos.copy(this.opts.camera.getPosition());
         getRigUp(this.opts.camera, tmpRigUp);
 
-        // Evaluate whether the user's palm / controller deck is turned toward their face.
+        if (!isXrPoseInHumanReach(tmpMenuPos, tmpHeadPos, rigScale)) return false;
+
+        // Evaluate whether the user's palm / controller deck is turned toward their face
+        // AND whether the hand actually lies inside the user's forward viewing cone (so looking
+        // straight up at a dome while hands rest down at the waist never opens the wrist menu).
         tmpToHead.copy(tmpHeadPos).sub(tmpMenuPos);
-        if (tmpToHead.lengthSq() < 1e-6) return false;
-        tmpToHead.normalize();
+        const rawDist = tmpToHead.length();
+        if (rawDist < 1e-3) return false;
+        this.lastHandDistM = rawDist / Math.max(1e-4, rigScale);
+        tmpToHead.mulScalar(1 / rawDist);
         tmpMenuNormal.normalize();
         this.lastHandFacingDot = tmpMenuNormal.dot(tmpToHead);
+        // `tmpToHead` points from hand -> head, so `-tmpToHead` points from head -> hand.
+        this.lastHandInViewDot = -tmpToHead.dot(this.opts.camera.forward);
 
         // Offset inward toward chest center (clear of palm/thumb), slightly up, and slightly
         // closer to the eyes so the palm never occludes the first two quick-action tiles.
