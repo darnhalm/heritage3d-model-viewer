@@ -2605,6 +2605,7 @@ class Viewer {
             },
             isWalkMode: () => this.cameraControls.mode === 'walk',
             getOverviewState: () => (this.tileManager ? this.tileManager.ensureCoarseOverview() : null),
+            getMapRegionCover: region => (this.tileManager ? this.tileManager.ensureMapRegionCover(region) : null),
             getGalleryWallInfo: () => this.orthoCanvas?.getGalleryInfo() ?? null,
             switchRepresentation: (id: string) => {
                 this.switchRepresentation(id).catch(() => {});

@@ -31,8 +31,16 @@ import { getScaledRayOrigin } from './xr-ray-utils';
 import type { WalkSurfaceProbeFn } from './xr-teleport';
 import type { XrPoiTarget } from './xr-wrist-menu';
 
+export type XrMapRegion = {
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+};
+
 export type XrMapOverviewState = {
     entities: Entity[];
+    hideEntities?: Entity[];
     pending: boolean;
     readyCount?: number;
     totalCount?: number;
@@ -206,6 +214,8 @@ export class XrLookDownMap {
 
     private readonly getOverviewState?: () => XrMapOverviewState | null;
 
+    private readonly getRegionCover?: (region: XrMapRegion) => XrMapOverviewState | null;
+
     private readonly onJumpToPoi?: (poi: XrPoiTarget) => void;
 
     private readonly onZoneSelected?: (zone: { minX: number; maxX: number; minZ: number; maxZ: number }) => void;
@@ -229,6 +239,34 @@ export class XrLookDownMap {
     private photoDepthTexture: Texture | null = null;
 
     private photoRenderTarget: RenderTarget | null = null;
+
+    private detailColorTexture: Texture | null = null;
+
+    private detailRenderTarget: RenderTarget | null = null;
+
+    private detailState: 'idle' | 'building' | 'capturing' = 'idle';
+
+    private detailCapturedVp: { uMin: number; vMin: number; viewSize: number } | null = null;
+
+    private detailTargetVp: { uMin: number; vMin: number; viewSize: number } | null = null;
+
+    private detailCaptureFinal = false;
+
+    private detailFastCaptured = false;
+
+    private detailLastPollAt = 0;
+
+    private detailBuildStartedAt = 0;
+
+    private detailLastVpKey = '';
+
+    private detailVpChangedAt = 0;
+
+    private activePhotoIsDetail = false;
+
+    private pendingCaptureHide: Entity[] = [];
+
+    private mapCamY = 20;
 
     private photoMaterial: StandardMaterial | null = null;
 
@@ -353,12 +391,14 @@ export class XrLookDownMap {
         getOverviewState?: () => XrMapOverviewState | null,
         onJumpToPoi?: (poi: XrPoiTarget) => void,
         _onAutoShowChanged?: (enabled: boolean) => void,
-        onZoneSelected?: (zone: { minX: number; maxX: number; minZ: number; maxZ: number }) => void
+        onZoneSelected?: (zone: { minX: number; maxX: number; minZ: number; maxZ: number }) => void,
+        getRegionCover?: (region: XrMapRegion) => XrMapOverviewState | null
     ) {
         this.app = app;
         this.observer = observer;
         this.cameraEntity = cameraEntity;
         this.getOverviewState = getOverviewState;
+        this.getRegionCover = getRegionCover;
         this.onJumpToPoi = onJumpToPoi;
         this.onZoneSelected = onZoneSelected;
     }
@@ -421,6 +461,24 @@ export class XrLookDownMap {
         this.photoRenderTarget = new RenderTarget({
             name: 'XrLookDownMapPhotoRT',
             colorBuffer: this.photoColorTexture,
+            depthBuffer: this.photoDepthTexture,
+            flipY: false,
+            samples: 1
+        });
+        this.detailColorTexture = new Texture(this.app.graphicsDevice, {
+            name: 'XrLookDownMapDetailColor',
+            width: PHOTO_RES,
+            height: PHOTO_RES,
+            format: PIXELFORMAT_RGBA8,
+            mipmaps: false,
+            minFilter: FILTER_LINEAR,
+            magFilter: FILTER_LINEAR,
+            addressU: ADDRESS_CLAMP_TO_EDGE,
+            addressV: ADDRESS_CLAMP_TO_EDGE
+        });
+        this.detailRenderTarget = new RenderTarget({
+            name: 'XrLookDownMapDetailRT',
+            colorBuffer: this.detailColorTexture,
             depthBuffer: this.photoDepthTexture,
             flipY: false,
             samples: 1
@@ -649,6 +707,7 @@ export class XrLookDownMap {
         if (this.orthoCamEntity) {
             const topMargin = Math.max(5, spanY * 0.5);
             const camY = max.y + topMargin;
+            this.mapCamY = camY;
             this.orthoCamEntity.setPosition(cx, camY, cz);
             this.orthoCamEntity.setEulerAngles(-90, 0, 0);
             const camComp = this.orthoCamEntity.camera;
@@ -656,6 +715,7 @@ export class XrLookDownMap {
                 camComp.orthoHeight = halfSpan;
                 camComp.nearClip = 0.1;
                 camComp.farClip = spanY + topMargin * 2 + 50;
+                camComp.renderTarget = this.photoRenderTarget;
             }
             this.orthoCamEntity.enabled = false;
         }
@@ -680,11 +740,18 @@ export class XrLookDownMap {
         // Stay idle until the user actually looks down at the map for the first time,
         // then stream the full uniform cover with a live progress preloader and freeze once ready.
         this.captureState = 'idle';
+        this.detailState = 'idle';
+        this.detailCapturedVp = null;
+        this.detailTargetVp = null;
+        this.detailFastCaptured = false;
+        this.detailLastVpKey = '';
+        this.activePhotoIsDetail = false;
         this.lastOverviewCheckAt = 0;
         this.lastProgressAt = 0;
         this.buildReadyCount = 0;
         this.buildTotalCount = 0;
         this.pendingCaptureEntities = [];
+        this.pendingCaptureHide = [];
         this.trail = [];
         this.shown = false;
         this.pinnedOpen = false;
@@ -714,9 +781,16 @@ export class XrLookDownMap {
         if (this.orthoCamEntity) this.orthoCamEntity.enabled = false;
         if (this.photoQuad) this.photoQuad.enabled = false;
         this.captureState = 'idle';
+        this.detailState = 'idle';
+        this.detailCapturedVp = null;
+        this.detailTargetVp = null;
+        this.detailFastCaptured = false;
+        this.detailLastVpKey = '';
+        this.activePhotoIsDetail = false;
         this.buildReadyCount = 0;
         this.buildTotalCount = 0;
         this.pendingCaptureEntities = [];
+        this.pendingCaptureHide = [];
         this.trail = [];
         this.poiHitboxes = [];
         this.buttonHitboxes = [];
@@ -741,26 +815,76 @@ export class XrLookDownMap {
     }
 
     private readonly onCapturePreRender = () => {
-        if (this.disposed || this.captureState !== 'capturing' || !this.orthoCamEntity) return;
-        // Enable the complete top-down map cover AFTER TileManager.update() finishes and BEFORE
-        // orthoCamEntity renders, so frustum culling never turns them back off mid-frame.
-        const coarse = this.pendingCaptureEntities;
-        this.tempEnabledRestore = coarse.map(entity => ({
-            entity,
-            wasEnabled: entity.enabled
-        }));
-        for (const item of this.tempEnabledRestore) {
-            item.entity.enabled = true;
+        if (this.disposed || !this.orthoCamEntity) return;
+        const capturingBase = this.captureState === 'capturing';
+        const capturingDetail = !capturingBase && this.detailState === 'capturing' && !!this.detailTargetVp;
+        if (!capturingBase && !capturingDetail) return;
+
+        const camComp = this.orthoCamEntity.camera;
+        if (capturingDetail && this.detailTargetVp && camComp) {
+            const d = this.detailTargetVp;
+            const spanX = this.mapMaxX - this.mapMinX;
+            const spanZ = this.mapMaxZ - this.mapMinZ;
+            const cx = this.mapMinX + (d.uMin + d.viewSize * 0.5) * spanX;
+            const cz = this.mapMinZ + (d.vMin + d.viewSize * 0.5) * spanZ;
+            const halfSpan = Math.max(spanX, spanZ) * 0.5 * d.viewSize;
+            this.orthoCamEntity.setPosition(cx, this.mapCamY, cz);
+            this.orthoCamEntity.setEulerAngles(-90, 0, 0);
+            camComp.orthoHeight = halfSpan;
+            camComp.renderTarget = this.detailRenderTarget;
+        } else if (capturingBase && camComp) {
+            const cx = (this.mapMinX + this.mapMaxX) * 0.5;
+            const cz = (this.mapMinZ + this.mapMaxZ) * 0.5;
+            const halfSpan = Math.max(this.mapMaxX - this.mapMinX, this.mapMaxZ - this.mapMinZ) * 0.5;
+            this.orthoCamEntity.setPosition(cx, this.mapCamY, cz);
+            this.orthoCamEntity.setEulerAngles(-90, 0, 0);
+            camComp.orthoHeight = halfSpan;
+            camComp.renderTarget = this.photoRenderTarget;
         }
+
+        // Enable the top-down map cover and hide superseded coarse tiles AFTER TileManager.update()
+        // finishes and BEFORE orthoCamEntity renders, so frustum culling never interferes mid-frame.
+        const restore: Array<{ entity: Entity; wasEnabled: boolean }> = [];
+        for (let i = 0; i < this.pendingCaptureHide.length; i++) {
+            const entity = this.pendingCaptureHide[i];
+            restore.push({ entity, wasEnabled: entity.enabled });
+            entity.enabled = false;
+        }
+        for (let i = 0; i < this.pendingCaptureEntities.length; i++) {
+            const entity = this.pendingCaptureEntities[i];
+            restore.push({ entity, wasEnabled: entity.enabled });
+            entity.enabled = true;
+        }
+        this.tempEnabledRestore = restore;
         this.orthoCamEntity.enabled = true;
     };
 
     private readonly onCapturePostRender = () => {
-        if (this.captureState !== 'capturing') return;
+        const capturingBase = this.captureState === 'capturing';
+        const capturingDetail = !capturingBase && this.detailState === 'capturing';
+        if (!capturingBase && !capturingDetail) return;
+
         if (this.orthoCamEntity) this.orthoCamEntity.enabled = false;
         this.restoreTempTileVisibility();
-        if (this.photoQuad && !this.disposed) this.photoQuad.enabled = true;
-        this.captureState = 'done';
+        this.pendingCaptureEntities = [];
+        this.pendingCaptureHide = [];
+
+        if (capturingBase) {
+            if (this.photoQuad && !this.disposed) this.photoQuad.enabled = true;
+            this.captureState = 'done';
+        } else if (capturingDetail) {
+            if (this.detailTargetVp) {
+                this.detailCapturedVp = { ...this.detailTargetVp };
+                this.lastUvTileX = Number.NaN;
+                this.forceRedraw = true;
+            }
+            if (this.detailCaptureFinal) {
+                this.detailState = 'idle';
+                this.detailTargetVp = null;
+            } else {
+                this.detailState = 'building';
+            }
+        }
         this.unbindCaptureHooks();
     };
 
@@ -962,6 +1086,7 @@ export class XrLookDownMap {
         this.photoQuad.setLocalScale(plotSize, 1, plotSize);
 
         const viewport = this.computeViewport(tmpHeadPos);
+        this.updateAdaptiveDetailCapture(viewport);
         this.syncPhotoUvTransform(viewport);
 
         // Interactive map buttons & POI teleport via direct finger poke OR ray + trigger/pinch.
@@ -1202,22 +1327,147 @@ export class XrLookDownMap {
         };
     }
 
+    private isDetailCoverValid(
+        cap: { uMin: number; vMin: number; viewSize: number } | null,
+        vp: MapViewport,
+        forRendering: boolean
+    ): boolean {
+        if (!cap || vp.zoom <= 1.01) return false;
+        const eps = 1e-3;
+        const contains = vp.uMin >= cap.uMin - eps &&
+            vp.vMin >= cap.vMin - eps &&
+            vp.uMin + vp.viewSize <= cap.uMin + cap.viewSize + eps &&
+            vp.vMin + vp.viewSize <= cap.vMin + cap.viewSize + eps;
+        if (!contains) return false;
+        const maxRatio = forRendering ? 1.55 : 1.35;
+        const minRatio = forRendering ? 0.5 : 0.85;
+        return cap.viewSize <= vp.viewSize * maxRatio && cap.viewSize >= vp.viewSize * minRatio;
+    }
+
     /**
-     * Sync GPU emissiveMapTiling / Offset on the frozen top-down photo quad so zooming and
-     * GTA player-centered scrolling run at full sharpness with zero extra render passes.
+     * Adaptive top-down detail refinement when zoomed in (`>= 2x`): after pan/zoom settles for
+     * 180 ms, captures a fresh 1024x1024 orthographic texture for the zoomed region (with 1.25x
+     * padding so small pans stay sharp). For 3D Tiles, performs an instant Pass-1 render from
+     * already-loaded RAM tiles and a final Pass-2 capture once finer region tiles finish streaming.
+     *
+     * @param vp - Active normalized map viewport.
+     */
+    private updateAdaptiveDetailCapture(vp: MapViewport) {
+        if (this.captureState !== 'done' || !this.orthoCamEntity || !this.detailRenderTarget) return;
+        if (this.detailState === 'capturing') return;
+
+        if (vp.zoom <= 1.01) {
+            if (this.detailState === 'building') {
+                this.detailState = 'idle';
+                this.detailTargetVp = null;
+            }
+            return;
+        }
+
+        if (this.panningMap || this.draggingZone) {
+            this.detailVpChangedAt = performance.now();
+            return;
+        }
+
+        const vpKey = `${vp.zoom}|${Math.round(vp.uMin * 100)}|${Math.round(vp.vMin * 100)}`;
+        const nowMs = performance.now();
+        if (vpKey !== this.detailLastVpKey) {
+            this.detailLastVpKey = vpKey;
+            this.detailVpChangedAt = nowMs;
+            if (this.detailState === 'building' && !this.isDetailCoverValid(this.detailTargetVp, vp, false)) {
+                this.detailState = 'idle';
+                this.detailTargetVp = null;
+            }
+        }
+
+        if (this.detailState === 'idle') {
+            if (this.isDetailCoverValid(this.detailCapturedVp, vp, false)) return;
+            if (nowMs - this.detailVpChangedAt < 180) return;
+
+            const capSize = Math.min(1, vp.viewSize * 1.25);
+            const centerU = vp.uMin + vp.viewSize * 0.5;
+            const centerV = vp.vMin + vp.viewSize * 0.5;
+            const uMin = Math.max(0, Math.min(1 - capSize, centerU - capSize * 0.5));
+            const vMin = Math.max(0, Math.min(1 - capSize, centerV - capSize * 0.5));
+            this.detailTargetVp = { uMin, vMin, viewSize: capSize };
+            this.detailState = 'building';
+            this.detailFastCaptured = false;
+            this.detailLastPollAt = 0;
+            this.detailBuildStartedAt = nowMs;
+        }
+
+        if (this.detailState === 'building' && this.detailTargetVp) {
+            if (nowMs - this.detailLastPollAt < 200) return;
+            this.detailLastPollAt = nowMs;
+
+            const d = this.detailTargetVp;
+            const spanX = this.mapMaxX - this.mapMinX;
+            const spanZ = this.mapMaxZ - this.mapMinZ;
+            const region: XrMapRegion = {
+                minX: this.mapMinX + d.uMin * spanX,
+                maxX: this.mapMinX + (d.uMin + d.viewSize) * spanX,
+                minZ: this.mapMinZ + d.vMin * spanZ,
+                maxZ: this.mapMinZ + (d.vMin + d.viewSize) * spanZ
+            };
+
+            const cover = this.getRegionCover?.(region) ?? null;
+            if (!cover) {
+                // Static non-tileset model: capture 1024x1024 zoomed crop in 1 frame immediately.
+                this.pendingCaptureEntities = [];
+                this.pendingCaptureHide = [];
+                this.detailCaptureFinal = true;
+                this.detailState = 'capturing';
+                this.bindCaptureHooks();
+                return;
+            }
+
+            const timedOut = nowMs - this.detailBuildStartedAt >= 10000;
+            if (!cover.pending || timedOut) {
+                this.pendingCaptureEntities = cover.entities;
+                this.pendingCaptureHide = cover.hideEntities ?? [];
+                this.detailCaptureFinal = true;
+                this.detailState = 'capturing';
+                this.bindCaptureHooks();
+            } else if (!this.detailFastCaptured && cover.entities.length > 0) {
+                // Immediate Pass-1 render from tiles already in RAM while finer tiles finish loading.
+                this.detailFastCaptured = true;
+                this.pendingCaptureEntities = cover.entities;
+                this.pendingCaptureHide = cover.hideEntities ?? [];
+                this.detailCaptureFinal = false;
+                this.detailState = 'capturing';
+                this.bindCaptureHooks();
+            }
+        }
+    }
+
+    /**
+     * Sync GPU emissiveMapTiling / Offset on the top-down photo quad, transparently switching to
+     * the high-resolution `detailColorTexture` whenever a zoomed capture covers `vp`.
      * Accounts for PlayCanvas StandardMaterial's `uniform1[2] = 1 - tiling.y - offset.y`.
      *
      * @param vp - Active normalized map viewport.
      */
     private syncPhotoUvTransform(vp: MapViewport) {
         if (!this.photoMaterial) return;
+        const useDetail = !!this.detailColorTexture && this.isDetailCoverValid(this.detailCapturedVp, vp, true);
+        let localSize = vp.viewSize;
+        let localUMin = vp.uMin;
+        let localVMin = vp.vMin;
+        if (useDetail && this.detailCapturedVp) {
+            const d = this.detailCapturedVp;
+            localSize = vp.viewSize / d.viewSize;
+            localUMin = (vp.uMin - d.uMin) / d.viewSize;
+            localVMin = (vp.vMin - d.vMin) / d.viewSize;
+        }
+
         const isWebGPU = this.app.graphicsDevice.isWebGPU;
-        const tileX = vp.viewSize;
-        const offX = vp.uMin;
-        const tileY = isWebGPU ? vp.viewSize : -vp.viewSize;
-        const offY = isWebGPU ? (1 - vp.viewSize - vp.vMin) : (vp.viewSize + vp.vMin);
+        const tileX = localSize;
+        const offX = localUMin;
+        const tileY = isWebGPU ? localSize : -localSize;
+        const offY = isWebGPU ? (1 - localSize - localVMin) : (localSize + localVMin);
 
         if (
+            useDetail === this.activePhotoIsDetail &&
             Math.abs(tileX - this.lastUvTileX) < 1e-4 &&
             Math.abs(tileY - this.lastUvTileY) < 1e-4 &&
             Math.abs(offX - this.lastUvOffX) < 1e-4 &&
@@ -1225,11 +1475,13 @@ export class XrLookDownMap {
         ) {
             return;
         }
+        this.activePhotoIsDetail = useDetail;
         this.lastUvTileX = tileX;
         this.lastUvTileY = tileY;
         this.lastUvOffX = offX;
         this.lastUvOffY = offY;
 
+        this.photoMaterial.emissiveMap = useDetail ? this.detailColorTexture : this.photoColorTexture;
         this.photoMaterial.emissiveMapTiling.set(tileX, tileY);
         this.photoMaterial.emissiveMapOffset.set(offX, offY);
         this.photoMaterial.update();
@@ -2266,7 +2518,9 @@ export class XrLookDownMap {
         this.photoMaterial?.destroy();
         this.hudMaterial?.destroy();
         this.photoRenderTarget?.destroy();
+        this.detailRenderTarget?.destroy();
         this.photoColorTexture?.destroy();
+        this.detailColorTexture?.destroy();
         this.photoDepthTexture?.destroy();
         this.hudTexture?.destroy();
         const cam = this.cameraEntity.camera;

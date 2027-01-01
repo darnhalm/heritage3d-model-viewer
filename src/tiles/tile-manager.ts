@@ -4254,6 +4254,180 @@ export class TileManager {
     }
 
     /**
+     * Collect (and stream on demand) a sharp top-down tile cover for a zoomed VR map viewport.
+     * Reuses any deeper already-ready tiles in RAM (e.g. L11 inside a preloaded zone) for
+     * instant razor-sharp re-capture, while capping new remote fetches to a compact ~48-tile
+     * frontier proportional to the zoomed span.
+     *
+     * @param region - World-space XZ rectangle of the zoomed map viewport.
+     * @param region.minX - Minimum X coordinate of the region.
+     * @param region.maxX - Maximum X coordinate of the region.
+     * @param region.minZ - Minimum Z coordinate of the region.
+     * @param region.maxZ - Maximum Z coordinate of the region.
+     * @returns Entities to enable, currently-enabled entities to hide during capture, and readiness counts.
+     */
+    ensureMapRegionCover(region: { minX: number; maxX: number; minZ: number; maxZ: number }): {
+        entities: Entity[];
+        hideEntities: Entity[];
+        pending: boolean;
+        readyCount: number;
+        totalCount: number;
+    } {
+        const entities: Entity[] = [];
+        const hideEntities: Entity[] = [];
+        if (!this.rootTile || this.disposed) {
+            return { entities, hideEntities, pending: false, readyCount: 0, totalCount: 0 };
+        }
+        this.overviewWarmupUntil = performance.now() + 2500;
+
+        const spanXZ = Math.max(1, region.maxX - region.minX, region.maxZ - region.minZ);
+        const targetError = Math.max(0.03, spanXZ / 95);
+        const maxCover = 48;
+
+        const intersectsRegion = (tile: Tile): boolean => {
+            const obb = tile.obb;
+            if (!obb) return true;
+            const ax = obb.halfAxes;
+            const ex = Math.abs(ax[0].x) + Math.abs(ax[1].x) + Math.abs(ax[2].x);
+            const ez = Math.abs(ax[0].z) + Math.abs(ax[1].z) + Math.abs(ax[2].z);
+            return obb.center.x + ex >= region.minX && obb.center.x - ex <= region.maxX &&
+                obb.center.z + ez >= region.minZ && obb.center.z - ez <= region.maxZ;
+        };
+
+        const entitySet = new Set<Entity>();
+        let pending = false;
+        let readyCount = 0;
+        let totalCount = 0;
+        let requested = 0;
+        let visited = 0;
+        const maxVisited = 2048;
+
+        const pushReadyEntity = (tile: Tile): boolean => {
+            if (tile.state !== TILE_READY || !tile.entity) return false;
+            if (this.getTileMeshInstances(tile).length === 0) return false;
+            this.overviewProtectedTiles.add(tile);
+            tile.lastUsedFrame = this.frame;
+            if (!entitySet.has(tile.entity)) {
+                entitySet.add(tile.entity);
+                entities.push(tile.entity);
+            }
+            return true;
+        };
+
+        const walk = (tile: Tile): boolean => {
+            if (visited++ >= maxVisited) return pushReadyEntity(tile);
+            if (!this.intersectsClipBox(tile) || !intersectsRegion(tile)) return true;
+
+            if (tile.externalTilesetUri) {
+                if (tile.state === TILE_FAILED) return true;
+                if (tile.externalRoot) {
+                    return walk(tile.externalRoot);
+                }
+                if (totalCount < maxCover) {
+                    this.overviewProtectedTiles.add(tile);
+                    tile.lastUsedFrame = this.frame;
+                    tile.inFrustum = true;
+                    tile.error = Math.max(tile.error, 1e6);
+                    if (tile.state === TILE_UNLOADED) {
+                        this.requestExternalTileset(tile);
+                        requested++;
+                    }
+                    totalCount++;
+                    pending = true;
+                }
+                return false;
+            }
+
+            if (tile.implicit && !tile.implicit.expanded) {
+                if (totalCount < maxCover) {
+                    this.overviewProtectedTiles.add(tile);
+                    tile.lastUsedFrame = this.frame;
+                    this.expandImplicit(tile, false);
+                    totalCount++;
+                    pending = true;
+                }
+                return false;
+            }
+
+            const children = tile.children.filter(c => this.intersectsClipBox(c) && intersectsRegion(c));
+            const hasChildren = children.length > 0;
+            const hasContent = tile.contentUris.length > 0 && tile.depth >= this.minimumRenderableDepth;
+
+            // Even if tile already satisfies targetError, descend for free into already-ready finer
+            // leaves in RAM (e.g. L11 inside a preloaded zone) so the zoomed map is ultra-sharp.
+            const allKidsReadyInRam = hasChildren && tile.depth < 11 && children.every((c) => {
+                const t = c.externalRoot ?? c;
+                return t.contentUris.length === 0 || (t.state === TILE_READY && !!t.entity);
+            });
+            const wantRefine = hasChildren && (
+                !hasContent ||
+                allKidsReadyInRam ||
+                (tile.geometricError > targetError && totalCount + children.length <= maxCover)
+            );
+
+            if (wantRefine) {
+                let allCovered = true;
+                const beforeLen = entities.length;
+                for (let i = 0; i < children.length; i++) {
+                    if (!walk(children[i])) allCovered = false;
+                }
+                if (tile.refine === 'ADD' && hasContent) {
+                    pushReadyEntity(tile);
+                } else if (!allCovered && hasContent && tile.state === TILE_READY) {
+                    // Roll back partial children and use ready parent as clean Pass-1 fallback.
+                    for (let i = beforeLen; i < entities.length; i++) {
+                        entitySet.delete(entities[i]);
+                    }
+                    entities.length = beforeLen;
+                    return pushReadyEntity(tile);
+                }
+                return allCovered;
+            }
+
+            if (!hasContent) return true;
+            if (tile.state === TILE_READY) {
+                readyCount++;
+                totalCount++;
+                return pushReadyEntity(tile);
+            }
+            if (tile.state === TILE_FAILED) {
+                readyCount++;
+                totalCount++;
+                return true;
+            }
+            if (totalCount < maxCover) {
+                this.overviewProtectedTiles.add(tile);
+                tile.lastUsedFrame = this.frame;
+                tile.inFrustum = true;
+                tile.error = Math.max(tile.error, 1e6);
+                if (tile.state === TILE_UNLOADED) {
+                    this.requestContent(tile, true);
+                    requested++;
+                }
+                totalCount++;
+                pending = true;
+            }
+            return false;
+        };
+
+        walk(this.rootTile);
+        if (requested > 0) {
+            this.queue.dispatch();
+        }
+
+        // Hide currently rendered tiles outside `entitySet` during the 1-frame ortho capture
+        // so coarse parents never z-fight with sharper region tiles.
+        for (let i = 0; i < this.prevSelection.length; i++) {
+            const ent = this.prevSelection[i].entity;
+            if (ent && ent.enabled && !entitySet.has(ent)) {
+                hideEntities.push(ent);
+            }
+        }
+
+        return { entities, hideEntities, pending, readyCount, totalCount };
+    }
+
+    /**
      * Пройти по видимым сейчас тайлам вместе с их глубиной в дереве.
      *
      * Нужно раскраске блоков по LOD: цвет выбирается по глубине, а меши приходится брать

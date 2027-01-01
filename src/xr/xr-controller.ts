@@ -24,7 +24,7 @@ import {
 import { GALLERY_DARK_STUDIO_CLEAR_COLOR, XrGalleryWall, type GalleryWallInfo } from './xr-gallery-wall';
 import { XrHandsVisuals, type XrMicrogestureAction } from './xr-hands';
 import { XrHelpPanel } from './xr-help-panel';
-import { XrLookDownMap, type XrMapOverviewState } from './xr-map';
+import { XrLookDownMap, type XrMapOverviewState, type XrMapRegion } from './xr-map';
 import { XrMarkupTool, type XrMarkupCallbacks } from './xr-markup-tool';
 import { XrPoiTour } from './xr-poi-tour';
 import { attachXrTrackingGuard, isXrSourceTracked } from './xr-pose-guard';
@@ -48,6 +48,7 @@ type XrControllerOptions = {
     getMetersPerSceneUnit: () => number;
     isWalkMode: () => boolean;
     getOverviewState?: () => XrMapOverviewState | null;
+    getMapRegionCover?: (region: XrMapRegion) => XrMapOverviewState | null;
     getGalleryWallInfo?: () => GalleryWallInfo | null;
     switchRepresentation?: (id: string) => void;
     markupCallbacks?: XrMarkupCallbacks;
@@ -351,7 +352,8 @@ export class XrSessionController {
             opts.getOverviewState,
             poi => this.jumpToPoi(poi),
             () => persistPrefs(),
-            zone => this.jumpToPreloadZoneEdge(zone)
+            zone => this.jumpToPreloadZoneEdge(zone),
+            opts.getMapRegionCover
         );
         this.poiTour = new XrPoiTour(
             opts.app,
