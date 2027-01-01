@@ -350,7 +350,8 @@ export class XrSessionController {
             opts.camera,
             opts.getOverviewState,
             poi => this.jumpToPoi(poi),
-            () => persistPrefs()
+            () => persistPrefs(),
+            zone => this.jumpToPreloadZoneEdge(zone)
         );
         this.poiTour = new XrPoiTour(
             opts.app,
@@ -1938,6 +1939,136 @@ export class XrSessionController {
                 const currentYaw = Math.atan2(-headForward.x, -headForward.z) * (180 / Math.PI);
                 this.rotateRigAroundHead(targetYaw - currentYaw);
             }
+        }
+        this.vignette.pulse(0.65);
+    }
+
+    /**
+     * Safely place the user on open walkable ground just outside the nearest edge of a newly
+     * selected preload zone, facing its center. Checks walkable slope, 2 m vertical headroom,
+     * and 4-way horizontal wall clearance (0.75 m) so the user never lands inside walls, under
+     * floors, or on top of roofs. Skips moving if already inside or within 4 m of the zone.
+     *
+     * @param zone - Selected world-space XZ preload rectangle.
+     * @param zone.minX - Minimum X coordinate of the zone.
+     * @param zone.maxX - Maximum X coordinate of the zone.
+     * @param zone.minZ - Minimum Z coordinate of the zone.
+     * @param zone.maxZ - Maximum Z coordinate of the zone.
+     */
+    private jumpToPreloadZoneEdge(zone: { minX: number; maxX: number; minZ: number; maxZ: number }) {
+        const units = 1 / Math.max(1e-6, this.opts.getMetersPerSceneUnit());
+        tmpHeadWorld.copy(this.opts.camera.getPosition());
+        tmpOriginPos.copy(this.opts.vrOrigin.getPosition());
+        const currentFloorY = tmpOriginPos.y - this.heightOffsetMeters * units;
+
+        const zcx = (zone.minX + zone.maxX) * 0.5;
+        const zcz = (zone.minZ + zone.maxZ) * 0.5;
+        const clampedX = Math.max(zone.minX, Math.min(zone.maxX, tmpHeadWorld.x));
+        const clampedZ = Math.max(zone.minZ, Math.min(zone.maxZ, tmpHeadWorld.z));
+        const outDx = tmpHeadWorld.x - clampedX;
+        const outDz = tmpHeadWorld.z - clampedZ;
+        const distToBox = Math.hypot(outDx, outDz);
+
+        // Already inside or right next to the selected building — don't yank the user unexpectedly.
+        if (distToBox <= 4 * units) {
+            return;
+        }
+
+        const nx = outDx / distToBox;
+        const nz = outDz / distToBox;
+        const tx = -nz;
+        const tz = nx;
+
+        const bounds = this.opts.getSceneBounds();
+        const boundsMaxY = bounds ? bounds.getMax().y : currentFloorY + 30 * units;
+        const boundsMinY = bounds ? bounds.getMin().y : currentFloorY - 20 * units;
+        const upDir = new Vec3(0, 1, 0);
+        const horizDirs = [
+            new Vec3(1, 0, 0),
+            new Vec3(-1, 0, 0),
+            new Vec3(0, 0, 1),
+            new Vec3(0, 0, -1)
+        ];
+
+        const outwardStepsM = [4.5, 6.5, 9, 12];
+        const lateralOffsetsM = [0, 3, -3, 6, -6];
+        let bestPoint: Vec3 | null = null;
+        let bestScore = Number.POSITIVE_INFINITY;
+
+        for (let oi = 0; oi < outwardStepsM.length; oi++) {
+            const outDist = outwardStepsM[oi] * units;
+            for (let li = 0; li < lateralOffsetsM.length; li++) {
+                const latDist = lateralOffsetsM[li] * units;
+                const px = clampedX + nx * outDist + tx * latDist;
+                const pz = clampedZ + nz * outDist + tz * latDist;
+
+                // Start downward probe ~10 m above current ground so we land on outdoor ground
+                // rather than high roofs/tree canopies; fall back to top of scene bounds if empty.
+                const lowStartY = currentFloorY + 10 * units;
+                const maxDrop = Math.max(25 * units, lowStartY - boundsMinY + 5 * units);
+                tmpProbeOrigin.set(px, lowStartY, pz);
+                let hit = this.opts.probeWalkSurface(tmpProbeOrigin, DOWN, maxDrop);
+                if (!hit && boundsMaxY + 2 * units > lowStartY) {
+                    const highStartY = boundsMaxY + 2 * units;
+                    tmpProbeOrigin.set(px, highStartY, pz);
+                    hit = this.opts.probeWalkSurface(tmpProbeOrigin, DOWN, highStartY - boundsMinY + 5 * units);
+                }
+                if (!hit || Math.abs(hit.normal.y) < 0.65) continue;
+
+                // Reject roof/upper-story landings far above outdoor ground level.
+                const dyMeters = (hit.point.y - currentFloorY) / units;
+                if (dyMeters > 6) continue;
+
+                // Check 2.0 m vertical headroom above landing point (never inside hollow foundation/wall).
+                tmpProbeOrigin.set(px, hit.point.y + 0.15 * units, pz);
+                const ceilingHit = this.opts.probeWalkSurface(tmpProbeOrigin, upDir, 2.2 * units);
+                if (ceilingHit && ceilingHit.distance < 2.0 * units) continue;
+
+                // Check 4-way horizontal wall clearance (0.75 m) at chest height.
+                tmpProbeOrigin.set(px, hit.point.y + 1.1 * units, pz);
+                let wallTooClose = false;
+                let minWallClearanceM = 1.0;
+                for (let hi = 0; hi < horizDirs.length; hi++) {
+                    const wHit = this.opts.probeWalkSurface(tmpProbeOrigin, horizDirs[hi], 0.9 * units);
+                    if (wHit) {
+                        const clearM = wHit.distance / units;
+                        if (clearM < minWallClearanceM) minWallClearanceM = clearM;
+                        if (clearM < 0.75) {
+                            wallTooClose = true;
+                            break;
+                        }
+                    }
+                }
+                if (wallTooClose) continue;
+
+                const score = outwardStepsM[oi] + Math.abs(lateralOffsetsM[li]) * 0.6 +
+                    Math.abs(dyMeters) * 0.5 + (1 - minWallClearanceM) * 4;
+                if (score < bestScore) {
+                    bestScore = score;
+                    bestPoint = hit.point.clone();
+                }
+                // First clean open-ground landing close to the near edge is ideal — stop early.
+                if (oi <= 1 && li === 0 && minWallClearanceM >= 0.9) {
+                    break;
+                }
+            }
+            if (bestPoint && oi <= 1 && bestScore < 7.5) break;
+        }
+
+        const landing = bestPoint ?? new Vec3(
+            clampedX + nx * 5 * units,
+            currentFloorY,
+            clampedZ + nz * 5 * units
+        );
+
+        this.teleportHeadToFloor(landing);
+        const lookDx = zcx - landing.x;
+        const lookDz = zcz - landing.z;
+        if (Math.hypot(lookDx, lookDz) > 0.2 * units) {
+            const targetYaw = Math.atan2(-lookDx, -lookDz) * (180 / Math.PI);
+            const headForward = this.opts.camera.forward;
+            const currentYaw = Math.atan2(-headForward.x, -headForward.z) * (180 / Math.PI);
+            this.rotateRigAroundHead(targetYaw - currentYaw);
         }
         this.vignette.pulse(0.65);
     }

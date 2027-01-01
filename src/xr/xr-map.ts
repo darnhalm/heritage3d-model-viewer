@@ -208,6 +208,8 @@ export class XrLookDownMap {
 
     private readonly onJumpToPoi?: (poi: XrPoiTarget) => void;
 
+    private readonly onZoneSelected?: (zone: { minX: number; maxX: number; minZ: number; maxZ: number }) => void;
+
     private initialized = false;
 
     private photoLayer: Layer | null = null;
@@ -350,13 +352,15 @@ export class XrLookDownMap {
         cameraEntity: Entity,
         getOverviewState?: () => XrMapOverviewState | null,
         onJumpToPoi?: (poi: XrPoiTarget) => void,
-        _onAutoShowChanged?: (enabled: boolean) => void
+        _onAutoShowChanged?: (enabled: boolean) => void,
+        onZoneSelected?: (zone: { minX: number; maxX: number; minZ: number; maxZ: number }) => void
     ) {
         this.app = app;
         this.observer = observer;
         this.cameraEntity = cameraEntity;
         this.getOverviewState = getOverviewState;
         this.onJumpToPoi = onJumpToPoi;
+        this.onZoneSelected = onZoneSelected;
     }
 
     private ensureInitialized() {
@@ -1411,6 +1415,7 @@ export class XrLookDownMap {
         this.dragStartWorld = null;
         this.dragCurWorld = null;
         this.observer.set('xr.preloadZone', JSON.stringify(this.activeZone));
+        this.onZoneSelected?.(this.activeZone);
         this.forceRedraw = true;
     }
 

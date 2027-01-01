@@ -354,6 +354,15 @@ const VR_FOVEA_INNER_RAD = (18 * Math.PI) / 180;
 /** Внешний край периферийного спада детализации в VR (~48° в радианах). */
 const VR_FOVEA_OUTER_RAD = (48 * Math.PI) / 180;
 
+/** Буфер (в мировых единицах / м) вокруг выделенной области предзагрузки, где сохраняется полная детализация фасадов. */
+const PRELOAD_ZONE_FOCUS_MARGIN = 12;
+
+/** Расстояние (м) от границы области предзагрузки, при уходе дальше которого снимается ограничение LOD снаружи. */
+const PRELOAD_ZONE_EXIT_RELEASE = 28;
+
+/** Максимальная глубина тайлов вне выделенной области (+буфер), пока пользователь находится в зоне фокуса. */
+const PRELOAD_ZONE_OUTSIDE_MAX_DEPTH = 7;
+
 /** Через сколько кадров вне поля зрения снимать ожидающую VR-заявку (~0.35–0.4 с). */
 const VR_QUEUE_STALE_FRAMES = 30;
 
@@ -775,6 +784,9 @@ export class TileManager {
     private readonly preloadZoneDiskRetryAfter = new Map<string, number>();
 
     private preloadZoneDiskAbort: AbortController | null = null;
+
+    /** Активен ли режим фокуса на выделенной области (всё за рамкой +12 м ограничено обзорным LOD). */
+    private preloadZoneFocusActive = false;
 
     /** Одноразовый таймер пробуждения для троттлинга предзагрузки и бэкоффа ретраев при `autoRender === false`. */
     private wakeupTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1635,6 +1647,8 @@ export class TileManager {
         } else {
             this.vrDrawCallScale = 1;
         }
+        this.preloadZoneFocusActive = vrActive && !this.imageLayer && !!this.preloadZone &&
+            this.distanceToPreloadZoneXZ(this.view.cameraPos) <= PRELOAD_ZONE_EXIT_RELEASE;
         this.lastFrameMemoryRatio = byteBudget > 0 ? cachedBytes / byteBudget : 0;
         // On Quest 3, 3 parallel main-thread GLB decodes + texture uploads halve FPS (38 -> 19).
         // Capping VR concurrency to 2 keeps frame pacing smooth while disk-cache loads stay snappy.
@@ -1800,6 +1814,9 @@ export class TileManager {
         const outsideInterior = this.interiorSphereRadius !== null && !!tile.obb &&
             distanceToObb(tile.obb, this.interiorSphereCenter) > this.interiorSphereRadius;
         const inZone = !!this.preloadZone && this.tileIntersectsPreloadZone(tile);
+        const inZoneBuffered = inZone || (!!this.preloadZone && this.tileIntersectsPreloadZone(tile, PRELOAD_ZONE_FOCUS_MARGIN));
+        const vrOutsideZoneFocus = this.preloadZoneFocusActive && !inZoneBuffered;
+        const allowOutsideZoneLoad = !vrOutsideZoneFocus || tile.depth <= PRELOAD_ZONE_OUTSIDE_MAX_DEPTH;
         tile.lastUsedFrame = this.frame;
         tile.distance = distance;
         tile.central = this.isCentral(tile);
@@ -1808,8 +1825,8 @@ export class TileManager {
             this.walking.invalidate();
         }
 
-        if (tile.externalTilesetUri && !tile.externalRoot && tile.state === TILE_UNLOADED) {
-            if (!outsideInterior && !this.preloadZonePinned.has(tile) && tile.central && tile.distance < 35) {
+        if (allowOutsideZoneLoad && tile.externalTilesetUri && !tile.externalRoot && tile.state === TILE_UNLOADED) {
+            if (!outsideInterior && !vrOutsideZoneFocus && !this.preloadZonePinned.has(tile) && tile.central && tile.distance < 35) {
                 this.frameHasPendingVisibleTiles = true;
             }
             this.requestExternalTileset(tile);
@@ -1819,8 +1836,8 @@ export class TileManager {
         // его экранной ошибке. До масок про узел не известно вообще ничего: ни есть ли у
         // него контент, ни есть ли дети. При этом лишнего не качается: сюда попадают
         // только узлы, в которые родитель решил углубиться.
-        if (!this.interactive && tile.implicit && !tile.implicit.expanded) {
-            if (!outsideInterior && !this.preloadZonePinned.has(tile) && tile.central && tile.distance < 35) {
+        if (allowOutsideZoneLoad && !this.interactive && tile.implicit && !tile.implicit.expanded) {
+            if (!outsideInterior && !vrOutsideZoneFocus && !this.preloadZonePinned.has(tile) && tile.central && tile.distance < 35) {
                 this.frameHasPendingVisibleTiles = true;
             }
             this.expandImplicit(tile);
@@ -1835,7 +1852,7 @@ export class TileManager {
 
         tile.error = terminal ? 0 : (tile.obb ? this.projectedError(tile) : Infinity);
 
-        if (this.interactive && tile.implicit && !tile.implicit.expanded && !tile.implicit.pending) {
+        if (allowOutsideZoneLoad && this.interactive && tile.implicit && !tile.implicit.expanded && !tile.implicit.pending) {
             this.offerHierarchyCandidate(tile);
         }
 
@@ -1883,7 +1900,9 @@ export class TileManager {
             const oversample = tile.wasRefined ? 1.25 : 1.05;
             return tile.texelDensity >= pxPerWorldUnit * foveaPpdScale * govPpdScale * oversample;
         })();
-        const vrMicroCap = vrDiskZoneCap || vrTexelCap || (vrActive && this.lastFrameMemoryRatio > 0.70 &&
+        const vrOutsideZoneCap = vrOutsideZoneFocus &&
+            tile.depth >= PRELOAD_ZONE_OUTSIDE_MAX_DEPTH && tile.state === TILE_READY;
+        const vrMicroCap = vrOutsideZoneCap || vrDiskZoneCap || vrTexelCap || (vrActive && this.lastFrameMemoryRatio > 0.70 &&
             tile.geometricError > 0 && tile.geometricError <= 0.07 && tile.state === TILE_READY);
 
         // Уточняем по экранной ошибке (near/крупные — раньше), но при изоляции не глубже
@@ -1897,10 +1916,10 @@ export class TileManager {
         // Skip downloading intermediate REPLACE meshes when all finer preloaded leaves inside this
         // zone branch are already TILE_READY in RAM (saves ~35-45% bandwidth and memory).
         const skipIntermediateForReadyZone = refine && zoneBranchReady && tile.refine === 'REPLACE' && tile.state === TILE_UNLOADED;
-        if (!skipIntermediateForReadyZone) {
+        if (allowOutsideZoneLoad && !skipIntermediateForReadyZone) {
             this.requestContent(tile);
         }
-        if (!outsideInterior && tile.contentUris.length > 0 && (tile.state === TILE_QUEUED || tile.state === TILE_LOADING) &&
+        if (!outsideInterior && !vrOutsideZoneFocus && tile.contentUris.length > 0 && (tile.state === TILE_QUEUED || tile.state === TILE_LOADING) &&
             !this.preloadZonePinned.has(tile) && tile.central && tile.distance < 30) {
             this.frameHasPendingVisibleTiles = true;
         }
@@ -3386,7 +3405,7 @@ export class TileManager {
         }
     }
 
-    private tileIntersectsPreloadZone(tile: Tile): boolean {
+    private tileIntersectsPreloadZone(tile: Tile, margin = 0): boolean {
         const z = this.preloadZone;
         if (!z) return false;
         const obb = tile.obb;
@@ -3394,8 +3413,16 @@ export class TileManager {
         const ax = obb.halfAxes;
         const ex = Math.abs(ax[0].x) + Math.abs(ax[1].x) + Math.abs(ax[2].x);
         const ez = Math.abs(ax[0].z) + Math.abs(ax[1].z) + Math.abs(ax[2].z);
-        return obb.center.x + ex >= z.minX && obb.center.x - ex <= z.maxX &&
-            obb.center.z + ez >= z.minZ && obb.center.z - ez <= z.maxZ;
+        return obb.center.x + ex >= z.minX - margin && obb.center.x - ex <= z.maxX + margin &&
+            obb.center.z + ez >= z.minZ - margin && obb.center.z - ez <= z.maxZ + margin;
+    }
+
+    private distanceToPreloadZoneXZ(pos: Vec3): number {
+        const z = this.preloadZone;
+        if (!z) return Number.POSITIVE_INFINITY;
+        const dx = pos.x < z.minX ? (z.minX - pos.x) : (pos.x > z.maxX ? (pos.x - z.maxX) : 0);
+        const dz = pos.z < z.minZ ? (z.minZ - pos.z) : (pos.z > z.maxZ ? (pos.z - z.maxZ) : 0);
+        return Math.hypot(dx, dz);
     }
 
     /**
