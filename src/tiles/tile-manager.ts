@@ -307,9 +307,6 @@ const CACHE_LOW_MEMORY_GB = 4;
  */
 const CACHE_BYTES_MOBILE_MAX = 128 * 1024 * 1024;
 
-/** Максимальная глубина новых подгрузок вне сферы интерьера (держит фон без дыр и не отбирает трафик у комнаты). */
-const OUTSIDE_INTERIOR_MAX_LOAD_DEPTH = 6;
-
 const isNonRetryableTileError = (err: unknown): boolean => {
     if (err instanceof TypeError || err instanceof SyntaxError || err instanceof RangeError) return true;
     const msg = err instanceof Error ? err.message : String(err ?? '');
@@ -1769,6 +1766,7 @@ export class TileManager {
         const distance = tile.obb ? distanceToObb(tile.obb, this.view.cameraPos) : 0;
         const outsideInterior = this.interiorSphereRadius !== null && !!tile.obb &&
             distanceToObb(tile.obb, this.interiorSphereCenter) > this.interiorSphereRadius;
+        const inZone = !!this.preloadZone && this.tileIntersectsPreloadZone(tile);
         tile.lastUsedFrame = this.frame;
         tile.distance = distance;
         tile.central = this.isCentral(tile);
@@ -1777,9 +1775,7 @@ export class TileManager {
             this.walking.invalidate();
         }
 
-        const allowNewLoads = !outsideInterior || tile.depth <= OUTSIDE_INTERIOR_MAX_LOAD_DEPTH;
-
-        if (allowNewLoads && tile.externalTilesetUri && !tile.externalRoot && tile.state === TILE_UNLOADED) {
+        if (tile.externalTilesetUri && !tile.externalRoot && tile.state === TILE_UNLOADED) {
             if (!outsideInterior && !this.preloadZonePinned.has(tile) && tile.central && tile.distance < 35) {
                 this.frameHasPendingVisibleTiles = true;
             }
@@ -1790,7 +1786,7 @@ export class TileManager {
         // его экранной ошибке. До масок про узел не известно вообще ничего: ни есть ли у
         // него контент, ни есть ли дети. При этом лишнего не качается: сюда попадают
         // только узлы, в которые родитель решил углубиться.
-        if (allowNewLoads && !this.interactive && tile.implicit && !tile.implicit.expanded) {
+        if (!this.interactive && tile.implicit && !tile.implicit.expanded) {
             if (!outsideInterior && !this.preloadZonePinned.has(tile) && tile.central && tile.distance < 35) {
                 this.frameHasPendingVisibleTiles = true;
             }
@@ -1806,11 +1802,10 @@ export class TileManager {
 
         tile.error = terminal ? 0 : (tile.obb ? this.projectedError(tile) : Infinity);
 
-        if (allowNewLoads && this.interactive && tile.implicit && !tile.implicit.expanded && !tile.implicit.pending) {
+        if (this.interactive && tile.implicit && !tile.implicit.expanded && !tile.implicit.pending) {
             this.offerHierarchyCandidate(tile);
         }
 
-        const inZone = !!this.preloadZone && this.tileIntersectsPreloadZone(tile);
         const zoneBranchReady = inZone && this.preloadZoneReadyAncestors.has(tile);
         const zoneChildrenReady = zoneBranchReady || (inZone && children.length > 0 && children.every((c) => {
             const target = c.externalRoot ?? c;
@@ -1818,7 +1813,11 @@ export class TileManager {
         }));
         const releaseHysteresis = (this.interiorSphereRadius !== null || inZone) ? 0.35 : HYSTERESIS;
         const zoneBoost = zoneChildrenReady ? 0.90 : 1;
-        const threshold = this.errorTarget(tile.distance) * zoneBoost * (tile.wasRefined ? 1 - releaseHysteresis : 1 + HYSTERESIS);
+        // Outside the interior room sphere, never freeze visible building walls or cull to empty void.
+        // Only apply a gentle 1.6x SSE coarsening to distant outdoor scenery outside the preload zone
+        // so the preloaded building stays 100% sharp from every side and reloads cleanly after eviction.
+        const outsideScale = (outsideInterior && !inZone) ? 1.6 : 1;
+        const threshold = this.errorTarget(tile.distance) * zoneBoost * outsideScale * (tile.wasRefined ? 1 - releaseHysteresis : 1 + HYSTERESIS);
         // Structural/external nodes have no drawable fallback of their own. Their children
         // must be visited even when the wrapper's geometricError is zero.
         // Only bypass unloaded intermediate nodes when their preloaded leaf cover is ready in RAM;
@@ -1845,30 +1844,18 @@ export class TileManager {
         const vrMicroCap = vrDiskZoneCap || vrTexelCap || (this.xrFrustums.length > 0 && this.lastFrameMemoryRatio > 0.70 &&
             tile.geometricError > 0 && tile.geometricError <= 0.07 && tile.state === TILE_READY);
 
-        // Outside the interior room sphere, never cull to empty void (which caused doorway holes
-        // and `vis=2` collapses on exit). Instead, keep already-ready exterior tiles rendered and
-        // warm in RAM, while stopping new refinement deeper than `OUTSIDE_INTERIOR_MAX_LOAD_DEPTH`.
-        const outsideInteriorCanRefine = !outsideInterior ||
-            tile.contentUris.length === 0 ||
-            (tile.depth < OUTSIDE_INTERIOR_MAX_LOAD_DEPTH && tile.state !== TILE_READY) ||
-            (tile.depth < 10 && children.length > 0 && children.every((c) => {
-                const target = c.externalRoot ?? c;
-                if (target.obb && !this.isSphereInFrustum(target.obb.sphere)) return true;
-                return target.contentUris.length === 0 || (target.state === TILE_READY && !!target.entity);
-            }));
-
         // Уточняем по экранной ошибке (near/крупные — раньше), но при изоляции не глубже
         // выбранного уровня. Так на больших сценах далёкие/мелкие фрагменты не грузятся
         // (SSE их не требует), а показываются только те тайлы уровня D, до которых обход
         // реально дошёл — то есть видимые вблизи фрагменты, а не весь уровень целиком.
-        const refine = !terminal && !vrMicroCap && outsideInteriorCanRefine && children.length > 0 &&
+        const refine = !terminal && !vrMicroCap && children.length > 0 &&
             (tile.depth < this.minimumRenderableDepth || needsDetail) &&
             (this.lodIsolate === null || tile.depth < this.lodIsolate);
 
         // Skip downloading intermediate REPLACE meshes when all finer preloaded leaves inside this
         // zone branch are already TILE_READY in RAM (saves ~35-45% bandwidth and memory).
         const skipIntermediateForReadyZone = refine && zoneBranchReady && tile.refine === 'REPLACE' && tile.state === TILE_UNLOADED;
-        if (allowNewLoads && !skipIntermediateForReadyZone) {
+        if (!skipIntermediateForReadyZone) {
             this.requestContent(tile);
         }
         if (!outsideInterior && tile.contentUris.length > 0 && (tile.state === TILE_QUEUED || tile.state === TILE_LOADING) &&
@@ -1969,16 +1956,9 @@ export class TileManager {
             return true;
         }
         const distance = child.obb ? distanceToObb(child.obb, this.view.cameraPos) : 0;
-        const outsideInterior = this.interiorSphereRadius !== null && !!child.obb &&
-            distanceToObb(child.obb, this.interiorSphereCenter) > this.interiorSphereRadius;
         child.lastUsedFrame = this.frame;
         child.distance = distance;
         child.central = this.isCentral(child);
-        if (outsideInterior) {
-            // Never let an unloaded outside-sphere child replace a ready parent (which would punch
-            // holes in doorways/windows); only allow replacement if the child is already in RAM.
-            return child.contentUris.length === 0 || (child.state === TILE_READY && !!child.entity);
-        }
 
         // If all preloaded zone leaves beneath this intermediate REPLACE node are already ready in
         // RAM, allow traversal to jump directly to those crisp leaves without loading intermediate LODs.
@@ -3087,10 +3067,11 @@ export class TileManager {
         const vrTileCap = this.preloadZone ? VR_ZONE_MAX_CACHED_TILES : VR_MAX_CACHED_TILES;
         const effectiveMaxTiles = isVr ? Math.max(this.options.maxCachedTiles, vrTileCap) : this.options.maxCachedTiles;
         let excessTiles = this.loaded.size - effectiveMaxTiles;
-        // When memory pressure coarsened LOD, evict stale tiles past the release threshold so errorTargetScale can recover.
-        const targetBytes = this.errorTargetScale > 1.001 ?
+        // Gently trim ~6% headroom on minor budget touch (avoiding -88 MB cliff purges that evict
+        // an entire wing of the building); only drop to the full release fraction under sustained pressure.
+        const targetBytes = this.errorTargetScale > 1.15 ?
             Math.floor(byteBudget * MEMORY_RELEASE_FRACTION * 0.95) :
-            byteBudget;
+            (this.errorTargetScale > 1.001 ? Math.floor(byteBudget * 0.94) : byteBudget);
         let excessBytes = cachedBytes - targetBytes;
         let remainingBytes = cachedBytes;
         if (excessTiles <= 0 && excessBytes <= 0) {
