@@ -22,6 +22,8 @@ import {
     Vec3,
     type AppBase,
     type BoundingBox,
+    type LightComponent,
+    type RenderComponent,
     type XrInputSource
 } from 'playcanvas';
 
@@ -222,6 +224,8 @@ export class XrLookDownMap {
 
     private initialized = false;
 
+    private captureLayer: Layer | null = null;
+
     private photoLayer: Layer | null = null;
 
     private layer: Layer | null = null;
@@ -344,6 +348,10 @@ export class XrLookDownMap {
 
     private tempEnabledRestore: Array<{ entity: Entity; wasEnabled: boolean }> = [];
 
+    private tempRenderLayersRestore: Array<{ rc: RenderComponent; layers: number[] }> = [];
+
+    private tempLightLayersRestore: Array<{ light: LightComponent; layers: number[] }> = [];
+
     private captureHooksBound = false;
 
     private trail: Array<{ x: number; z: number }> = [];
@@ -406,6 +414,11 @@ export class XrLookDownMap {
     private ensureInitialized() {
         if (this.initialized || this.disposed) return;
         this.initialized = true;
+
+        this.captureLayer = new Layer({
+            name: 'XrLookDownMapCapture'
+        });
+        this.app.scene.layers.push(this.captureLayer);
 
         this.photoLayer = new Layer({
             name: 'XrLookDownMapPhoto',
@@ -842,20 +855,56 @@ export class XrLookDownMap {
             camComp.renderTarget = this.photoRenderTarget;
         }
 
-        // Enable the top-down map cover and hide superseded coarse tiles AFTER TileManager.update()
-        // finishes and BEFORE orthoCamEntity renders, so frustum culling never interferes mid-frame.
-        const restore: Array<{ entity: Entity; wasEnabled: boolean }> = [];
-        for (let i = 0; i < this.pendingCaptureHide.length; i++) {
-            const entity = this.pendingCaptureHide[i];
-            restore.push({ entity, wasEnabled: entity.enabled });
-            entity.enabled = false;
+        // Isolate map tile capture onto `captureLayer` (never rendered by the main VR stereo camera)
+        // so the main scene NEVER hides or flashes a single tile during 1-frame ortho re-captures.
+        const useIsolatedLayer = !!this.captureLayer && this.pendingCaptureEntities.length > 0;
+        if (camComp) {
+            camComp.layers = useIsolatedLayer ? [this.captureLayer!.id] : [LAYERID_WORLD];
         }
-        for (let i = 0; i < this.pendingCaptureEntities.length; i++) {
-            const entity = this.pendingCaptureEntities[i];
-            restore.push({ entity, wasEnabled: entity.enabled });
-            entity.enabled = true;
+
+        const entityRestore: Array<{ entity: Entity; wasEnabled: boolean }> = [];
+        const renderRestore: Array<{ rc: RenderComponent; layers: number[] }> = [];
+        const lightRestore: Array<{ light: LightComponent; layers: number[] }> = [];
+
+        if (useIsolatedLayer && this.captureLayer) {
+            const capLayerId = this.captureLayer.id;
+            const seenEntities = new Set<Entity>();
+            for (let i = 0; i < this.pendingCaptureEntities.length; i++) {
+                const entity = this.pendingCaptureEntities[i];
+                if (!entity.parent || seenEntities.has(entity)) continue;
+                seenEntities.add(entity);
+                const wasEnabled = entity.enabled;
+                const renders = entity.findComponents('render') as RenderComponent[];
+                for (let r = 0; r < renders.length; r++) {
+                    const rc = renders[r];
+                    const oldLayers = [...rc.layers];
+                    renderRestore.push({ rc, layers: oldLayers });
+                    // If already visible in VR, keep LAYERID_WORLD so the main stereo camera sees it
+                    // unchanged; if offscreen, render ONLY on captureLayer so VR never sees extra tiles.
+                    rc.layers = wasEnabled ?
+                        (oldLayers.includes(capLayerId) ? oldLayers : [...oldLayers, capLayerId]) :
+                        [capLayerId];
+                }
+                if (!wasEnabled) {
+                    entityRestore.push({ entity, wasEnabled });
+                    entity.enabled = true;
+                }
+            }
+            const lights = this.app.root.findComponents('light') as LightComponent[];
+            for (let l = 0; l < lights.length; l++) {
+                const light = lights[l];
+                if (!light.enabled) continue;
+                const oldLayers = [...light.layers];
+                if (!oldLayers.includes(capLayerId)) {
+                    lightRestore.push({ light, layers: oldLayers });
+                    light.layers = [...oldLayers, capLayerId];
+                }
+            }
         }
-        this.tempEnabledRestore = restore;
+
+        this.tempEnabledRestore = entityRestore;
+        this.tempRenderLayersRestore = renderRestore;
+        this.tempLightLayersRestore = lightRestore;
         this.orthoCamEntity.enabled = true;
     };
 
@@ -903,6 +952,20 @@ export class XrLookDownMap {
     }
 
     private restoreTempTileVisibility() {
+        for (let i = 0; i < this.tempLightLayersRestore.length; i++) {
+            const item = this.tempLightLayersRestore[i];
+            if (item.light.entity?.parent) {
+                item.light.layers = item.layers;
+            }
+        }
+        this.tempLightLayersRestore = [];
+        for (let i = 0; i < this.tempRenderLayersRestore.length; i++) {
+            const item = this.tempRenderLayersRestore[i];
+            if (item.rc.entity?.parent) {
+                item.rc.layers = item.layers;
+            }
+        }
+        this.tempRenderLayersRestore = [];
         for (const item of this.tempEnabledRestore) {
             if (item.entity.parent) {
                 item.entity.enabled = item.wasEnabled;
@@ -2527,6 +2590,7 @@ export class XrLookDownMap {
         if (cam) {
             cam.layers = cam.layers.filter(id => id !== this.layer?.id && id !== this.photoLayer?.id);
         }
+        if (this.captureLayer) this.app.scene.layers.remove(this.captureLayer);
         if (this.photoLayer) this.app.scene.layers.remove(this.photoLayer);
         if (this.layer) this.app.scene.layers.remove(this.layer);
     }
