@@ -281,6 +281,34 @@ function buildH3drTileEntity(app: AppBase, buffer: ArrayBuffer): { entity: Entit
     };
 }
 
+const glbJsonDecoder = new TextDecoder();
+
+/**
+ * Detect valid but empty glTF/GLB tiles (e.g. Geoscan/Metashape archive leaves without a `scenes`
+ * array) before handing them to PlayCanvas's GLB parser, which throws `Cannot read properties of
+ * undefined (reading 'length')` when `gltf.scenes` is absent.
+ *
+ * @param buffer - Raw GLB bytes.
+ * @returns `true` if the GLB JSON chunk explicitly has no scenes to instantiate.
+ */
+const isEmptySceneGlb = (buffer: ArrayBuffer): boolean => {
+    if (buffer.byteLength < 20) return false;
+    const view = new DataView(buffer);
+    if (view.getUint32(0, true) !== 0x46546C67) return false; // 'glTF'
+    const chunkLen = view.getUint32(12, true);
+    const chunkType = view.getUint32(16, true);
+    if (chunkType !== 0x4E4F534A || chunkLen === 0 || 20 + chunkLen > buffer.byteLength) return false; // 'JSON'
+    const jsonText = glbJsonDecoder.decode(new Uint8Array(buffer, 20, chunkLen));
+    // Fast path: 99.9% of tiles contain `"scenes"` with at least one scene.
+    if (jsonText.includes('"scenes"') && !/"scenes"\s*:\s*\[\s*\]/.test(jsonText)) return false;
+    try {
+        const parsed = JSON.parse(jsonText) as { scenes?: unknown[] };
+        return !Array.isArray(parsed.scenes) || parsed.scenes.length === 0;
+    } catch {
+        return false;
+    }
+};
+
 // A unique logical URL keeps PlayCanvas from sharing resources across managers.
 // The container parser consumes contents directly and may release the bytes after parsing.
 let tileAssetId = 0;
@@ -373,6 +401,12 @@ export async function loadTileContent(
                 const unwrapped = unwrapB3dm(buffer);
                 buffer = unwrapped.glb;
                 rtcCenter = unwrapped.rtcCenter;
+            }
+
+            if (isEmptySceneGlb(buffer)) {
+                const entity = new Entity('emptyGlbTile');
+                created.push(entity);
+                return { entity, rtcCenter, bytes, isHdr: false, fromDisk };
             }
 
             const embeddedHdr = extractGlbEmbeddedHdr(buffer);

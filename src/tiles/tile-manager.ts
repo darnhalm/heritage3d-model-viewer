@@ -307,21 +307,31 @@ const CACHE_LOW_MEMORY_GB = 4;
  */
 const CACHE_BYTES_MOBILE_MAX = 128 * 1024 * 1024;
 
+/** Максимальная глубина новых подгрузок вне сферы интерьера (держит фон без дыр и не отбирает трафик у комнаты). */
+const OUTSIDE_INTERIOR_MAX_LOAD_DEPTH = 6;
+
+const isNonRetryableTileError = (err: unknown): boolean => {
+    if (err instanceof TypeError || err instanceof SyntaxError || err instanceof RangeError) return true;
+    const msg = err instanceof Error ? err.message : String(err ?? '');
+    return /\b(?:TypeError|SyntaxError|RangeError)\b|\bHTTP\s+(?:400|403|404|410)\b/.test(msg);
+};
+
 /**
- * VR-бюджет кэша (сжатые GLB): на Quest 3 сжатые GLB распаковываются в 3–4× больший объём
- * декодированных текстур VRAM. 128 МБ GLB (~350–400 МБ VRAM) и 256 тайлов держат 360°-окружение
- * горячим без переполнения ОЗУ и запуска Android `kcompactd0`.
+ * VR-бюджет кэша (сжатые GLB): по реальным замерам `dumpsys meminfo` на Quest 3 при 192 МБ
+ * кэша браузер занимал лишь ~171 МБ PSS (285 МБ RSS / 35 МБ GL mtrack), но жёсткий потолок
+ * вызывал постоянное вытеснение и повторный парсинг GLB с диска (82% времени, падение FPS вдвое).
+ * 256 МБ базово и 384 МБ при выделенной зоне предзагрузки держат в ОЗУ и комнату, и внешний фон.
  */
-const CACHE_BYTES_VR_MAX = 128 * 1024 * 1024;
+const CACHE_BYTES_VR_MAX = 256 * 1024 * 1024;
 
 /** Повышенный безопасный VR-бюджет кэша (сжатые GLB) при явном выделении области предзагрузки на карте. */
-const CACHE_BYTES_VR_ZONE_MAX = 192 * 1024 * 1024;
+const CACHE_BYTES_VR_ZONE_MAX = 384 * 1024 * 1024;
 
-/** Потолок числа загруженных тайлов в VR (при жёстком лимите 128 МБ — чтобы мелкие глубокие GLB не вытесняли родителей). */
-const VR_MAX_CACHED_TILES = 512;
+/** Потолок числа загруженных тайлов в VR. */
+const VR_MAX_CACHED_TILES = 900;
 
 /** Повышенный потолок числа загруженных тайлов в VR при активной зоне предзагрузки с карты. */
-const VR_ZONE_MAX_CACHED_TILES = 640;
+const VR_ZONE_MAX_CACHED_TILES = 1280;
 
 /** Угловая скорость поворота головы (град/с), при которой временно придерживаются мелкие запросы. */
 const VR_FAST_TURN_DEG_PER_SEC = 55;
@@ -1596,7 +1606,9 @@ export class TileManager {
         const reconcileInterior = wasInterior || !!walkView;
         const vrActive = this.xrFrustums.length > 0;
         this.lastFrameMemoryRatio = byteBudget > 0 ? cachedBytes / byteBudget : 0;
-        this.queue.setMaxConcurrent(vrActive ? Math.min(this.options.maxConcurrent, 3) : this.options.maxConcurrent);
+        // On Quest 3, 3 parallel main-thread GLB decodes + texture uploads halve FPS (38 -> 19).
+        // Capping VR concurrency to 2 keeps frame pacing smooth while disk-cache loads stay snappy.
+        this.queue.setMaxConcurrent(vrActive ? Math.min(this.options.maxConcurrent, 2) : this.options.maxConcurrent);
         this.queue.setCollecting(reconcileInterior || !!this.interactive || vrActive);
         this.frameHasPendingVisibleTiles = false;
         const selection: Tile[] = [];
@@ -1755,18 +1767,20 @@ export class TileManager {
             return true;
         }
         const distance = tile.obb ? distanceToObb(tile.obb, this.view.cameraPos) : 0;
-        if (this.interiorSphereRadius !== null && tile.obb &&
-            distanceToObb(tile.obb, this.interiorSphereCenter) > this.interiorSphereRadius) return true;
+        const outsideInterior = this.interiorSphereRadius !== null && !!tile.obb &&
+            distanceToObb(tile.obb, this.interiorSphereCenter) > this.interiorSphereRadius;
         tile.lastUsedFrame = this.frame;
         tile.distance = distance;
         tile.central = this.isCentral(tile);
-        if (tile.walkPriority === 'prefetch') {
+        if (!outsideInterior && tile.walkPriority === 'prefetch') {
             tile.walkPriority = undefined;
             this.walking.invalidate();
         }
 
-        if (tile.externalTilesetUri && !tile.externalRoot && tile.state === TILE_UNLOADED) {
-            if (!this.preloadZonePinned.has(tile) && tile.central && tile.distance < 35) {
+        const allowNewLoads = !outsideInterior || tile.depth <= OUTSIDE_INTERIOR_MAX_LOAD_DEPTH;
+
+        if (allowNewLoads && tile.externalTilesetUri && !tile.externalRoot && tile.state === TILE_UNLOADED) {
+            if (!outsideInterior && !this.preloadZonePinned.has(tile) && tile.central && tile.distance < 35) {
                 this.frameHasPendingVisibleTiles = true;
             }
             this.requestExternalTileset(tile);
@@ -1776,8 +1790,8 @@ export class TileManager {
         // его экранной ошибке. До масок про узел не известно вообще ничего: ни есть ли у
         // него контент, ни есть ли дети. При этом лишнего не качается: сюда попадают
         // только узлы, в которые родитель решил углубиться.
-        if (!this.interactive && tile.implicit && !tile.implicit.expanded) {
-            if (!this.preloadZonePinned.has(tile) && tile.central && tile.distance < 35) {
+        if (allowNewLoads && !this.interactive && tile.implicit && !tile.implicit.expanded) {
+            if (!outsideInterior && !this.preloadZonePinned.has(tile) && tile.central && tile.distance < 35) {
                 this.frameHasPendingVisibleTiles = true;
             }
             this.expandImplicit(tile);
@@ -1792,7 +1806,7 @@ export class TileManager {
 
         tile.error = terminal ? 0 : (tile.obb ? this.projectedError(tile) : Infinity);
 
-        if (this.interactive && tile.implicit && !tile.implicit.expanded && !tile.implicit.pending) {
+        if (allowNewLoads && this.interactive && tile.implicit && !tile.implicit.expanded && !tile.implicit.pending) {
             this.offerHierarchyCandidate(tile);
         }
 
@@ -1831,20 +1845,33 @@ export class TileManager {
         const vrMicroCap = vrDiskZoneCap || vrTexelCap || (this.xrFrustums.length > 0 && this.lastFrameMemoryRatio > 0.70 &&
             tile.geometricError > 0 && tile.geometricError <= 0.07 && tile.state === TILE_READY);
 
+        // Outside the interior room sphere, never cull to empty void (which caused doorway holes
+        // and `vis=2` collapses on exit). Instead, keep already-ready exterior tiles rendered and
+        // warm in RAM, while stopping new refinement deeper than `OUTSIDE_INTERIOR_MAX_LOAD_DEPTH`.
+        const outsideInteriorCanRefine = !outsideInterior ||
+            tile.contentUris.length === 0 ||
+            (tile.depth < OUTSIDE_INTERIOR_MAX_LOAD_DEPTH && tile.state !== TILE_READY) ||
+            (tile.depth < 10 && children.length > 0 && children.every((c) => {
+                const target = c.externalRoot ?? c;
+                if (target.obb && !this.isSphereInFrustum(target.obb.sphere)) return true;
+                return target.contentUris.length === 0 || (target.state === TILE_READY && !!target.entity);
+            }));
+
         // Уточняем по экранной ошибке (near/крупные — раньше), но при изоляции не глубже
         // выбранного уровня. Так на больших сценах далёкие/мелкие фрагменты не грузятся
         // (SSE их не требует), а показываются только те тайлы уровня D, до которых обход
         // реально дошёл — то есть видимые вблизи фрагменты, а не весь уровень целиком.
-        const refine = !terminal && !vrMicroCap && children.length > 0 && (tile.depth < this.minimumRenderableDepth || needsDetail) &&
+        const refine = !terminal && !vrMicroCap && outsideInteriorCanRefine && children.length > 0 &&
+            (tile.depth < this.minimumRenderableDepth || needsDetail) &&
             (this.lodIsolate === null || tile.depth < this.lodIsolate);
 
         // Skip downloading intermediate REPLACE meshes when all finer preloaded leaves inside this
         // zone branch are already TILE_READY in RAM (saves ~35-45% bandwidth and memory).
         const skipIntermediateForReadyZone = refine && zoneBranchReady && tile.refine === 'REPLACE' && tile.state === TILE_UNLOADED;
-        if (!skipIntermediateForReadyZone) {
+        if (allowNewLoads && !skipIntermediateForReadyZone) {
             this.requestContent(tile);
         }
-        if (tile.contentUris.length > 0 && (tile.state === TILE_QUEUED || tile.state === TILE_LOADING) &&
+        if (!outsideInterior && tile.contentUris.length > 0 && (tile.state === TILE_QUEUED || tile.state === TILE_LOADING) &&
             !this.preloadZonePinned.has(tile) && tile.central && tile.distance < 30) {
             this.frameHasPendingVisibleTiles = true;
         }
@@ -1942,13 +1969,16 @@ export class TileManager {
             return true;
         }
         const distance = child.obb ? distanceToObb(child.obb, this.view.cameraPos) : 0;
-        if (this.interiorSphereRadius !== null && child.obb &&
-            distanceToObb(child.obb, this.interiorSphereCenter) > this.interiorSphereRadius) {
-            return true;
-        }
+        const outsideInterior = this.interiorSphereRadius !== null && !!child.obb &&
+            distanceToObb(child.obb, this.interiorSphereCenter) > this.interiorSphereRadius;
         child.lastUsedFrame = this.frame;
         child.distance = distance;
         child.central = this.isCentral(child);
+        if (outsideInterior) {
+            // Never let an unloaded outside-sphere child replace a ready parent (which would punch
+            // holes in doorways/windows); only allow replacement if the child is already in RAM.
+            return child.contentUris.length === 0 || (child.state === TILE_READY && !!child.entity);
+        }
 
         // If all preloaded zone leaves beneath this intermediate REPLACE node are already ready in
         // RAM, allow traversal to jump directly to those crisp leaves without loading intermediate LODs.
@@ -2211,7 +2241,7 @@ export class TileManager {
                     } else {
                         const attempt = (tile.retryCount ?? 0) + 1;
                         tile.retryCount = attempt;
-                        if (attempt <= MAX_TILE_RETRIES) {
+                        if (!isNonRetryableTileError(err) && attempt <= MAX_TILE_RETRIES) {
                             const delayMs = TILE_RETRY_DELAYS_MS[Math.min(attempt - 1, TILE_RETRY_DELAYS_MS.length - 1)];
                             tile.state = TILE_UNLOADED;
                             tile.retryAfterMs = performance.now() + delayMs;
@@ -3018,8 +3048,7 @@ export class TileManager {
         );
 
         if (this.xrFrustums.length > 0) {
-            const vrCap = this.preloadZone ? CACHE_BYTES_VR_ZONE_MAX : CACHE_BYTES_VR_MAX;
-            return Math.min(vrCap, Math.max(CACHE_BYTES_MOBILE_MAX, budget));
+            return this.preloadZone ? CACHE_BYTES_VR_ZONE_MAX : CACHE_BYTES_VR_MAX;
         }
 
         // `deviceMemory` отдаёт только Chromium; где его нет, остаётся общий потолок.
@@ -3077,13 +3106,15 @@ export class TileManager {
             const roomCenter = this.interiorSphereCenter;
             const hasZone = !!this.preloadZone;
             candidates.sort((a, b) => {
-                // Preload Zone protection: evict ALL unseen non-zone tiles (>depth 3) first so
-                // the selected building/area gets the full 192 MB / 640-tile cache.
+                // Preload Zone protection: evict ALL unseen non-zone tiles (>depth 3) first, and
+                // keep the preloaded RAM cover (<= preloadZoneRamDepth) protected above fine L12
+                // tiles so the 384 MB / 1280-tile cache never thrashes back to coarse blobs.
                 if (hasZone) {
                     const inZoneA = this.tileIntersectsPreloadZone(a);
                     const inZoneB = this.tileIntersectsPreloadZone(b);
-                    const zGroupA = a.depth <= 3 ? 2 : (inZoneA ? 1 : 0);
-                    const zGroupB = b.depth <= 3 ? 2 : (inZoneB ? 1 : 0);
+                    const ramD = this.preloadZoneMetaDone ? this.preloadZoneRamDepth : 0;
+                    const zGroupA = a.depth <= 3 ? 3 : (inZoneA ? (a.depth <= ramD ? 2 : 1) : 0);
+                    const zGroupB = b.depth <= 3 ? 3 : (inZoneB ? (b.depth <= ramD ? 2 : 1) : 0);
                     if (zGroupA !== zGroupB) return zGroupA - zGroupB;
                 }
                 // Interior Room Accumulator: while inside a room, evict ALL unseen exterior
@@ -3641,7 +3672,8 @@ export class TileManager {
             if (metaPending > 0) {
                 this.preloadZoneReady = 0;
                 this.preloadZoneTotal = metaPending;
-                this.preloadZoneCompletedDepth = Math.min(12, maxTreeDepth);
+                // Keep depth at 0 while scanning subtree JSONs so HUD never flashes L8 -> L12 -> L11.
+                this.preloadZoneCompletedDepth = 0;
                 return;
             }
 

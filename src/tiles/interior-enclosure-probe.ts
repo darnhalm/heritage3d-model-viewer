@@ -38,7 +38,10 @@ const MOVE_SPEEDUP_METERS = 1.2;
 
 const ENTER_SIDE_RATIO = 0.75; // >= 9 of 12 wall rays hit within 20 m
 const EXIT_SIDE_RATIO = 0.50; // < 6 of 12 wall rays hit
-const HYSTERESIS_SWEEPS = 2;
+const ENTER_HYSTERESIS_SWEEPS = 3;
+const EXIT_HYSTERESIS_SWEEPS = 3;
+const OPEN_SKY_EXIT_SWEEPS = 2;
+const MIN_STATE_DWELL_MS = 3000;
 
 const buildProbeRays = (): ProbeRayDef[] => {
     const rays: ProbeRayDef[] = [];
@@ -147,6 +150,8 @@ export class InteriorEnclosureProbe {
 
     private exitStreak = 0;
 
+    private lastStateChangeMs = 0;
+
     private batchScratch: Array<{ dir: Vec3; maxDistance: number }> = [];
 
     private batchResults: Array<number | null> = [];
@@ -201,6 +206,7 @@ export class InteriorEnclosureProbe {
         this.hasSweepOrigin = false;
         this.enterStreak = 0;
         this.exitStreak = 0;
+        this.lastStateChangeMs = 0;
         this.publishedSamples = [];
         this.resetSweepAccumulators();
     }
@@ -315,11 +321,11 @@ export class InteriorEnclosureProbe {
         }
 
         this.rayIndex = 0;
-        this.finishSweep(accumulateRoom);
+        this.finishSweep(accumulateRoom, nowMs);
         return true;
     }
 
-    private finishSweep(accumulateRoom: boolean) {
+    private finishSweep(accumulateRoom: boolean, nowMs: number) {
         // Require BOTH straight-up ceiling AND at least 3 of 4 upper-diagonal (+42°) hits so
         // walking under a small archway (where front/back +42° rays see open sky) never triggers.
         const ceilingBlocked = this.sweepStraightUpHit && this.sweepCeilingHits >= 4;
@@ -336,11 +342,14 @@ export class InteriorEnclosureProbe {
         this.publishedSamples = this.workingSamples;
         this._sweepVersion++;
 
+        const canToggle = this.lastStateChangeMs === 0 || (nowMs - this.lastStateChangeMs) >= MIN_STATE_DWELL_MS;
+
         if (!this._enclosed) {
             if (ceilingBlocked && allQuadrantsEnclosed && midWallsEnclosed && sideCoverage >= ENTER_SIDE_RATIO) {
                 this.enterStreak++;
-                if (this.enterStreak >= HYSTERESIS_SWEEPS) {
+                if (this.enterStreak >= ENTER_HYSTERESIS_SWEEPS && canToggle) {
                     this._enclosed = true;
+                    this.lastStateChangeMs = nowMs;
                     this.enterStreak = 0;
                     this.exitStreak = 0;
                 }
@@ -348,14 +357,20 @@ export class InteriorEnclosureProbe {
                 this.enterStreak = 0;
             }
         } else if (!this.sweepStraightUpHit && this.sweepCeilingHits <= 1) {
-            // Stepped directly out under open sky — exit promptly.
-            this._enclosed = false;
-            this.exitStreak = 0;
-            this.enterStreak = 0;
+            // Stepped out under open sky — still require consecutive sweeps + dwell time so
+            // doorway thresholds, porches, or a single missing ceiling tile never flap mode.
+            this.exitStreak++;
+            if (this.exitStreak >= OPEN_SKY_EXIT_SWEEPS && canToggle) {
+                this._enclosed = false;
+                this.lastStateChangeMs = nowMs;
+                this.exitStreak = 0;
+                this.enterStreak = 0;
+            }
         } else if (!ceilingBlocked || !allQuadrantsEnclosed || sideCoverage < EXIT_SIDE_RATIO) {
             this.exitStreak++;
-            if (this.exitStreak >= HYSTERESIS_SWEEPS) {
+            if (this.exitStreak >= EXIT_HYSTERESIS_SWEEPS && canToggle) {
                 this._enclosed = false;
+                this.lastStateChangeMs = nowMs;
                 this.exitStreak = 0;
                 this.enterStreak = 0;
             }

@@ -2107,7 +2107,7 @@ export class XrLookDownMap {
             let ready = 0;
             let total = 0;
             let mb = 0;
-            let budgetMb = 192;
+            let budgetMb = 384;
             let zDiskMb = Number(this.observer.get('xr.diskCacheMb')) || 0;
             let zDiskBudgetMb = 2048;
             try {
@@ -2130,7 +2130,7 @@ export class XrLookDownMap {
                     ready = Number(parsed.ready) || 0;
                     total = Number(parsed.total) || 0;
                     mb = Number(parsed.mb) || 0;
-                    budgetMb = Number(parsed.budgetMb) || 192;
+                    budgetMb = Number(parsed.budgetMb) || 384;
                     if (typeof parsed.diskMb === 'number') zDiskMb = parsed.diskMb;
                     if (typeof parsed.diskBudgetMb === 'number' && parsed.diskBudgetMb > 0) zDiskBudgetMb = parsed.diskBudgetMb;
                 }
