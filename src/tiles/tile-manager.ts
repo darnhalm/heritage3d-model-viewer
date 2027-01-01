@@ -339,6 +339,21 @@ const VR_TURN_SETTLE_MS = 140;
 /** Потолок ожидающих заявок в VR, чтобы при обзоре больших сцен очередь не копила тысячи устаревших тайлов. */
 const VR_MAX_PENDING_REQUESTS = 192;
 
+/** Целевой верхний порог видимых тайлов в VR (выше 135 на Quest 3 FPS начинает падать с 56 к 39→21). */
+const VR_VISIBLE_TILES_HIGH = 135;
+
+/** Нижняя граница гистерезиса адаптивного VR-регулятора видимых тайлов. */
+const VR_VISIBLE_TILES_LOW = 110;
+
+/** Максимальный множитель адаптивного VR-регулятора draw-call'ов. */
+const VR_DRAW_CALL_SCALE_MAX = 2.2;
+
+/** Внутренний конус максимальной резкости взгляда в VR (~18° в радианах). */
+const VR_FOVEA_INNER_RAD = (18 * Math.PI) / 180;
+
+/** Внешний край периферийного спада детализации в VR (~48° в радианах). */
+const VR_FOVEA_OUTER_RAD = (48 * Math.PI) / 180;
+
 /** Через сколько кадров вне поля зрения снимать ожидающую VR-заявку (~0.35–0.4 с). */
 const VR_QUEUE_STALE_FRAMES = 30;
 
@@ -605,6 +620,12 @@ export class TileManager {
 
     /** Во сколько раз порог экранной ошибки сейчас загрублен под нехватку памяти. */
     private errorTargetScale = 1;
+
+    /** Адаптивный VR-множитель для удержания числа видимых тайлов в комфортном коридоре Quest 3 (~110–135). */
+    private vrDrawCallScale = 1;
+
+    /** Единичный вектор взгляда головы в VR для расчёта фовеатного спада детализации (кэш на кадр). */
+    private readonly vrGazeForward = new Vec3(0, 0, -1);
 
     private readonly interactive: Required<InteractiveLoadingOptions> | null;
 
@@ -1602,6 +1623,18 @@ export class TileManager {
         // frame that switches back from interior to ordinary streaming.
         const reconcileInterior = wasInterior || !!walkView;
         const vrActive = this.xrFrustums.length > 0;
+        if (vrActive && !this.imageLayer) {
+            this.vrGazeForward.copy(this.camera.forward).normalize();
+            const visCount = this.prevSelection.length;
+            if (visCount > VR_VISIBLE_TILES_HIGH) {
+                this.vrDrawCallScale = Math.min(VR_DRAW_CALL_SCALE_MAX, this.vrDrawCallScale * 1.025);
+            } else if (visCount < VR_VISIBLE_TILES_LOW && this.vrDrawCallScale > 1) {
+                const next = this.vrDrawCallScale / 1.012;
+                this.vrDrawCallScale = next < 1.005 ? 1 : next;
+            }
+        } else {
+            this.vrDrawCallScale = 1;
+        }
         this.lastFrameMemoryRatio = byteBudget > 0 ? cachedBytes / byteBudget : 0;
         // On Quest 3, 3 parallel main-thread GLB decodes + texture uploads halve FPS (38 -> 19).
         // Capping VR concurrency to 2 keeps frame pacing smooth while disk-cache loads stay snappy.
@@ -1811,13 +1844,15 @@ export class TileManager {
             const target = c.externalRoot ?? c;
             return target.contentUris.length === 0 || (target.state === TILE_READY && !!target.entity);
         }));
+        const vrActive = this.xrFrustums.length > 0;
+        const vrEcc = vrActive ? this.vrGazeEccentricity(tile) : 0;
         const releaseHysteresis = (this.interiorSphereRadius !== null || inZone) ? 0.35 : HYSTERESIS;
         const zoneBoost = zoneChildrenReady ? 0.90 : 1;
         // Outside the interior room sphere, never freeze visible building walls or cull to empty void.
         // Only apply a gentle 1.6x SSE coarsening to distant outdoor scenery outside the preload zone
         // so the preloaded building stays 100% sharp from every side and reloads cleanly after eviction.
         const outsideScale = (outsideInterior && !inZone) ? 1.6 : 1;
-        const threshold = this.errorTarget(tile.distance) * zoneBoost * outsideScale * (tile.wasRefined ? 1 - releaseHysteresis : 1 + HYSTERESIS);
+        const threshold = this.errorTarget(tile.distance, vrEcc) * zoneBoost * outsideScale * (tile.wasRefined ? 1 - releaseHysteresis : 1 + HYSTERESIS);
         // Structural/external nodes have no drawable fallback of their own. Their children
         // must be visited even when the wrapper's geometricError is zero.
         // Only bypass unloaded intermediate nodes when their preloaded leaf cover is ready in RAM;
@@ -1829,19 +1864,26 @@ export class TileManager {
         // ready tile is already at <= 7 cm detail (L12) under memory pressure (>70% RAM) OR once
         // the user's selected preload zone has finished caching up to preloadZoneDiskDepth on disk.
         // This prevents 190+ slow Wi-Fi L13 requests from flooding the queue and thrashing RAM.
-        const vrDiskZoneCap = this.xrFrustums.length > 0 && inZone && this.preloadZoneDone &&
+        const vrDiskZoneCap = vrActive && inZone && this.preloadZoneDone &&
             tile.depth >= this.preloadZoneDiskDepth && tile.state === TILE_READY;
         const vrTexelCap = (() => {
-            if (!this.vrTexelDensityCapEnabled || this.xrFrustums.length === 0) return false;
+            if (!this.vrTexelDensityCapEnabled || !vrActive) return false;
             if (tile.state !== TILE_READY || !tile.texelDensity || tile.texelDensity <= 0) return false;
             // Below 35 cm (nose-close inspection of carvings/paintings), never cap by texel density.
             if (tile.distance < 0.35) return false;
             const denom = Math.max(this.view.sseDenominator, 1e-4);
             const pxPerWorldUnit = this.view.viewportHeight / (tile.distance * denom);
-            const oversample = tile.wasRefined ? 1.4 : 1.2;
-            return tile.texelDensity >= pxPerWorldUnit * oversample;
+            // Foveated PPD: full Quest 3 resolution in the central ±18° gaze cone, tapering down to
+            // 0.42x at the outer periphery (matching optics + WebXR fixedFoveation=0.5). When the
+            // adaptive draw-call governor kicks in (>135 tiles), trim peripheral texels first while
+            // protecting gaze center sharpness.
+            const foveaPpdScale = 1 - 0.58 * vrEcc;
+            const govWeight = 0.25 + 0.75 * vrEcc;
+            const govPpdScale = 1 / (1 + (this.vrDrawCallScale - 1) * govWeight);
+            const oversample = tile.wasRefined ? 1.25 : 1.05;
+            return tile.texelDensity >= pxPerWorldUnit * foveaPpdScale * govPpdScale * oversample;
         })();
-        const vrMicroCap = vrDiskZoneCap || vrTexelCap || (this.xrFrustums.length > 0 && this.lastFrameMemoryRatio > 0.70 &&
+        const vrMicroCap = vrDiskZoneCap || vrTexelCap || (vrActive && this.lastFrameMemoryRatio > 0.70 &&
             tile.geometricError > 0 && tile.geometricError <= 0.07 && tile.state === TILE_READY);
 
         // Уточняем по экранной ошибке (near/крупные — раньше), но при изоляции не глубже
@@ -2934,13 +2976,41 @@ export class TileManager {
     }
 
     /**
+     * Angular gaze eccentricity of a tile in VR: `0` inside the central ±18° sharp fovea cone
+     * (or when the tile surrounds the head), ramping smoothly to `1` at ≥48° periphery.
+     *
+     * @param tile - Tile to test.
+     * @returns Normalized eccentricity in `[0, 1]`.
+     */
+    private vrGazeEccentricity(tile: Tile): number {
+        if (!tile.obb) return 0;
+        const c = tile.obb.center;
+        const p = this.view.cameraPos;
+        const dx = c.x - p.x;
+        const dy = c.y - p.y;
+        const dz = c.z - p.z;
+        const dist = Math.hypot(dx, dy, dz);
+        const radius = tile.obb.sphere.radius;
+        if (dist <= radius + 0.35) return 0;
+        const f = this.vrGazeForward;
+        const cosAngle = Math.max(-1, Math.min(1, (dx * f.x + dy * f.y + dz * f.z) / dist));
+        const centerAngle = Math.acos(cosAngle);
+        const halfAngular = Math.asin(Math.min(1, radius / dist));
+        const edgeAngle = Math.max(0, centerAngle - halfAngular);
+        if (edgeAngle <= VR_FOVEA_INNER_RAD) return 0;
+        if (edgeAngle >= VR_FOVEA_OUTER_RAD) return 1;
+        return (edgeAngle - VR_FOVEA_INNER_RAD) / (VR_FOVEA_OUTER_RAD - VR_FOVEA_INNER_RAD);
+    }
+
+    /**
      * Порог экранной ошибки, действующий сейчас (с учётом Cesium `dynamicScreenSpaceError`
      * по дистанции в VR и пешем режиме прогулки).
      *
      * @param distance - Необязательная дистанция до тайла в мировых единицах.
+     * @param vrEccentricity - Угловое смещение от центра взгляда в VR (`0` центр .. `1` край).
      * @returns Порог в пикселях: базовый, загрублённый под память и дистанцию.
      */
-    private errorTarget(distance?: number): number {
+    private errorTarget(distance?: number, vrEccentricity = 0): number {
         const base = this.options.errorTarget * this.errorTargetScale;
         // 2D GeoTIFFs require uniform pixel fidelity across the canvas in both desktop and VR.
         if (this.imageLayer) return base;
@@ -2951,12 +3021,18 @@ export class TileManager {
         const d = typeof distance === 'number' && Number.isFinite(distance) ? Math.max(0, distance) : 0;
 
         if (mode === 'vr') {
-            // WebXR's wide ~100° stereo FOV yields ~1.6x smaller projected SSE than a 40° desktop
-            // camera. Balance crisp near/mid architecture (0.88x up to 35 m) against Quest 3
-            // Adreno 740 draw-call and triangle budgets, relaxing smoothly toward the horizon (2.0x).
-            const vrFarSpan = Math.max(120, Math.min(280, this.bounds.halfExtents.length() * 0.45));
-            const t = d > 35 ? (1 - Math.exp(-(d - 35) / vrFarSpan)) : 0;
-            return base * (0.88 + 1.12 * t);
+            // Keep full crispness within 14 m in the central gaze cone (0.90x), then gently relax
+            // toward the horizon (2.0x) and across the peripheral FOV (up to 1.85x at ≥48°), where
+            // Quest 3 lenses + fixedFoveation=0.5 already drop resolution. When visible tiles exceed
+            // 135, the adaptive governor trims peripheral & mid-far detail first to hold ~50-56 FPS.
+            const vrFarSpan = Math.max(90, Math.min(220, this.bounds.halfExtents.length() * 0.35));
+            const t = d > 14 ? (1 - Math.exp(-(d - 14) / vrFarSpan)) : 0;
+            const distScale = 0.90 + 1.10 * t;
+            const foveaScale = 1 + 0.85 * vrEccentricity;
+            const farWeight = d > 8 ? Math.min(1, (d - 8) / 14) : 0;
+            const govWeight = 0.20 + 0.80 * Math.max(vrEccentricity, farWeight);
+            const govScale = 1 + (this.vrDrawCallScale - 1) * govWeight;
+            return base * distScale * foveaScale * govScale;
         }
 
         // Desktop first-person walk: full 1.0x detail up to 25 m, gently relaxing to 2.25x at horizon.
