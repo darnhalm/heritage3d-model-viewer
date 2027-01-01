@@ -3076,13 +3076,17 @@ export class XrWristMenu {
         ctx.strokeStyle = stats.failed > 0 ? '#ef4444' : (streaming ? accent : BORDER);
         ctx.stroke();
 
-        // Compact live tile download speed badge (colored status dot + numeric speed only).
+        // Compact live tile download speed badge (shows "Ready" when idle instead of a stale speed).
         const netX = barX + barW + netGap;
         const mbps = stats.netMbps;
-        const netColor = mbps === null ? TEXT_SECONDARY : (mbps < 5 ? '#f87171' : (mbps < 20 ? '#fbbf24' : '#34d399'));
-        const speedStr = mbps === null ?
-            '—' :
-            `${mbps >= 10 ? Math.round(mbps) : mbps.toFixed(1)} ${xrText(lang, 'Мб/с', 'Mb/s', 'Mb/s')}`;
+        const netColor = !streaming ?
+            '#34d399' :
+            (mbps === null ? TEXT_SECONDARY : (mbps < 5 ? '#f87171' : (mbps < 20 ? '#fbbf24' : '#34d399')));
+        const speedStr = !streaming ?
+            xrText(lang, 'Готово', 'Ready', '就绪') :
+            (mbps === null ?
+                xrText(lang, 'Кеш', 'Cache', '缓存') :
+                `${mbps >= 10 ? Math.round(mbps) : mbps.toFixed(1)} ${xrText(lang, 'Мб/с', 'Mb/s', 'Mb/s')}`);
 
         drawRoundedRect(ctx, netX, y + 4, netW, h - 8, 8);
         ctx.fillStyle = BG_CARD;

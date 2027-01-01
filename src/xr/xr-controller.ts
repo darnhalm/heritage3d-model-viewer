@@ -1863,16 +1863,37 @@ export class XrSessionController {
         const nextHeadZ = tmpHeadWorld.z + tmpMove.z;
         const currentFloorY = tmpOriginPos.y - this.heightOffsetMeters * units;
 
-        tmpProbeOrigin.set(nextHeadX, currentFloorY + stepHeight + 0.5 * units, nextHeadZ);
+        const probeY = currentFloorY + stepHeight + 0.5 * units;
         const maxDrop = stepHeight + 0.5 * units + Math.max(eyeHeight, 2 * units);
-        const floor = this.opts.probeWalkSurface(tmpProbeOrigin, DOWN, maxDrop);
+        const maxClimbY = currentFloorY + stepHeight + 1e-4;
+        type StepHit = NonNullable<ReturnType<WalkSurfaceProbeFn>>;
+        const isValidStep = (hit: StepHit | null): hit is StepHit => {
+            return Boolean(hit && Math.abs(hit.normal.y) >= MIN_WALKABLE_NORMAL_Y && hit.point.y <= maxClimbY);
+        };
 
-        if (!floor || Math.abs(floor.normal.y) < MIN_WALKABLE_NORMAL_Y) {
-            // Do not step off into unstreamed tile void or steep cliffs.
-            return;
+        // Fast path on flat ground: 1 center ray when it hits a walkable floor near current height.
+        tmpProbeOrigin.set(nextHeadX, probeY, nextHeadZ);
+        const centerHit = this.opts.probeWalkSurface(tmpProbeOrigin, DOWN, maxDrop);
+        let floor: StepHit | null = isValidStep(centerHit) ? centerHit : null;
+
+        // Multi-point boot footprint (R = 16 cm) whenever center ray misses, hits a vertical stair
+        // riser, or drops sharply (> 18 cm) through a photogrammetry plank crack on stairs/porches.
+        if (!floor || floor.point.y < currentFloorY - 0.18 * units) {
+            const footR = 0.16 * units;
+            const offsets: ReadonlyArray<readonly [number, number]> = [
+                [footR, 0], [-footR, 0], [0, footR], [0, -footR]
+            ];
+            for (let i = 0; i < offsets.length; i++) {
+                tmpProbeOrigin.set(nextHeadX + offsets[i][0], probeY, nextHeadZ + offsets[i][1]);
+                const sample = this.opts.probeWalkSurface(tmpProbeOrigin, DOWN, maxDrop);
+                if (isValidStep(sample) && (!floor || sample.point.y > floor.point.y)) {
+                    floor = sample;
+                }
+            }
         }
-        if (floor.point.y > currentFloorY + stepHeight + 1e-4) {
-            // Too steep/high step to climb.
+
+        if (!floor) {
+            // Do not step off into unstreamed tile void or steep cliffs.
             return;
         }
 

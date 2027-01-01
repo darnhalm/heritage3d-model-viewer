@@ -2158,13 +2158,16 @@ export class XrLookDownMap {
             ctx.stroke();
 
             const depthTag = depth > 0 ? ` · L${depth}` : '';
+            const diskStr = zDiskMb >= 1000 ?
+                `${(zDiskMb / 1024).toFixed(1)} ${xrText(lang, 'ГБ', 'GB', 'GB')}` :
+                `${zDiskMb} ${xrText(lang, 'МБ', 'MB', 'MB')}`;
             const statusText = done ?
                 (zDiskMb > 0 ?
-                    xrText(lang, `Готово${depthTag} · ${mb}+${zDiskMb} МБ`, `Ready${depthTag} · ${mb}+${zDiskMb} MB`, `就绪${depthTag} · ${mb}+${zDiskMb} MB`) :
-                    xrText(lang, `Готово${depthTag} · ${mb}/${budgetMb} МБ`, `Ready${depthTag} · ${mb}/${budgetMb} MB`, `就绪${depthTag} · ${mb}/${budgetMb} MB`)) :
+                    xrText(lang, `Готово${depthTag} · ОЗУ ${mb} · Диск ${diskStr}`, `Ready${depthTag} · RAM ${mb} · Disk ${diskStr}`, `就绪${depthTag} · 内存 ${mb} · 磁盘 ${diskStr}`) :
+                    xrText(lang, `Готово${depthTag} · ОЗУ ${mb}/${budgetMb} МБ`, `Ready${depthTag} · RAM ${mb}/${budgetMb} MB`, `就绪${depthTag} · 内存 ${mb}/${budgetMb} MB`)) :
                 (phase === 'disk' ?
                     xrText(lang, `На диск ${pct}%${depthTag} · ${zDiskMb}/${zDiskBudgetMb} МБ`, `Disk ${pct}%${depthTag} · ${zDiskMb}/${zDiskBudgetMb} MB`, `磁盘 ${pct}%${depthTag} · ${zDiskMb}/${zDiskBudgetMb} MB`) :
-                    xrText(lang, `Загрузка ${pct}%${depthTag} · ${mb}/${budgetMb} МБ`, `Loading ${pct}%${depthTag} · ${mb}/${budgetMb} MB`, `加载 ${pct}%${depthTag} · ${mb}/${budgetMb} MB`));
+                    xrText(lang, `Загрузка ${pct}%${depthTag} · ОЗУ ${mb}/${budgetMb} МБ`, `Loading ${pct}%${depthTag} · RAM ${mb}/${budgetMb} MB`, `加载 ${pct}%${depthTag} · 内存 ${mb}/${budgetMb} MB`));
             ctx.font = '700 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
             ctx.fillStyle = PCUI_TEXT_PRIMARY;
             ctx.textAlign = 'center';

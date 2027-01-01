@@ -3321,12 +3321,30 @@ export class TileManager {
      */
     getWalkMeshInstances(): MeshInstance[] {
         // Always include currently visible tile meshes so VR trigger teleport, ruler, and markup
-        // hit floors/walls across the entire room in interior mode, plus off-screen underfoot
-        // support tiles so floor gravity never falls through when looking straight up.
+        // hit floors/walls across the entire room, plus off-screen underfoot tiles so walking up
+        // stairs or looking straight up never falls through culled steps (both indoors and outdoors).
         const meshes = new Set<MeshInstance>(this.getVisibleMeshInstances());
-        if (this.walkingActive && this.root.enabled && this.walking.support.size > 0) {
+        if (!this.root.enabled) return [...meshes];
+        if (this.walkingActive && this.walking.support.size > 0) {
             this.walking.support.forEach(tile => this.getTileMeshInstances(tile).forEach(mesh => meshes.add(mesh)));
         }
+        // Outdoors (e.g. porch stairs, bridges, balconies) walkingActive is false, yet the step
+        // directly beneath the user's boots sits below the camera frustum. Include the finest
+        // loaded tiles within 4.5 units of the camera without adding coarse parents over ready kids.
+        const camPos = this.view.cameraPos;
+        const underfootRadius = 4.5;
+        this.loaded.forEach((tile) => {
+            if (tile.selected || !tile.entity || !tile.obb) return;
+            if (distanceToObb(tile.obb, camPos) > underfootRadius) return;
+            const children = tile.externalRoot ? [tile.externalRoot] : tile.children;
+            if (children.length > 0 && children.some((c) => {
+                const target = c.externalRoot ?? c;
+                return target.state === TILE_READY && !!target.entity;
+            })) {
+                return;
+            }
+            this.getTileMeshInstances(tile).forEach(mesh => meshes.add(mesh));
+        });
         return [...meshes];
     }
 
