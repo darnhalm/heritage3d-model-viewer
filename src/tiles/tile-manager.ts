@@ -3417,6 +3417,19 @@ export class TileManager {
             obb.center.z + ez >= z.minZ - margin && obb.center.z - ez <= z.maxZ + margin;
     }
 
+    /**
+     * Check whether a world position sits inside (or within `margin` scene units of) the active
+     * VR preload zone rectangle. Used to skip heavy auto-interior walking prefetch inside an
+     * already preloaded zone where base L11 is resident in RAM and L12 is cached on disk.
+     *
+     * @param pos - World-space position (typically camera/head).
+     * @param margin - Optional outer buffer in scene units.
+     * @returns `true` if a preload zone is active and `pos` is within `margin` of it.
+     */
+    isInPreloadZone(pos: Vec3, margin = 0): boolean {
+        return !!this.preloadZone && this.distanceToPreloadZoneXZ(pos) <= margin;
+    }
+
     private distanceToPreloadZoneXZ(pos: Vec3): number {
         const z = this.preloadZone;
         if (!z) return Number.POSITIVE_INFINITY;

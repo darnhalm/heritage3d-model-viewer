@@ -12570,8 +12570,12 @@ class Viewer {
         const showFocusCone = Boolean(this.observer.get('debug.tileFocusCone'));
         const metersPerSceneUnit = Number(this.observer.get('measure.unitScale')) || 1;
         const manualInteriorRadius = Number(this.observer.get('camera.interiorRadius')) || 8;
+        // Inside an active VR preload zone (+12 m buffer), base L11 is already resident in RAM
+        // and L12 is cached on disk, while underfoot collision already covers 4.5 m in all modes.
+        // Skipping auto-interior avoids 360° behind-the-head disk decode storms (18 -> 35+ FPS).
+        const suppressAutoInteriorForZone = xrActive && !!this.tileManager?.isInPreloadZone(this.camera.getPosition(), 12);
         const runEnclosureProbe = !!this.tileManager && !this.orthoCanvas &&
-            (tilePriority === 'auto' || (tilePriority === 'walk' && xrActive) || showDebugRays);
+            ((tilePriority === 'auto' && !suppressAutoInteriorForZone) || (tilePriority === 'walk' && xrActive) || showDebugRays);
         if (runEnclosureProbe) {
             this.interiorEnclosureProbe.update(
                 performance.now(),
@@ -12583,7 +12587,7 @@ class Viewer {
         } else if (this.interiorEnclosureProbe.enclosed || this.interiorEnclosureProbe.measuredRadiusMeters !== null) {
             this.interiorEnclosureProbe.reset();
         }
-        const autoInteriorActive = tilePriority === 'auto' && this.interiorEnclosureProbe.enclosed;
+        const autoInteriorActive = tilePriority === 'auto' && !suppressAutoInteriorForZone && this.interiorEnclosureProbe.enclosed;
         const measuredRadius = this.interiorEnclosureProbe.roomRadiusMeters;
         const roomCenter = (autoInteriorActive || (tilePriority === 'walk' && xrActive)) ?
             this.interiorEnclosureProbe.roomCenter :
