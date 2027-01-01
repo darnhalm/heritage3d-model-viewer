@@ -69,6 +69,8 @@ const tmpHandleVec = new Vec3();
 const tmpColor = new Color(0.94, 0.27, 0.27, 1);
 const tmpSnapColor = new Color(1, 1, 1, 1);
 const tmpHandleColor = new Color(0.96, 0.97, 1, 0.9);
+const tmpConfirmColor = new Color(0.13, 0.77, 0.37, 1);
+const tmpUndoColor = new Color(0.96, 0.62, 0.04, 1);
 
 const roundPos3 = (v: Vec3): [number, number, number] => [
     Number(v.x.toFixed(5)),
@@ -95,6 +97,11 @@ type VrPenDragState = {
 const isBtnPressed = (source: XrInputSource | null, index: number): boolean => {
     const btn = source?.gamepad?.buttons?.[index];
     return !!btn && (btn.pressed || btn.value > 0.5);
+};
+
+const isBtnTouched = (source: XrInputSource | null, index: number): boolean => {
+    const btn = source?.gamepad?.buttons?.[index];
+    return !!btn && (btn.touched || btn.pressed || btn.value > 0.15);
 };
 
 /**
@@ -145,6 +152,10 @@ export class XrMarkupTool {
     private wasTriggerHeld = false;
 
     private wasGripHeld = false;
+
+    private wasFinishBtnHeld = false;
+
+    private wasUndoBtnHeld = false;
 
     private lastVertexClickMs = 0;
 
@@ -369,7 +380,7 @@ export class XrMarkupTool {
         });
     }
 
-    private drawLiveDraftPreview(rigScale: number) {
+    private drawLiveDraftPreview(rigScale: number, confirmHover = false, undoHover = false) {
         if (!this.draft || this.draftNodes.length === 0) {
             this.handleCp1Marker.enabled = false;
             this.handleCp2Marker.enabled = false;
@@ -379,15 +390,30 @@ export class XrMarkupTool {
         const norms = this.draft.normals;
         const lift = 0.008 * rigScale;
         hexToColor(this.draft.color, tmpColor);
+        const strokeCol = confirmHover ? tmpConfirmColor : tmpColor;
+        const undoSplitIdx = (undoHover && !confirmHover && this.draftNodes.length >= 2) ?
+            Math.max(0, pts.length - 13) :
+            pts.length;
 
         for (let i = 0; i < pts.length - 1; i++) {
             tmpLineA.copy(pts[i]).addScaled(norms[i] ?? Vec3.UP, lift);
             tmpLineB.copy(pts[i + 1]).addScaled(norms[i + 1] ?? Vec3.UP, lift);
-            this.app.drawLine(tmpLineA, tmpLineB, tmpColor);
+            const segCol = i >= undoSplitIdx ? tmpUndoColor : strokeCol;
+            this.app.drawLine(tmpLineA, tmpLineB, segCol);
         }
 
         const lastNode = this.draftNodes[this.draftNodes.length - 1];
         const headPos = this.cameraEntity.getPosition();
+
+        // Capacitive touch preview on A button: show exact closing edge of polygon in green.
+        if (confirmHover && this.draft.kind === 'polygon' && this.draftNodes.length >= 3 && lastNode) {
+            const firstNode = this.draftNodes[0];
+            tmpLineA.set(lastNode.pos[0], lastNode.pos[1], lastNode.pos[2])
+            .addScaled(new Vec3(lastNode.normal[0], lastNode.normal[1], lastNode.normal[2]), lift);
+            tmpLineB.set(firstNode.pos[0], firstNode.pos[1], firstNode.pos[2])
+            .addScaled(new Vec3(firstNode.normal[0], firstNode.normal[1], firstNode.normal[2]), lift);
+            this.app.drawLine(tmpLineA, tmpLineB, tmpConfirmColor);
+        }
 
         // Draw active node Bézier handle spheres and tangent arms (only for the last placed node).
         if (lastNode && (lastNode.cp1 || lastNode.cp2)) {
@@ -420,8 +446,9 @@ export class XrMarkupTool {
             this.handleCp2Marker.enabled = false;
         }
 
-        // Live curved cubic Bézier rubber-band from the last node to the cursor preview point.
-        if (!this.penDrag && this.draft.previewPoint && lastNode) {
+        // Live curved cubic Bézier rubber-band from the last node to the cursor preview point
+        // (hidden while finger rests on A to clearly preview the exact final shape before commit).
+        if (!this.penDrag && !confirmHover && this.draft.previewPoint && lastNode) {
             const prevNorm = this.draft.previewNormal ?? Vec3.UP;
             tmpBezP0.set(lastNode.pos[0], lastNode.pos[1], lastNode.pos[2]);
             if (lastNode.cp2) tmpBezP1.set(lastNode.cp2[0], lastNode.cp2[1], lastNode.cp2[2]);
@@ -457,6 +484,7 @@ export class XrMarkupTool {
      * @param rigScale - Active XR rig scale (world units per physical meter).
      * @param maxDistance - Max raycast distance in world units.
      * @param probeSurface - Surface probe (3D mesh/tileset or 2D painting plane).
+     * @param offHandSource - Off-hand controller / tracked hand (primary button X/A undoes last vertex).
      * @returns True while markup is active and consuming the dominant ray.
      */
     update(
@@ -464,7 +492,8 @@ export class XrMarkupTool {
         pointingAtUi: boolean,
         rigScale: number,
         maxDistance: number,
-        probeSurface: WalkSurfaceProbeFn
+        probeSurface: WalkSurfaceProbeFn,
+        offHandSource: XrInputSource | null = null
     ): boolean {
         if (this.disposed || !this.enabled) {
             this.cursorMarker.enabled = false;
@@ -496,6 +525,8 @@ export class XrMarkupTool {
             }
             this.wasTriggerHeld = false;
             this.wasGripHeld = false;
+            this.wasFinishBtnHeld = false;
+            this.wasUndoBtnHeld = false;
             this.drawLiveDraftPreview(rigScale);
             return false;
         }
@@ -545,9 +576,19 @@ export class XrMarkupTool {
         const handInverted = palmDotUp !== null && palmDotUp > 0.35;
         const triggerHeld = !handInverted && (!!dominantSource.selecting || isBtnPressed(dominantSource, 0));
         const gripHeld = !dominantSource.hand && (!!dominantSource.squeezing || isBtnPressed(dominantSource, 1));
+        const finishBtnHeld = !dominantSource.hand && isBtnPressed(dominantSource, 4);
+        const finishBtnTouched = !dominantSource.hand && isBtnTouched(dominantSource, 4);
+        const undoBtnHeld = !!offHandSource && !offHandSource.hand && isBtnPressed(offHandSource, 4);
+        const undoBtnTouched = !!offHandSource && !offHandSource.hand && isBtnTouched(offHandSource, 4);
         const triggerJustPressed = triggerHeld && !this.wasTriggerHeld;
         const triggerJustReleased = !triggerHeld && this.wasTriggerHeld;
         const gripJustPressed = gripHeld && !this.wasGripHeld;
+        const finishBtnJustPressed = finishBtnHeld && !this.wasFinishBtnHeld;
+        const undoBtnJustPressed = undoBtnHeld && !this.wasUndoBtnHeld;
+
+        if (undoBtnJustPressed && !this.penDrag && !this.draggingPinId) {
+            this.undo();
+        }
 
         if (isPointTool) {
             if (this.draggingPinId) {
@@ -764,16 +805,21 @@ export class XrMarkupTool {
                         }
                         this.lastVertexClickMs = nowMs;
                     }
-                } else if (gripJustPressed && this.draft && this.draft.kind === shapeKind && this.draftNodes.length >= minPts) {
+                } else if ((gripJustPressed || finishBtnJustPressed) && this.draft && this.draft.kind === shapeKind && this.draftNodes.length >= minPts) {
                     this.finishDraft();
                 }
             }
         }
 
-        this.drawLiveDraftPreview(rigScale);
+        const draftMinPts = this.draft?.kind === 'polygon' ? 3 : 2;
+        const confirmHover = finishBtnTouched && !this.penDrag && !!this.draft && this.draftNodes.length >= draftMinPts;
+        const undoHover = undoBtnTouched && !this.penDrag && !!this.draft && this.draftNodes.length > 0;
+        this.drawLiveDraftPreview(rigScale, confirmHover, undoHover);
 
         this.wasTriggerHeld = triggerHeld;
         this.wasGripHeld = gripHeld;
+        this.wasFinishBtnHeld = finishBtnHeld;
+        this.wasUndoBtnHeld = undoBtnHeld;
         return true;
     }
 

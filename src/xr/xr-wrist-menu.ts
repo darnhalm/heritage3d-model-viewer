@@ -3592,8 +3592,8 @@ export class XrWristMenu {
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
             const dockFinishText = s.markupTool === 'polygon' ?
-                `${tr('Замкнуть полигон', 'Close Polygon', '闭合多边形')} (${s.markupDraftCount})` :
-                `${tr('Завершить линию', 'Finish Line', '完成线条')} (${s.markupDraftCount})`;
+                `${tr('Замкнуть полигон', 'Close Polygon', '闭合多边形')} (${s.markupDraftCount}) · A` :
+                `${tr('Завершить линию', 'Finish Line', '完成线条')} (${s.markupDraftCount}) · A`;
             ctx.fillText(
                 dockFinishText,
                 padX + innerW * 0.5,
@@ -3641,8 +3641,8 @@ export class XrWristMenu {
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         const undoLabel = dockBezierTool && s.markupDraftCount > 0 ?
-            tr('Убрать узел', 'Undo Node', '撤销节点') :
-            tr('Отменить последн.', 'Undo Last', '撤销上一步');
+            tr('Убрать узел · X', 'Undo Node · X', '撤销节点 · X') :
+            tr('Отменить · X', 'Undo Last · X', '撤销上一步 · X');
         ctx.fillText(undoLabel, padX + undoW * 0.5, y + 22);
         this.markupHitboxes.push({
             id: undoId,

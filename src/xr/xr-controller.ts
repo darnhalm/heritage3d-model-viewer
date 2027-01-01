@@ -1501,7 +1501,8 @@ export class XrSessionController {
             pointingAtMenu || pointingAtHelp || rulerActive,
             rigScale,
             maxRulerDist,
-            surfaceProbe
+            surfaceProbe,
+            offHandSource
         );
 
         // 2d. Interactive VR field map (instant front-open tablet + Indiana Jones look-down).
