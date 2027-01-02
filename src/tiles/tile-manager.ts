@@ -2511,6 +2511,8 @@ export class TileManager {
         }
         tile.retryCount = 0;
         tile.retryAfterMs = undefined;
+        tile.loadedFromDisk = Boolean(content.fromDisk);
+        tile.loadedAtFrame = this.frame;
         tile.state = TILE_READY;
         this.markLoadOrder(tile);
         this.loaded.add(tile);
@@ -3306,6 +3308,8 @@ export class TileManager {
         tile.assets = [];
         tile.cleanup = null;
         tile.bytes = 0;
+        tile.loadedFromDisk = false;
+        tile.loadedAtFrame = undefined;
         if (tile.state === TILE_FAILED) {
             this.failedTilesCount = Math.max(0, this.failedTilesCount - 1);
         }
@@ -3335,6 +3339,9 @@ export class TileManager {
             errorTargetScale: this.errorTargetScale,
             maxSelectedDepth: 0,
             depthCounts: [],
+            depthDiskCounts: [],
+            depthRamCounts: [],
+            diskStreaming: false,
             hierarchyPending: this.frameHierarchyDeferred,
             hierarchyRunning: this.hierarchyRunning,
             contentPending: this.queue.pending,
@@ -3351,10 +3358,31 @@ export class TileManager {
         this.attachMsAccum = 0;
 
         this.needsTreeStats = true;
+        const depthDiskCounts = stats.depthDiskCounts!;
+        const depthRamCounts = stats.depthRamCounts!;
         selection.forEach((tile) => {
             stats.maxSelectedDepth = Math.max(stats.maxSelectedDepth, tile.depth);
             stats.depthCounts[tile.depth] = (stats.depthCounts[tile.depth] ?? 0) + 1;
+            if (tile.loadedFromDisk) {
+                depthDiskCounts[tile.depth] = (depthDiskCounts[tile.depth] ?? 0) + 1;
+            } else {
+                const warmInRam = this.preloadZonePinned.has(tile) ||
+                    (!!this.preloadZone && this.tileIntersectsPreloadZone(tile) && tile.depth <= this.preloadZoneRamDepth) ||
+                    (tile.loadedAtFrame !== undefined && this.frame - tile.loadedAtFrame > 180);
+                if (warmInRam) {
+                    depthRamCounts[tile.depth] = (depthRamCounts[tile.depth] ?? 0) + 1;
+                }
+            }
         });
+        if (this.diskCache && this.runningTiles.size > 0) {
+            let allRunningFromDisk = true;
+            this.runningTiles.forEach((tile) => {
+                if (!tile.contentUris.length || !tile.contentUris.every(u => this.diskCache!.hasCached(u))) {
+                    allRunningFromDisk = false;
+                }
+            });
+            stats.diskStreaming = allRunningFromDisk;
+        }
 
         if (this.walkingActive) stats.walk = this.walking.getStats();
         this.stats = stats;
@@ -4939,6 +4967,9 @@ export class TileManager {
         queued: number;
         failed: number;
         depthCounts: number[];
+        depthDiskCounts: number[];
+        depthRamCounts: number[];
+        diskStreaming: boolean;
         refinement: TileRefinementMode;
         netMbps: number | null;
         } {
@@ -4948,6 +4979,9 @@ export class TileManager {
             queued: this.queue.pending,
             failed: this.failedTilesCount,
             depthCounts: this.stats.depthCounts,
+            depthDiskCounts: this.stats.depthDiskCounts ?? [],
+            depthRamCounts: this.stats.depthRamCounts ?? [],
+            diskStreaming: Boolean(this.stats.diskStreaming),
             refinement: this.refinement,
             netMbps: this.cachedNetMbps
         };

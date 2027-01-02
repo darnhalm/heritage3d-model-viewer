@@ -91,7 +91,16 @@ type MenuStateSnapshot = {
     mapOpen: boolean;
     isTileset: boolean;
     showLodStrip: boolean;
-    tileStats: { loading: number; queued: number; failed: number; depthCounts: number[]; netMbps: number | null };
+    tileStats: {
+        loading: number;
+        queued: number;
+        failed: number;
+        depthCounts: number[];
+        depthDiskCounts: number[];
+        depthRamCounts: number[];
+        diskStreaming: boolean;
+        netMbps: number | null;
+    };
     tileLodColor: boolean;
     tileDebug: boolean;
     tileLodFade: boolean;
@@ -216,7 +225,7 @@ const CANVAS_W = 720;
 const CANVAS_H = 780;
 const COLLAPSED_PANEL_H = 342;
 const LOD_DOCK_W = 720;
-const LOD_DOCK_H = 368;
+const LOD_DOCK_H = 382;
 const MARKUP_DOCK_W = 460;
 const MARKUP_DOCK_H = 616;
 const WRIST_WIDTH_M = 0.205;
@@ -1608,7 +1617,16 @@ export class XrWristMenu {
             skyboxOptions = [];
         }
 
-        let tileStats = { loading: 0, queued: 0, failed: 0, depthCounts: [] as number[], netMbps: null as number | null };
+        let tileStats = {
+            loading: 0,
+            queued: 0,
+            failed: 0,
+            depthCounts: [] as number[],
+            depthDiskCounts: [] as number[],
+            depthRamCounts: [] as number[],
+            diskStreaming: false,
+            netMbps: null as number | null
+        };
         try {
             const rawStats = obs.get('scene.tilesetStats');
             if (typeof rawStats === 'string' && rawStats) {
@@ -1618,6 +1636,9 @@ export class XrWristMenu {
                     queued: Number(parsedStats.queued) || 0,
                     failed: Number(parsedStats.failed) || 0,
                     depthCounts: Array.isArray(parsedStats.depthCounts) ? parsedStats.depthCounts.map(n => Number(n) || 0) : [],
+                    depthDiskCounts: Array.isArray(parsedStats.depthDiskCounts) ? parsedStats.depthDiskCounts.map(n => Number(n) || 0) : [],
+                    depthRamCounts: Array.isArray(parsedStats.depthRamCounts) ? parsedStats.depthRamCounts.map(n => Number(n) || 0) : [],
+                    diskStreaming: Boolean(parsedStats.diskStreaming),
                     netMbps: typeof parsedStats.netMbps === 'number' && Number.isFinite(parsedStats.netMbps) ? parsedStats.netMbps : null
                 };
             }
@@ -2818,11 +2839,11 @@ export class XrWristMenu {
         const rowW = LOD_DOCK_W - padX * 2;
         const gap = 8;
 
-        // Row 1: Tile LOD loading status strip (colored to match active debug scheme).
+        // Row 1: Tile LOD loading status strip (colored to match active debug scheme) + source legend.
         this.drawTileLodStrip(
             ctx,
             padX,
-            16,
+            12,
             rowW,
             40,
             s.tileStats,
@@ -2833,7 +2854,7 @@ export class XrWristMenu {
         );
 
         // Row 2: VR Tile streaming modes — Auto (raycast) | Coarsest | Foveated | Interior.
-        const yPrio = 66;
+        const yPrio = 76;
         const btnH = 48;
         const quarterW = (rowW - gap * 3) / 4;
         const thirdW = (rowW - gap * 2) / 3;
@@ -2980,7 +3001,16 @@ export class XrWristMenu {
         y: number,
         w: number,
         h: number,
-        stats: { loading: number; queued: number; failed: number; depthCounts: number[]; netMbps: number | null },
+        stats: {
+            loading: number;
+            queued: number;
+            failed: number;
+            depthCounts: number[];
+            depthDiskCounts: number[];
+            depthRamCounts: number[];
+            diskStreaming: boolean;
+            netMbps: number | null;
+        },
         debugMode: 'lod' | 'resolution' | 'quality',
         maxDepth: number,
         lang: XrLang,
@@ -3046,19 +3076,26 @@ export class XrWristMenu {
             xrText(lang, 'Готово', 'Ready', '就绪');
         ctx.fillText(statusText, x + 32, y + h * 0.5 + 1);
 
+        const barTop = y + 4;
+        const barH = h - 8;
+        const barBottom = barTop + barH;
+
         ctx.save();
-        drawRoundedRect(ctx, barX, y + 4, barW, h - 8, 8);
+        drawRoundedRect(ctx, barX, barTop, barW, barH, 8);
         ctx.clip();
         ctx.fillStyle = BG_BTN;
-        ctx.fillRect(barX, y + 4, barW, h - 8);
+        ctx.fillRect(barX, barTop, barW, barH);
 
+        type SegmentBounds = { lod: number; count: number; x0: number; w: number };
+        const segments: SegmentBounds[] = [];
         if (total > 0) {
             let curX = barX;
             for (const { lod, count } of levels) {
                 const segW = (count / total) * barW;
+                segments.push({ lod, count, x0: curX, w: segW });
                 const { bg, fg } = colorForLod(lod);
                 ctx.fillStyle = bg;
-                ctx.fillRect(curX, y + 4, segW + 0.5, h - 8);
+                ctx.fillRect(curX, barTop, segW + 0.5, barH);
                 if (segW >= 22) {
                     ctx.font = '700 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
                     ctx.fillStyle = fg;
@@ -3071,22 +3108,100 @@ export class XrWristMenu {
         }
         ctx.restore();
 
-        drawRoundedRect(ctx, barX, y + 4, barW, h - 8, 8);
+        drawRoundedRect(ctx, barX, barTop, barW, barH, 8);
         ctx.lineWidth = streaming ? 2 : 1.5;
         ctx.strokeStyle = stats.failed > 0 ? '#ef4444' : (streaming ? accent : BORDER);
         ctx.stroke();
 
-        // Compact live tile download speed badge (shows "Ready" when idle instead of a stale speed).
+        // Crisp proportional top/bottom source brackets over each LOD segment:
+        // - Top cyan bracket (#38bdf8): tiles streamed locally from Quest 3 flash Disk cache.
+        // - Bottom emerald bracket (#34d399): tiles already resident warm in RAM (Preload Phase A / cache).
+        // - Unbracketed remainder: tiles freshly downloaded over Wi-Fi.
+        if (segments.length > 0) {
+            const drawBracket = (bx0: number, bw: number, isTop: boolean, color: string) => {
+                if (bw < 2) return;
+                const x1 = bx0 + 1;
+                const x2 = Math.max(x1 + 1, bx0 + bw - 1);
+                const lineY = isTop ? (barTop - 2) : (barBottom + 2);
+                const tickDir = isTop ? 1 : -1;
+                // Dark halo for contrast against bright yellow/cyan LOD colors.
+                ctx.strokeStyle = 'rgba(12, 13, 16, 0.85)';
+                ctx.lineWidth = 5;
+                ctx.lineCap = 'butt';
+                ctx.beginPath();
+                ctx.moveTo(x1, lineY);
+                ctx.lineTo(x2, lineY);
+                ctx.stroke();
+
+                ctx.strokeStyle = color;
+                ctx.lineWidth = 3;
+                ctx.beginPath();
+                if (x2 - x1 >= 7) {
+                    ctx.moveTo(x1, lineY + tickDir * 4);
+                    ctx.lineTo(x1, lineY);
+                    ctx.lineTo(x2, lineY);
+                    ctx.lineTo(x2, lineY + tickDir * 4);
+                } else {
+                    ctx.moveTo(x1, lineY);
+                    ctx.lineTo(x2, lineY);
+                }
+                ctx.stroke();
+            };
+
+            for (const seg of segments) {
+                const diskCnt = Math.min(seg.count, Math.max(0, stats.depthDiskCounts[seg.lod] ?? 0));
+                const ramCnt = Math.min(seg.count - diskCnt, Math.max(0, stats.depthRamCounts[seg.lod] ?? 0));
+                const diskW = (diskCnt / seg.count) * seg.w;
+                const ramW = (ramCnt / seg.count) * seg.w;
+                if (diskW >= 2) {
+                    drawBracket(seg.x0, diskW, true, '#38bdf8');
+                }
+                if (ramW >= 2) {
+                    drawBracket(seg.x0 + diskW, ramW, false, '#34d399');
+                }
+            }
+        }
+
+        // Compact micro-legend aligned right under the LOD bar.
+        const legY = barBottom + 13;
+        let lx = barX;
+        ctx.font = '600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(lx, legY - 1.5, 14, 3);
+        lx += 18;
+        ctx.fillStyle = '#cbd5e1';
+        const diskLeg = xrText(lang, 'Диск (сверху)', 'Disk (top)', '磁盘(上)');
+        ctx.fillText(diskLeg, lx, legY);
+        lx += ctx.measureText(diskLeg).width + 14;
+
+        ctx.fillStyle = '#34d399';
+        ctx.fillRect(lx, legY - 1.5, 14, 3);
+        lx += 18;
+        ctx.fillStyle = '#cbd5e1';
+        const ramLeg = xrText(lang, 'ОЗУ (снизу)', 'RAM (bottom)', '内存(下)');
+        ctx.fillText(ramLeg, lx, legY);
+        lx += ctx.measureText(ramLeg).width + 14;
+
+        ctx.fillStyle = TEXT_SECONDARY;
+        ctx.fillText(xrText(lang, 'без скобки: Сеть', 'plain: Wi-Fi', '无标记: 网络'), lx, legY);
+
+        // Compact live tile download speed badge (shows "Disk" when streaming locally, "Ready" when idle).
         const netX = barX + barW + netGap;
         const mbps = stats.netMbps;
+        const isDiskOnly = streaming && stats.diskStreaming;
         const netColor = !streaming ?
             '#34d399' :
-            (mbps === null ? TEXT_SECONDARY : (mbps < 5 ? '#f87171' : (mbps < 20 ? '#fbbf24' : '#34d399')));
+            (isDiskOnly ? '#38bdf8' : (mbps === null ? TEXT_SECONDARY : (mbps < 5 ? '#f87171' : (mbps < 20 ? '#fbbf24' : '#34d399'))));
         const speedStr = !streaming ?
             xrText(lang, 'Готово', 'Ready', '就绪') :
-            (mbps === null ?
-                xrText(lang, 'Кеш', 'Cache', '缓存') :
-                `${mbps >= 10 ? Math.round(mbps) : mbps.toFixed(1)} ${xrText(lang, 'Мб/с', 'Mb/s', 'Mb/s')}`);
+            (isDiskOnly ?
+                xrText(lang, 'Диск', 'Disk', '磁盘') :
+                (mbps === null ?
+                    xrText(lang, 'Кеш', 'Cache', '缓存') :
+                    `${mbps >= 10 ? Math.round(mbps) : mbps.toFixed(1)} ${xrText(lang, 'Мб/с', 'Mb/s', 'Mb/s')}`));
 
         drawRoundedRect(ctx, netX, y + 4, netW, h - 8, 8);
         ctx.fillStyle = BG_CARD;

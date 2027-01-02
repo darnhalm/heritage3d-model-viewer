@@ -9728,8 +9728,11 @@ class Viewer {
             queued: stats.queued,
             failed: stats.failed,
             depthCounts: stats.depthCounts,
+            depthDiskCounts: stats.depthDiskCounts,
+            depthRamCounts: stats.depthRamCounts,
+            diskStreaming: stats.diskStreaming,
             netMbps: stats.netMbps
-        } : { loading: 0, queued: 0, failed: 0, depthCounts: [], netMbps: null });
+        } : { loading: 0, queued: 0, failed: 0, depthCounts: [], depthDiskCounts: [], depthRamCounts: [], diskStreaming: false, netMbps: null });
         if (json !== String(this.observer.get('scene.tilesetStats') ?? '')) {
             this.observer.set('scene.tilesetStats', json);
         }
