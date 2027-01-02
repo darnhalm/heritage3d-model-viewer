@@ -258,9 +258,15 @@ export class XrLookDownMap {
 
     private photoRenderTarget: RenderTarget | null = null;
 
-    private detailColorTexture: Texture | null = null;
+    private detailColorTextures: Texture[] = [];
 
-    private detailRenderTarget: RenderTarget | null = null;
+    private detailRenderTargets: RenderTarget[] = [];
+
+    private detailFrontIndex = 0;
+
+    private activePhotoTexture: Texture | null = null;
+
+    private lastViewport: MapViewport | null = null;
 
     private detailState: 'idle' | 'building' | 'capturing' = 'idle';
 
@@ -530,8 +536,8 @@ export class XrLookDownMap {
             flipY: false,
             samples: 1
         });
-        this.detailColorTexture = new Texture(this.app.graphicsDevice, {
-            name: 'XrLookDownMapDetailColor',
+        this.detailColorTextures = [0, 1].map(idx => new Texture(this.app.graphicsDevice, {
+            name: `XrLookDownMapDetailColor${idx}`,
             width: PHOTO_RES,
             height: PHOTO_RES,
             format: PIXELFORMAT_RGBA8,
@@ -540,14 +546,15 @@ export class XrLookDownMap {
             magFilter: FILTER_LINEAR,
             addressU: ADDRESS_CLAMP_TO_EDGE,
             addressV: ADDRESS_CLAMP_TO_EDGE
-        });
-        this.detailRenderTarget = new RenderTarget({
-            name: 'XrLookDownMapDetailRT',
-            colorBuffer: this.detailColorTexture,
-            depthBuffer: this.photoDepthTexture,
+        }));
+        this.detailRenderTargets = this.detailColorTextures.map((tex, idx) => new RenderTarget({
+            name: `XrLookDownMapDetailRT${idx}`,
+            colorBuffer: tex,
+            depthBuffer: this.photoDepthTexture!,
             flipY: false,
             samples: 1
-        });
+        }));
+        this.detailFrontIndex = 0;
 
         this.orthoCamEntity = new Entity('XrLookDownMapOrthoCamera');
         this.orthoCamEntity.addComponent('camera', {
@@ -907,7 +914,10 @@ export class XrLookDownMap {
             this.orthoCamEntity.setPosition(cx, this.mapCamY, cz);
             this.orthoCamEntity.setEulerAngles(-90, 0, 0);
             camComp.orthoHeight = halfSpan;
-            camComp.renderTarget = this.detailRenderTarget;
+            // Always render into the offscreen back buffer (never the texture currently shown on photoQuad)
+            // so updating detail tiles never causes a WebGL texture-feedback blink or 1-frame UV jump.
+            const backIdx = 1 - this.detailFrontIndex;
+            camComp.renderTarget = this.detailRenderTargets[backIdx] ?? this.detailRenderTargets[0] ?? null;
         } else if (capturingBase && camComp) {
             const cx = (this.mapMinX + this.mapMaxX) * 0.5;
             const cz = (this.mapMinZ + this.mapMaxZ) * 0.5;
@@ -999,8 +1009,13 @@ export class XrLookDownMap {
             this.captureState = 'done';
         } else if (capturingDetail) {
             if (this.detailTargetVp) {
+                // Atomically flip the completed back buffer to front and sync UVs immediately.
+                this.detailFrontIndex = 1 - this.detailFrontIndex;
                 this.detailCapturedVp = { ...this.detailTargetVp };
                 this.lastUvTileX = Number.NaN;
+                if (this.lastViewport) {
+                    this.syncPhotoUvTransform(this.lastViewport);
+                }
                 this.forceRedraw = true;
             }
             if (this.detailCaptureFinal) {
@@ -1694,27 +1709,29 @@ export class XrLookDownMap {
         forRendering: boolean
     ): boolean {
         if (!cap || vp.zoom <= 1.01) return false;
-        const eps = Math.min(1e-3, vp.viewSize * 0.02);
-        const contains = vp.uMin >= cap.uMin - eps &&
-            vp.vMin >= cap.vMin - eps &&
-            vp.uMin + vp.viewSize <= cap.uMin + cap.viewSize + eps &&
-            vp.vMin + vp.viewSize <= cap.vMin + cap.viewSize + eps;
+        // When checking whether to trigger a proactive offscreen back-buffer capture (`!forRendering`),
+        // require a 15% inner safety margin so a fresh capture completes BEFORE the player reaches
+        // the border and the front buffer never falls back to the coarse 1x overview.
+        const margin = forRendering ? -Math.min(1e-3, vp.viewSize * 0.02) : (vp.viewSize * 0.15);
+        const contains = vp.uMin >= cap.uMin + margin &&
+            vp.vMin >= cap.vMin + margin &&
+            vp.uMin + vp.viewSize <= cap.uMin + cap.viewSize - margin &&
+            vp.vMin + vp.viewSize <= cap.vMin + cap.viewSize - margin;
         if (!contains) return false;
-        const maxRatio = forRendering ? 1.55 : 1.35;
+        const maxRatio = forRendering ? 2.25 : 2.05;
         const minRatio = forRendering ? 0.5 : 0.85;
         return cap.viewSize <= vp.viewSize * maxRatio && cap.viewSize >= vp.viewSize * minRatio;
     }
 
     /**
-     * Adaptive top-down detail refinement when zoomed in (`>= 2x`): after pan/zoom settles for
-     * 180 ms, captures a fresh 1024x1024 orthographic texture for the zoomed region (with 1.25x
-     * padding so small pans stay sharp). For 3D Tiles, performs an instant Pass-1 render from
-     * already-loaded RAM tiles and a final Pass-2 capture once finer region tiles finish streaming.
+     * Seamless double-buffered top-down detail refinement when zoomed in (`>= 2x`): renders a
+     * fresh 1024x1024 orthographic texture into the offscreen back buffer (with 1.85x padding at
+     * high zoom so walking stays inside the sharp window) and atomically swaps it to front.
      *
      * @param vp - Active normalized map viewport.
      */
     private updateAdaptiveDetailCapture(vp: MapViewport) {
-        if (this.captureState !== 'done' || !this.orthoCamEntity || !this.detailRenderTarget) return;
+        if (this.captureState !== 'done' || !this.orthoCamEntity || this.detailRenderTargets.length < 2) return;
         if (this.detailState === 'capturing') return;
 
         if (vp.zoom <= 1.01) {
@@ -1735,7 +1752,7 @@ export class XrLookDownMap {
         if (vpKey !== this.detailLastVpKey) {
             this.detailLastVpKey = vpKey;
             this.detailVpChangedAt = nowMs;
-            if (this.detailState === 'building' && !this.isDetailCoverValid(this.detailTargetVp, vp, false)) {
+            if (this.detailState === 'building' && !this.isDetailCoverValid(this.detailTargetVp, vp, true)) {
                 this.detailState = 'idle';
                 this.detailTargetVp = null;
             }
@@ -1743,9 +1760,13 @@ export class XrLookDownMap {
 
         if (this.detailState === 'idle') {
             if (this.isDetailCoverValid(this.detailCapturedVp, vp, false)) return;
-            if (nowMs - this.detailVpChangedAt < 180) return;
+            // In "Follow Me" mode while walking continuously, kick off the offscreen back-buffer
+            // capture immediately without waiting for the player to stop moving.
+            const settleDelayMs = this.followPlayer ? 0 : 180;
+            if (nowMs - this.detailVpChangedAt < settleDelayMs) return;
 
-            const capSize = Math.min(1, vp.viewSize * 1.25);
+            const padFactor = vp.zoom >= 4 ? 1.85 : 1.4;
+            const capSize = Math.min(1, vp.viewSize * padFactor);
             const centerU = vp.uMin + vp.viewSize * 0.5;
             const centerV = vp.vMin + vp.viewSize * 0.5;
             const uMin = Math.max(0, Math.min(1 - capSize, centerU - capSize * 0.5));
@@ -1810,7 +1831,10 @@ export class XrLookDownMap {
      */
     private syncPhotoUvTransform(vp: MapViewport) {
         if (!this.photoMaterial) return;
-        const useDetail = !!this.detailColorTexture && this.isDetailCoverValid(this.detailCapturedVp, vp, true);
+        this.lastViewport = vp;
+        const frontTex = this.detailColorTextures[this.detailFrontIndex] ?? null;
+        const useDetail = !!frontTex && this.isDetailCoverValid(this.detailCapturedVp, vp, true);
+        const targetTex = useDetail ? frontTex : this.photoColorTexture;
         let localSize = vp.viewSize;
         let localUMin = vp.uMin;
         let localVMin = vp.vMin;
@@ -1829,6 +1853,7 @@ export class XrLookDownMap {
 
         if (
             useDetail === this.activePhotoIsDetail &&
+            targetTex === this.activePhotoTexture &&
             Math.abs(tileX - this.lastUvTileX) < 1e-4 &&
             Math.abs(tileY - this.lastUvTileY) < 1e-4 &&
             Math.abs(offX - this.lastUvOffX) < 1e-4 &&
@@ -1837,12 +1862,13 @@ export class XrLookDownMap {
             return;
         }
         this.activePhotoIsDetail = useDetail;
+        this.activePhotoTexture = targetTex;
         this.lastUvTileX = tileX;
         this.lastUvTileY = tileY;
         this.lastUvOffX = offX;
         this.lastUvOffY = offY;
 
-        this.photoMaterial.emissiveMap = useDetail ? this.detailColorTexture : this.photoColorTexture;
+        this.photoMaterial.emissiveMap = targetTex;
         this.photoMaterial.emissiveMapTiling.set(tileX, tileY);
         this.photoMaterial.emissiveMapOffset.set(offX, offY);
         this.photoMaterial.update();
@@ -3022,9 +3048,11 @@ export class XrLookDownMap {
         this.photoMaterial?.destroy();
         this.hudMaterial?.destroy();
         this.photoRenderTarget?.destroy();
-        this.detailRenderTarget?.destroy();
+        this.detailRenderTargets.forEach(rt => rt.destroy());
+        this.detailRenderTargets = [];
         this.photoColorTexture?.destroy();
-        this.detailColorTexture?.destroy();
+        this.detailColorTextures.forEach(tex => tex.destroy());
+        this.detailColorTextures = [];
         this.photoDepthTexture?.destroy();
         this.hudTexture?.destroy();
         const cam = this.cameraEntity.camera;
