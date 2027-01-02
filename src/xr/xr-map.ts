@@ -3204,9 +3204,9 @@ export class XrLookDownMap {
 
                 const diskLeft = xrText(
                     lang,
-                    `Диск · L${diskDepth}${diskDone ? ' · готово' : (diskWaiting ? ' · ждёт' : ` · ${diskPct}%`)}`,
-                    `Disk · L${diskDepth}${diskDone ? ' · ready' : (diskWaiting ? ' · wait' : ` · ${diskPct}%`)}`,
-                    `磁盘 · L${diskDepth}${diskDone ? ' · 就绪' : (diskWaiting ? ' · 等待' : ` · ${diskPct}%`)}`
+                    `Диск · L${diskDepth}${diskDone ? ' · готово' : ` · ${diskPct}%`}`,
+                    `Disk · L${diskDepth}${diskDone ? ' · ready' : ` · ${diskPct}%`}`,
+                    `磁盘 · L${diskDepth}${diskDone ? ' · 就绪' : ` · ${diskPct}%`}`
                 );
                 const diskRight = `${diskStr} / ${diskBudgetStr}`;
                 drawSplitTrack(

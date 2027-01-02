@@ -284,6 +284,29 @@ function buildH3drTileEntity(app: AppBase, buffer: ArrayBuffer): { entity: Entit
 
 const glbJsonDecoder = new TextDecoder();
 
+// Serialize main-thread GLB parse + GPU upload 1-at-a-time in WebXR so 4 concurrent HTTP
+// downloads never double-hitch a single Quest 3 stereo frame.
+let vrDecodeChain: Promise<void> = Promise.resolve();
+
+const runInVrDecodeSlot = async <T>(app: AppBase, token: LoadToken, task: () => Promise<T>): Promise<T> => {
+    if (!app.xr?.active) return task();
+    const prev = vrDecodeChain;
+    let release!: () => void;
+    vrDecodeChain = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+    await prev;
+    if (token.cancelled) {
+        release();
+        throw new DOMException('The operation was aborted.', 'AbortError');
+    }
+    try {
+        return await task();
+    } finally {
+        setTimeout(release, 4);
+    }
+};
+
 /**
  * Detect valid but empty glTF/GLB tiles (e.g. Geoscan/Metashape archive leaves without a `scenes`
  * array) before handing them to PlayCanvas's GLB parser, which throws `Cannot read properties of
@@ -634,12 +657,16 @@ export async function loadTileContent(
             }
 
             const embeddedHdr = extractGlbEmbeddedHdr(buffer);
-            const asset = await loadContainerAsset(app, buffer, `${uri.split('/').pop() ?? 'tile'}.glb`);
-            assets.push(asset);
+            const { asset, entity, savedBytes } = await runInVrDecodeSlot(app, token, async () => {
+                const loadedAsset = await loadContainerAsset(app, buffer, `${uri.split('/').pop() ?? 'tile'}.glb`);
+                assets.push(loadedAsset);
+                const loadedResource = loadedAsset.resource as (ContainerResource & ContainerResourceLike) | null;
+                const loadedEntity = loadedResource?.instantiateRenderEntity?.() ?? new Entity();
+                created.push(loadedEntity);
+                const saved = compactTileGeometry(app, loadedEntity);
+                return { asset: loadedAsset, entity: loadedEntity, savedBytes: saved };
+            });
             const resource = asset.resource as (ContainerResource & ContainerResourceLike) | null;
-            const entity = resource?.instantiateRenderEntity?.() ?? new Entity();
-            created.push(entity);
-            const savedBytes = compactTileGeometry(app, entity);
             const effectiveBytes = Math.max(1024, bytes - savedBytes);
             let isHdr = false;
             if (embeddedHdr && resource) {

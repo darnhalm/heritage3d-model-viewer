@@ -1693,9 +1693,10 @@ export class TileManager {
         this.preloadZoneFocusActive = vrActive && !this.imageLayer && !!this.preloadZone &&
             this.distanceToPreloadZoneXZ(this.view.cameraPos) <= PRELOAD_ZONE_EXIT_RELEASE;
         this.lastFrameMemoryRatio = byteBudget > 0 ? cachedBytes / byteBudget : 0;
-        // On Quest 3, 3 parallel main-thread GLB decodes + texture uploads halve FPS (38 -> 19).
-        // Capping VR concurrency to 2 keeps frame pacing smooth while disk-cache loads stay snappy.
-        this.queue.setMaxConcurrent(vrActive ? Math.min(this.options.maxConcurrent, 2) : this.options.maxConcurrent);
+        // Allow 4 concurrent HTTP fetches in VR to hide proxy latency (3-9 s per range read),
+        // while `runInVrDecodeSlot` in tile-content.ts serializes main-thread GLB parses 1-at-a-time
+        // so Quest 3 frame pacing stays smooth.
+        this.queue.setMaxConcurrent(vrActive ? Math.min(this.options.maxConcurrent, 4) : this.options.maxConcurrent);
         this.queue.setCollecting(reconcileInterior || !!this.interactive || vrActive);
         this.frameHasPendingVisibleTiles = false;
         this.frameHasCoarseGap = false;
@@ -1932,11 +1933,15 @@ export class TileManager {
         const forcePreloadedBranch = zoneBranchReady && tile.refine === 'REPLACE' && tile.state !== TILE_READY;
         const needsDetail = tile.contentUris.length === 0 || tile.error > threshold || forcePreloadedBranch;
 
-        // In VR, stop refining into uncached micro-tiles (e.g. Kizhi L13/L14 at 1.6-3.2 cm) once a
-        // ready tile is already at <= 7 cm detail (L12) under memory pressure (>70% RAM) OR once
-        // the user's selected preload zone has finished caching up to preloadZoneDiskDepth on disk.
-        // This prevents 190+ slow Wi-Fi L13 requests from flooding the queue and thrashing RAM.
-        const vrDiskZoneCap = vrActive && inZone && this.preloadZoneDone &&
+        // In VR, while Phase A (RAM L11) of a preload zone is still downloading, cap live view
+        // inside the zone at `preloadZoneRamDepth` so live gaze does not flood the queue with
+        // 150+ L12/L13 requests and starve Phase A. Once Phase A finishes (or zone is done), cap
+        // at `preloadZoneDiskDepth` (L12) so uncached L13/L14 micro-tiles never clog Wi-Fi.
+        const vrRamZoneCap = vrActive && inZone && this.preloadZoneMetaDone &&
+            !this.preloadZoneDone && this.preloadZonePhase === 'ram' &&
+            tile.depth >= this.preloadZoneRamDepth && tile.state === TILE_READY;
+        const vrDiskZoneCap = vrActive && inZone && this.preloadZoneMetaDone &&
+            (this.preloadZoneDone || this.preloadZonePhase === 'disk') &&
             tile.depth >= this.preloadZoneDiskDepth && tile.state === TILE_READY;
         const vrTexelCap = (() => {
             if (!this.vrTexelDensityCapEnabled || !vrActive) return false;
@@ -1957,7 +1962,7 @@ export class TileManager {
         })();
         const vrOutsideZoneCap = vrOutsideZoneFocus &&
             tile.depth >= PRELOAD_ZONE_OUTSIDE_MAX_DEPTH && tile.state === TILE_READY;
-        const vrMicroCap = vrOutsideZoneCap || vrDiskZoneCap || vrTexelCap || (vrActive && this.lastFrameMemoryRatio > 0.70 &&
+        const vrMicroCap = vrOutsideZoneCap || vrRamZoneCap || vrDiskZoneCap || vrTexelCap || (vrActive && this.lastFrameMemoryRatio > 0.70 &&
             tile.geometricError > 0 && tile.geometricError <= 0.07 && tile.state === TILE_READY);
 
         // Уточняем по экранной ошибке (near/крупные — раньше), но при изоляции не глубже
@@ -4327,7 +4332,8 @@ export class TileManager {
                     return;
                 }
             } else {
-                const maxNewRam = this.queue.pending < 48 ? (eyesBusy ? 1 : 6) : 0;
+                const maxPending = this.effectiveMaxPendingRequests();
+                const maxNewRam = this.queue.pending < Math.max(48, maxPending - 6) ? (eyesBusy ? 4 : 8) : 0;
                 if (ramToLoad.length > 1) {
                     ramToLoad.sort((a, b) => {
                         const da = a.obb ? distanceToObb(a.obb, camPos) : 0;
@@ -4338,7 +4344,7 @@ export class TileManager {
                 let issuedRam = 0;
                 for (let i = 0; i < ramToLoad.length && issuedRam < maxNewRam; i++) {
                     const tile = ramToLoad[i];
-                    tile.error = Math.max(tile.error, 12);
+                    tile.error = Math.max(tile.error, 48);
                     this.requestContent(tile, true);
                     this.preloadZonePinned.add(tile);
                     issuedRam++;
@@ -4364,7 +4370,7 @@ export class TileManager {
             const diskTargets = this.preloadZoneDiskTargets;
             let diskReady = 0;
             let diskUnfinished = 0;
-            const maxDiskInFlight = eyesBusy ? 1 : 2;
+            const maxDiskInFlight = eyesBusy ? 2 : 4;
             const nowMs = performance.now();
             let earliestRetryMs = Number.POSITIVE_INFINITY;
             let waitingOnLiveOrWrite = false;
