@@ -166,6 +166,8 @@ export class DiskCachedTileResourceProvider implements TileResourceProvider {
 
     private readonly pendingDiskWrites = new Map<string, Promise<boolean>>();
 
+    private readonly entrySizes = new Map<string, number>();
+
     private closed = false;
 
     constructor(inner: TileResourceProvider | undefined, datasetKey: string) {
@@ -315,6 +317,22 @@ export class DiskCachedTileResourceProvider implements TileResourceProvider {
     }
 
     /**
+     * Synchronous O(1) lookup of stored byte size for a cached tile URI (falling back to the
+     * average cached entry size for tiles persisted in an earlier browser session).
+     *
+     * @param resolvedUrl - Resolved tile resource URL.
+     * @returns Cached byte size, or 0 if not cached.
+     */
+    getCachedBytes(resolvedUrl: string): number {
+        if (!this.isCacheable(resolvedUrl)) return 0;
+        const reqUrl = toCacheRequestUrl(resolvedUrl);
+        if (!this.knownKeys.has(reqUrl)) return 0;
+        const exact = this.entrySizes.get(reqUrl);
+        if (exact !== undefined) return exact;
+        return this.knownKeys.size > 0 && this.storedBytes > 0 ? Math.round(this.storedBytes / this.knownKeys.size) : 0;
+    }
+
+    /**
      * Synchronous O(1) check whether a resolved tile URI is currently being downloaded over the
      * network (by live view or disk prefetch) or queued for flash write-through.
      *
@@ -349,6 +367,7 @@ export class DiskCachedTileResourceProvider implements TileResourceProvider {
         this.metaDirty = false;
         this.cacheGeneration++;
         this.knownKeys.clear();
+        this.entrySizes.clear();
         this.pendingDiskWrites.clear();
         this.storedBytes = 0;
         this.quotaExhausted = false;
@@ -401,6 +420,7 @@ export class DiskCachedTileResourceProvider implements TileResourceProvider {
                 ]);
                 if (generation !== this.cacheGeneration) return false;
                 this.knownKeys.add(reqUrl);
+                this.entrySizes.set(reqUrl, buffer.byteLength);
                 this.storedBytes += buffer.byteLength;
                 this.scheduleMetaFlush();
                 return true;

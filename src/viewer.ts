@@ -12778,6 +12778,8 @@ class Viewer {
                     diskInRam: zStatus.diskInRam,
                     diskOnDisk: zStatus.diskOnDisk,
                     diskTotal: zStatus.diskTotal,
+                    zoneDiskMb: Math.round(zStatus.zoneDiskBytes / 1048576),
+                    zoneEstTotalMb: Math.round(zStatus.zoneEstTotalBytes / 1048576),
                     mb: Math.round(zStatus.bytes / 1048576),
                     budgetMb: Math.round(zStatus.budgetBytes / 1048576),
                     diskAvailable: zStatus.diskAvailable,

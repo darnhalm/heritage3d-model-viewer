@@ -3064,7 +3064,11 @@ export class XrLookDownMap {
             let diskOnDisk = 0;
             let diskTotal = 0;
             let mb = 0;
+            let ramBudgetMb = 384;
             let zDiskMb = idleDiskMb;
+            let zDiskBudgetMb = 2048;
+            let zoneDiskMb = 0;
+            let zoneEstTotalMb = 0;
             try {
                 const rawStatus = this.observer.get('xr.preloadZoneStatus');
                 if (typeof rawStatus === 'string' && rawStatus) {
@@ -3084,8 +3088,12 @@ export class XrLookDownMap {
                         diskInRam?: number;
                         diskOnDisk?: number;
                         diskTotal?: number;
+                        zoneDiskMb?: number;
+                        zoneEstTotalMb?: number;
                         mb?: number;
+                        budgetMb?: number;
                         diskMb?: number;
+                        diskBudgetMb?: number;
                     };
                     done = Boolean(parsed.done);
                     phase = parsed.phase === 'disk' || parsed.phase === 'done' ? parsed.phase : 'ram';
@@ -3100,56 +3108,48 @@ export class XrLookDownMap {
                     diskInRam = Number(parsed.diskInRam) || 0;
                     diskOnDisk = Number(parsed.diskOnDisk ?? parsed.diskReady) || 0;
                     diskTotal = Number(parsed.diskTotal) || 0;
+                    zoneDiskMb = Number(parsed.zoneDiskMb) || 0;
+                    zoneEstTotalMb = Number(parsed.zoneEstTotalMb) || 0;
                     mb = Number(parsed.mb) || 0;
+                    if (typeof parsed.budgetMb === 'number' && parsed.budgetMb > 0) ramBudgetMb = parsed.budgetMb;
                     if (typeof parsed.diskMb === 'number') zDiskMb = parsed.diskMb;
+                    if (typeof parsed.diskBudgetMb === 'number' && parsed.diskBudgetMb > 0) zDiskBudgetMb = parsed.diskBudgetMb;
                 }
             } catch {
                 // Ignore malformed status payload.
             }
 
             const diskStr = formatMb(zDiskMb);
-            const showDualTracks = diskDepth > 0 && diskTotal > 0;
+            const hasDiskPhase = diskDepth > 0 && diskTotal > 0;
+            const liveRamMb = Math.max(idleRamMb, mb);
+            const diskHigh = zDiskBudgetMb > 0 && (zDiskMb / zDiskBudgetMb) >= 0.85;
 
-            // Unified color language across all VR meters:
-            // Emerald = resident in GPU RAM right now; Cyan = stored on Quest 3 Disk (ready in ~20 ms).
-            const drawSplitTrack = (
+            // Clean single-color track renderer:
+            // Row 2a (green) = live GPU RAM occupancy meter (never falsely says "ready").
+            // Row 2b (blue)  = single monotonic 0% -> 100% zone download progress bar.
+            const drawMeterTrack = (
                 y: number,
                 h: number,
                 radius: number,
-                inRamCount: number,
-                onDiskCount: number,
-                totalCount: number,
+                fillFrac: number,
+                fillCss: string,
                 borderCss: string,
                 leftLabel: string,
                 rightLabel: string,
                 leftColor: string,
-                rightColor: string,
-                fontSize: number
+                rightColor: string
             ) => {
                 drawRoundedRect(ctx, 20, y, statusW, h, radius);
                 ctx.fillStyle = '#1b2028';
                 ctx.fill();
 
-                if (totalCount > 0 && (inRamCount > 0 || onDiskCount > 0)) {
-                    const ramFrac = Math.min(1, inRamCount / totalCount);
-                    const diskFrac = Math.min(1 - ramFrac, onDiskCount / totalCount);
-                    const ramW = statusW * ramFrac;
-                    const diskW = statusW * diskFrac;
+                const clamped = Math.max(0, Math.min(1, fillFrac));
+                if (clamped > 0.002) {
                     ctx.save();
                     drawRoundedRect(ctx, 20, y, statusW, h, radius);
                     ctx.clip();
-                    if (ramW > 0.5) {
-                        ctx.fillStyle = 'rgba(16, 185, 129, 0.54)';
-                        ctx.fillRect(20, y, ramW, h);
-                    }
-                    if (diskW > 0.5) {
-                        ctx.fillStyle = 'rgba(14, 165, 233, 0.48)';
-                        ctx.fillRect(20 + ramW, y, diskW, h);
-                    }
-                    if (ramW > 1 && diskW > 1) {
-                        ctx.fillStyle = 'rgba(255, 255, 255, 0.75)';
-                        ctx.fillRect(20 + ramW - 1, y, 2, h);
-                    }
+                    ctx.fillStyle = fillCss;
+                    ctx.fillRect(20, y, statusW * clamped, h);
                     ctx.restore();
                 }
 
@@ -3158,7 +3158,7 @@ export class XrLookDownMap {
                 ctx.strokeStyle = borderCss;
                 ctx.stroke();
 
-                ctx.font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+                ctx.font = '700 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
                 ctx.textBaseline = 'middle';
                 const midY = y + h * 0.5 + 0.5;
                 ctx.textAlign = 'left';
@@ -3169,36 +3169,20 @@ export class XrLookDownMap {
                 ctx.fillText(rightLabel, 20 + statusW - 10, midY);
             };
 
-            const effInRam = ramTotal > 0 ? ramInRam : ready;
-            const effOnDisk = ramTotal > 0 ? ramOnDisk : 0;
-            const effTotal = ramTotal > 0 ? ramTotal : total;
-            const effDepth = ramDepth > 0 ? ramDepth : depth;
-            const ramDone = done || phase === 'disk' || (effTotal > 0 && effInRam >= effTotal);
-            const ramPct = ramDone ? 100 : (effTotal > 0 ? Math.min(99, Math.round((effInRam / effTotal) * 100)) : 0);
-
-            // Row 2a: L11 / RAM status bar + inline Clear RAM button at the end of the row.
-            const ramLeft = effDepth === 0 ?
-                xrText(lang, 'Оценка области…', 'Scanning zone…', '正在扫描区域…') :
-                xrText(
-                    lang,
-                    `L${effDepth}${ramDone ? ' · готово' : ` · ${ramPct}%`}`,
-                    `L${effDepth}${ramDone ? ' · ready' : ` · ${ramPct}%`}`,
-                    `L${effDepth}${ramDone ? ' · 就绪' : ` · ${ramPct}%`}`
-                );
-            const ramRight = xrText(lang, `ОЗУ ${mb} МБ`, `RAM ${mb} MB`, `内存 ${mb} MB`);
-            drawSplitTrack(
+            // Row 2a: Live GPU RAM occupancy gauge (green) + Clear RAM button right at row end.
+            const ramUsageFrac = ramBudgetMb > 0 ? Math.min(1, liveRamMb / ramBudgetMb) : 0;
+            const ramHigh = ramUsageFrac >= 0.88;
+            drawMeterTrack(
                 row2Top,
                 trackH,
                 8,
-                effDepth > 0 ? effInRam : 0,
-                effDepth > 0 ? effOnDisk : 0,
-                effDepth > 0 ? effTotal : 0,
-                ramDone ? '#22c55e' : '#34d399',
-                ramLeft,
-                ramRight,
-                '#d1fae5',
-                PCUI_TEXT_PRIMARY,
-                13
+                ramUsageFrac,
+                ramHigh ? 'rgba(245, 158, 11, 0.48)' : 'rgba(16, 185, 129, 0.50)',
+                ramHigh ? '#f59e0b' : '#22c55e',
+                xrText(lang, 'ОЗУ', 'RAM', '内存'),
+                `${liveRamMb} / ${ramBudgetMb} ${xrText(lang, 'МБ', 'MB', 'MB')}`,
+                ramHigh ? '#fef3c7' : '#d1fae5',
+                PCUI_TEXT_PRIMARY
             );
             this.drawMapButton(
                 ctx,
@@ -3212,59 +3196,76 @@ export class XrLookDownMap {
                 '#22c55e',
                 13,
                 () => {
-                    if (phase === 'ram' || !showDualTracks) {
+                    if (phase === 'ram' || !hasDiskPhase) {
                         this.clearPreloadZone();
                     }
                     this.observer.set('xr.ramCacheClear', true);
                     this.forceRedraw = true;
                 },
-                mb <= 0 && idleRamMb <= 5 && phase !== 'ram'
+                liveRamMb <= 5 && phase !== 'ram'
             );
 
-            // Row 2b: L12 / Disk status bar + inline Clear Disk button at the end of the row.
+            // Row 2b: Single monotonic 0% -> 100% zone download progress bar (blue) + Clear Disk button.
             const row2bTop = row2Top + trackH + trackGap;
-            if (showDualTracks) {
-                const diskCovered = Math.min(diskTotal, diskInRam + diskOnDisk);
-                const diskDone = done || (diskTotal > 0 && diskCovered >= diskTotal);
-                const diskPct = diskDone ? 100 : (diskTotal > 0 ? Math.min(99, Math.round((diskCovered / diskTotal) * 100)) : 0);
-                const diskWaiting = phase === 'ram' && !done;
-                const diskLeft = xrText(
-                    lang,
-                    `L${diskDepth}${diskDone ? ' · готово' : ` · ${diskPct}%`}`,
-                    `L${diskDepth}${diskDone ? ' · ready' : ` · ${diskPct}%`}`,
-                    `L${diskDepth}${diskDone ? ' · 就绪' : ` · ${diskPct}%`}`
-                );
-                const diskRight = xrText(lang, `Диск ${diskStr}`, `Disk ${diskStr}`, `磁盘 ${diskStr}`);
-                drawSplitTrack(
-                    row2bTop,
-                    trackH,
-                    8,
-                    diskInRam,
-                    diskOnDisk,
-                    diskTotal,
-                    diskDone ? '#38bdf8' : (diskWaiting ? '#334155' : '#38bdf8'),
-                    diskLeft,
-                    diskRight,
-                    diskWaiting && diskCovered === 0 ? '#94a3b8' : '#e0f2fe',
-                    diskWaiting && diskCovered === 0 ? '#94a3b8' : PCUI_TEXT_PRIMARY,
-                    13
-                );
-            } else {
-                drawSplitTrack(
-                    row2bTop,
-                    trackH,
-                    8,
-                    0,
-                    zDiskMb > 0 ? 1 : 0,
-                    1,
-                    zDiskMb > 0 ? '#334155' : '#2a2e38',
-                    xrText(lang, 'Диск · только ОЗУ', 'Disk · RAM only', '磁盘 · 仅内存'),
-                    zDiskMb > 0 ? xrText(lang, `Диск ${diskStr}`, `Disk ${diskStr}`, `磁盘 ${diskStr}`) : xrText(lang, 'Диск пуст', 'Disk empty', '磁盘为空'),
-                    '#94a3b8',
-                    '#94a3b8',
-                    13
-                );
+            const effDepth = ramDepth > 0 ? ramDepth : depth;
+            const formatZoneProgressMb = (curMb: number, estMb: number): string => {
+                const safeEst = Math.max(curMb, estMb);
+                if (safeEst >= 1000) {
+                    return `${formatMb(curMb)} / ~${formatMb(safeEst)}`;
+                }
+                return `${curMb} / ~${safeEst} ${xrText(lang, 'МБ', 'MB', 'MB')}`;
+            };
+            let zonePct = 0;
+            let zoneLeft = xrText(lang, 'Область · оценка…', 'Zone · scanning…', '区域 · 扫描中…');
+            let zoneRight = zDiskMb > 0 ?
+                xrText(lang, `Диск ${diskStr}`, `Disk ${diskStr}`, `磁盘 ${diskStr}`) :
+                xrText(lang, 'Диск пуст', 'Disk empty', '磁盘为空');
+
+            if (effDepth > 0) {
+                if (hasDiskPhase) {
+                    const l11Done = Math.min(ramTotal, ramInRam + ramOnDisk);
+                    const l12Done = Math.min(diskTotal, diskInRam + diskOnDisk);
+                    const combinedTotal = ramTotal + diskTotal;
+                    const combinedDone = l11Done + l12Done;
+                    zonePct = done ? 100 : (combinedTotal > 0 ? Math.min(99, Math.round((combinedDone / combinedTotal) * 100)) : 0);
+                    const activeDepth = phase === 'ram' && !done ? ramDepth : diskDepth;
+                    zoneLeft = done ?
+                        xrText(lang, `Область · L${diskDepth} · готово`, `Zone · L${diskDepth} · ready`, `区域 · L${diskDepth} · 就绪`) :
+                        xrText(lang, `Область · L${activeDepth} · ${zonePct}%`, `Zone · L${activeDepth} · ${zonePct}%`, `区域 · L${activeDepth} · ${zonePct}%`);
+                    if (done) {
+                        zoneRight = xrText(lang, `Диск ${formatMb(zoneDiskMb > 0 ? zoneDiskMb : zDiskMb)}`, `Disk ${formatMb(zoneDiskMb > 0 ? zoneDiskMb : zDiskMb)}`, `磁盘 ${formatMb(zoneDiskMb > 0 ? zoneDiskMb : zDiskMb)}`);
+                    } else if (zoneEstTotalMb > 0) {
+                        zoneRight = formatZoneProgressMb(zoneDiskMb, zoneEstTotalMb);
+                    }
+                } else {
+                    const effInRam = ramTotal > 0 ? ramInRam : ready;
+                    const effTotal = ramTotal > 0 ? ramTotal : total;
+                    zonePct = done ? 100 : (effTotal > 0 ? Math.min(99, Math.round((effInRam / effTotal) * 100)) : 0);
+                    zoneLeft = done ?
+                        xrText(lang, `Область · L${effDepth} · готово`, `Zone · L${effDepth} · ready`, `区域 · L${effDepth} · 就绪`) :
+                        xrText(lang, `Область · L${effDepth} · ${zonePct}%`, `Zone · L${effDepth} · ${zonePct}%`, `区域 · L${effDepth} · ${zonePct}%`);
+                    if (done) {
+                        zoneRight = `${formatMb(zoneDiskMb > 0 ? zoneDiskMb : mb)}`;
+                    } else if (zoneEstTotalMb > 0) {
+                        zoneRight = formatZoneProgressMb(zoneDiskMb > 0 ? zoneDiskMb : mb, zoneEstTotalMb);
+                    } else {
+                        zoneRight = `${mb} ${xrText(lang, 'МБ', 'MB', 'MB')}`;
+                    }
+                }
             }
+
+            drawMeterTrack(
+                row2bTop,
+                trackH,
+                8,
+                zonePct / 100,
+                diskHigh ? 'rgba(245, 158, 11, 0.48)' : (done ? 'rgba(14, 165, 233, 0.54)' : 'rgba(14, 165, 233, 0.44)'),
+                diskHigh ? '#f59e0b' : (done ? '#38bdf8' : (effDepth > 0 ? '#0ea5e9' : '#334155')),
+                zoneLeft,
+                zoneRight,
+                diskHigh ? '#fef3c7' : '#e0f2fe',
+                PCUI_TEXT_PRIMARY
+            );
             this.drawMapButton(
                 ctx,
                 'zone-clear-disk-active',
@@ -3281,7 +3282,7 @@ export class XrLookDownMap {
                     this.observer.set('xr.diskCacheClear', true);
                     this.forceRedraw = true;
                 },
-                zDiskMb <= 0 && !showDualTracks
+                zDiskMb <= 0 && !hasDiskPhase
             );
 
             // Row 3: Clear, human-friendly Isolation toggle ("Isolate Zone" / "Exit Isolation")

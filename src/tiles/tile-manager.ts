@@ -769,6 +769,10 @@ export class TileManager {
 
     private preloadZoneDiskTotal = 0;
 
+    private preloadZoneDiskBytes = 0;
+
+    private preloadZoneEstTotalBytes = 0;
+
     private preloadZoneBytes = 0;
 
     private preloadZoneMinY = Number.POSITIVE_INFINITY;
@@ -3602,6 +3606,8 @@ export class TileManager {
             this.preloadZoneDiskInRam = 0;
             this.preloadZoneDiskOnDisk = 0;
             this.preloadZoneDiskTotal = 0;
+            this.preloadZoneDiskBytes = 0;
+            this.preloadZoneEstTotalBytes = 0;
             this.preloadZoneMetaDone = false;
             this.preloadZoneRamTargets = [];
             this.preloadZoneDiskTargets = [];
@@ -3684,6 +3690,8 @@ export class TileManager {
             this.preloadZoneDiskInRam = 0;
             this.preloadZoneDiskOnDisk = 0;
             this.preloadZoneDiskTotal = 0;
+            this.preloadZoneDiskBytes = 0;
+            this.preloadZoneEstTotalBytes = 0;
             this.preloadZoneBytes = 0;
             this.preloadZoneMinY = Number.POSITIVE_INFINITY;
             this.preloadZoneMaxY = Number.NEGATIVE_INFINITY;
@@ -3736,6 +3744,8 @@ export class TileManager {
         this.preloadZoneDiskInRam = 0;
         this.preloadZoneDiskOnDisk = 0;
         this.preloadZoneDiskTotal = 0;
+        this.preloadZoneDiskBytes = 0;
+        this.preloadZoneEstTotalBytes = 0;
         this.preloadZoneBytes = 0;
         this.preloadZoneMinY = Number.POSITIVE_INFINITY;
         this.preloadZoneMaxY = Number.NEGATIVE_INFINITY;
@@ -3971,6 +3981,8 @@ export class TileManager {
         diskInRam: number;
         diskOnDisk: number;
         diskTotal: number;
+        zoneDiskBytes: number;
+        zoneEstTotalBytes: number;
         bytes: number;
         budgetBytes: number;
         diskAvailable: boolean;
@@ -3995,6 +4007,8 @@ export class TileManager {
             diskInRam: this.preloadZoneDiskInRam,
             diskOnDisk: this.preloadZoneDiskOnDisk,
             diskTotal: this.preloadZoneDiskTotal,
+            zoneDiskBytes: this.preloadZoneDiskBytes,
+            zoneEstTotalBytes: this.preloadZoneEstTotalBytes,
             bytes: this.preloadZoneBytes,
             budgetBytes: this.cacheByteBudget(),
             diskAvailable: Boolean(disk?.available),
@@ -4113,6 +4127,59 @@ export class TileManager {
                 if (this.preloadZonePhase === 'ram' || this.preloadZoneDone) {
                     this.preloadZoneDiskReady = inRam + onDiskOnly;
                 }
+            }
+
+            // Compute exact downloaded bytes for THIS zone's tiles (independent of unrelated
+            // areas cached earlier) plus a live estimated total byte size matching zone progress %.
+            let zoneDownloadedBytes = 0;
+            const seenUris = new Set<string>();
+            const addTileBytes = (t: Tile) => {
+                let diskTileBytes = 0;
+                for (let u = 0; u < t.contentUris.length; u++) {
+                    const uri = t.contentUris[u];
+                    if (seenUris.has(uri)) continue;
+                    seenUris.add(uri);
+                    if (this.diskCache) {
+                        diskTileBytes += this.diskCache.getCachedBytes(uri);
+                    }
+                }
+                if (diskTileBytes > 0) {
+                    zoneDownloadedBytes += diskTileBytes;
+                } else if (t.state === TILE_READY && t.bytes > 0) {
+                    zoneDownloadedBytes += t.bytes;
+                }
+            };
+            for (let i = 0; i < this.preloadZoneRamTargets.length; i++) {
+                addTileBytes(this.preloadZoneRamTargets[i]);
+            }
+            for (let i = 0; i < this.preloadZoneDiskTargets.length; i++) {
+                addTileBytes(this.preloadZoneDiskTargets[i]);
+            }
+            this.preloadZoneDiskBytes = zoneDownloadedBytes;
+
+            const hasDiskExtra = this.preloadZoneDiskTargets.length > 0;
+            const combinedTotal = hasDiskExtra ?
+                (this.preloadZoneRamTotal + this.preloadZoneDiskTotal) :
+                this.preloadZoneRamTotal;
+            const combinedDone = hasDiskExtra ?
+                (Math.min(this.preloadZoneRamTotal, this.preloadZoneRamReady + this.preloadZoneRamOnDisk) +
+                    Math.min(this.preloadZoneDiskTotal, this.preloadZoneDiskInRam + this.preloadZoneDiskOnDisk)) :
+                Math.min(this.preloadZoneRamTotal, this.preloadZoneRamReady + this.preloadZoneRamOnDisk);
+            if (this.preloadZoneDone) {
+                this.preloadZoneEstTotalBytes = zoneDownloadedBytes;
+            } else if (combinedTotal > 0) {
+                // Prior average ~380 KB/tile; blend smoothly into observed average after >= 12 tiles.
+                const priorTotal = combinedTotal * 380 * 1024;
+                if (combinedDone >= 12 && zoneDownloadedBytes > 0) {
+                    const observedTotal = (zoneDownloadedBytes / combinedDone) * combinedTotal;
+                    const weight = Math.min(1, (combinedDone - 8) / 40);
+                    const est = priorTotal * (1 - weight) + observedTotal * weight;
+                    this.preloadZoneEstTotalBytes = Math.max(zoneDownloadedBytes, Math.round(est));
+                } else {
+                    this.preloadZoneEstTotalBytes = Math.max(zoneDownloadedBytes, priorTotal);
+                }
+            } else {
+                this.preloadZoneEstTotalBytes = 0;
             }
         };
 
