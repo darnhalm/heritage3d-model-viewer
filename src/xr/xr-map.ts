@@ -51,7 +51,7 @@ export type XrMapOverviewState = {
 };
 
 const MAP_CANVAS_W = 640;
-const MAP_CANVAS_H = 768;
+const MAP_CANVAS_H = 824;
 const PHOTO_RES = 1024;
 const MAP_WORLD_WIDTH_M = 0.48;
 const MAP_ASPECT = MAP_CANVAS_H / MAP_CANVAS_W;
@@ -2910,14 +2910,22 @@ export class XrLookDownMap {
             }
         );
 
-        // Row 2: 3D Tiles zone preload actions (Load Zone / Unload Zone).
+        // Row 2: 3D Tiles zone preload bar / Load Zone action (full 600 px width).
+        // Row 3: Fixed RAM / Disk memory actions (always in the same spot below Row 2).
         const row2Top = barTop + btnH + 10;
-        const row2H = 56;
+        const row2H = 58;
         const row2W = MAP_CANVAS_W - 40;
+        const row3Top = row2Top + row2H + 10;
+        const row3H = 50;
         const isTileset = Boolean(this.observer.get('scene.isTileset'));
+        const idleDiskMb = Number(this.observer.get('xr.diskCacheMb')) || 0;
+        const idleRamMb = Number(this.observer.get('xr.ramCacheMb')) || 0;
+        const formatMb = (val: number): string => (val >= 1000 ?
+            `${(val / 1024).toFixed(1)} ${xrText(lang, 'ГБ', 'GB', 'GB')}` :
+            `${val} ${xrText(lang, 'МБ', 'MB', 'MB')}`);
 
         if (!isTileset) {
-            drawRoundedRect(ctx, 20, row2Top, row2W, row2H, 10);
+            drawRoundedRect(ctx, 20, row2Top, row2W, row2H + 10 + row3H, 10);
             ctx.fillStyle = '#24252b';
             ctx.fill();
             ctx.lineWidth = 1.5;
@@ -2930,7 +2938,7 @@ export class XrLookDownMap {
             ctx.fillText(
                 xrText(lang, 'Загрузка области доступна для 3D-тайлов', 'Zone loading is available for 3D Tiles', '区域加载仅适用于 3D Tiles'),
                 20 + row2W * 0.5,
-                row2Top + row2H * 0.5 + 1
+                row2Top + (row2H + 10 + row3H) * 0.5 + 1
             );
         } else if (this.selectingZone) {
             const qualW = 166;
@@ -2994,12 +3002,48 @@ export class XrLookDownMap {
                     this.forceRedraw = true;
                 }
             );
+            const halfW = (row2W - 10) * 0.5;
+            this.drawMapButton(
+                ctx,
+                'zone-free-ram-sel',
+                20,
+                row3Top,
+                halfW,
+                row3H,
+                idleRamMb > 0 ?
+                    xrText(lang, `Освободить ОЗУ (${idleRamMb} МБ)`, `Free RAM (${idleRamMb} MB)`, `释放内存 (${idleRamMb} MB)`) :
+                    xrText(lang, 'ОЗУ свободно', 'RAM Free', '内存空闲'),
+                false,
+                '#22c55e',
+                14,
+                () => {
+                    this.observer.set('xr.ramCacheClear', true);
+                    this.forceRedraw = true;
+                },
+                idleRamMb <= 5
+            );
+            this.drawMapButton(
+                ctx,
+                'zone-clear-disk-sel',
+                20 + halfW + 10,
+                row3Top,
+                halfW,
+                row3H,
+                idleDiskMb > 0 ?
+                    xrText(lang, `Очистить диск (${formatMb(idleDiskMb)})`, `Clear Disk (${formatMb(idleDiskMb)})`, `清除磁盘 (${formatMb(idleDiskMb)})`) :
+                    xrText(lang, 'Диск пуст', 'Disk Empty', '磁盘为空'),
+                false,
+                accent,
+                14,
+                () => {
+                    this.clearPreloadZone();
+                    this.observer.set('xr.diskCacheClear', true);
+                    this.forceRedraw = true;
+                },
+                idleDiskMb <= 0
+            );
         } else if (this.activeZone) {
-            const isoW = 116;
-            const freeRamW = 134;
-            const clearDiskW = 132;
-            const gap = 8;
-            const statusW = row2W - isoW - freeRamW - clearDiskW - gap * 3;
+            const statusW = row2W;
             let done = false;
             let phase: 'ram' | 'disk' | 'done' = 'ram';
             let depth = 0;
@@ -3015,7 +3059,7 @@ export class XrLookDownMap {
             let diskTotal = 0;
             let mb = 0;
             let budgetMb = 384;
-            let zDiskMb = Number(this.observer.get('xr.diskCacheMb')) || 0;
+            let zDiskMb = idleDiskMb;
             try {
                 const rawStatus = this.observer.get('xr.preloadZoneStatus');
                 if (typeof rawStatus === 'string' && rawStatus) {
@@ -3060,9 +3104,7 @@ export class XrLookDownMap {
                 // Ignore malformed status payload.
             }
 
-            const diskStr = zDiskMb >= 1000 ?
-                `${(zDiskMb / 1024).toFixed(1)} ${xrText(lang, 'ГБ', 'GB', 'GB')}` :
-                `${zDiskMb} ${xrText(lang, 'МБ', 'MB', 'MB')}`;
+            const diskStr = formatMb(zDiskMb);
             const showDualTracks = diskDepth > 0 && diskTotal > 0;
 
             // Unified color language across all VR meters:
@@ -3118,10 +3160,10 @@ export class XrLookDownMap {
                 const midY = y + h * 0.5 + 0.5;
                 ctx.textAlign = 'left';
                 ctx.fillStyle = leftColor;
-                ctx.fillText(leftLabel, 28, midY);
+                ctx.fillText(leftLabel, 30, midY);
                 ctx.textAlign = 'right';
                 ctx.fillStyle = rightColor;
-                ctx.fillText(rightLabel, 20 + statusW - 8, midY);
+                ctx.fillText(rightLabel, 20 + statusW - 10, midY);
             };
 
             if (showDualTracks) {
@@ -3136,7 +3178,7 @@ export class XrLookDownMap {
                 const ramLeft = ramOnDisk > 0 ?
                     xrText(lang, `L${ramDepth} · ОЗУ ${ramInRam} · Диск ${ramOnDisk}`, `L${ramDepth} · RAM ${ramInRam} · Disk ${ramOnDisk}`, `L${ramDepth} · 内存 ${ramInRam} · 磁盘 ${ramOnDisk}`) :
                     xrText(lang, `L${ramDepth} · ОЗУ ${ramInRam}/${ramTotal}`, `L${ramDepth} · RAM ${ramInRam}/${ramTotal}`, `L${ramDepth} · 内存 ${ramInRam}/${ramTotal}`);
-                const ramRight = `${mb} ${xrText(lang, 'МБ', 'MB', 'MB')}`;
+                const ramRight = `${ramCovered}/${ramTotal} · ${mb} ${xrText(lang, 'МБ', 'MB', 'MB')}`;
                 drawSplitTrack(
                     row2Top,
                     trackH,
@@ -3149,13 +3191,13 @@ export class XrLookDownMap {
                     ramRight,
                     '#d1fae5',
                     PCUI_TEXT_PRIMARY,
-                    12
+                    13
                 );
 
                 const diskLeft = diskInRam > 0 ?
                     xrText(lang, `L${diskDepth} · ОЗУ ${diskInRam} · Диск ${diskOnDisk}`, `L${diskDepth} · RAM ${diskInRam} · Disk ${diskOnDisk}`, `L${diskDepth} · 内存 ${diskInRam} · 磁盘 ${diskOnDisk}`) :
                     (diskWaiting ?
-                        xrText(lang, `L${diskDepth} · Диск ${diskOnDisk}/${diskTotal} · ждёт`, `L${diskDepth} · Disk ${diskOnDisk}/${diskTotal} · wait`, `L${diskDepth} · 磁盘 ${diskOnDisk}/${diskTotal} · 等待`) :
+                        xrText(lang, `L${diskDepth} · Диск ${diskOnDisk}/${diskTotal} · ждёт ОЗУ`, `L${diskDepth} · Disk ${diskOnDisk}/${diskTotal} · queued`, `L${diskDepth} · 磁盘 ${diskOnDisk}/${diskTotal} · 等待内存`) :
                         xrText(lang, `L${diskDepth} · Диск ${diskOnDisk}/${diskTotal}`, `L${diskDepth} · Disk ${diskOnDisk}/${diskTotal}`, `L${diskDepth} · 磁盘 ${diskOnDisk}/${diskTotal}`));
                 const diskRight = `${diskCovered}/${diskTotal} · ${diskStr}`;
                 drawSplitTrack(
@@ -3170,7 +3212,7 @@ export class XrLookDownMap {
                     diskRight,
                     diskWaiting && diskCovered === 0 ? '#94a3b8' : '#e0f2fe',
                     diskWaiting && diskCovered === 0 ? '#94a3b8' : PCUI_TEXT_PRIMARY,
-                    12
+                    13
                 );
             } else {
                 const effInRam = ramTotal > 0 ? ramInRam : ready;
@@ -3190,7 +3232,7 @@ export class XrLookDownMap {
                         `${mb}/${budgetMb} ${xrText(lang, 'МБ', 'MB', 'MB')}`,
                         PCUI_TEXT_PRIMARY,
                         '#94a3b8',
-                        13
+                        14
                     );
                 } else {
                     const leftTxt = effOnDisk > 0 ?
@@ -3208,23 +3250,27 @@ export class XrLookDownMap {
                         `${mb}/${budgetMb} ${xrText(lang, 'МБ', 'MB', 'MB')}`,
                         '#d1fae5',
                         PCUI_TEXT_PRIMARY,
-                        13
+                        14
                     );
                 }
             }
 
-            const isoX = 20 + statusW + gap;
+            // Row 3: Isolate + Free RAM + Clear Disk (3 balanced buttons filling 600 px cleanly).
+            const gap3 = 9;
+            const isoW = 166;
+            const freeRamW = 212;
+            const clearDiskW = row2W - isoW - freeRamW - gap3 * 2;
             this.drawMapButton(
                 ctx,
                 'zone-isolate',
-                isoX,
-                row2Top,
+                20,
+                row3Top,
                 isoW,
-                row2H,
+                row3H,
                 xrText(lang, 'Изолировать', 'Isolate', '隔离区域'),
                 this.zoneIsolate,
                 '#0284c7',
-                13,
+                14,
                 () => {
                     this.zoneIsolate = !this.zoneIsolate;
                     this.observer.set('xr.preloadZoneIsolate', this.zoneIsolate);
@@ -3232,18 +3278,18 @@ export class XrLookDownMap {
                 }
             );
 
-            const freeRamX = isoX + isoW + gap;
+            const freeRamX = 20 + isoW + gap3;
             this.drawMapButton(
                 ctx,
                 'zone-free-ram',
                 freeRamX,
-                row2Top,
+                row3Top,
                 freeRamW,
-                row2H,
-                xrText(lang, 'Освободить\nОЗУ', 'Free\nRAM', '释放\n内存'),
+                row3H,
+                xrText(lang, 'Освободить ОЗУ', 'Free RAM', '释放内存'),
                 false,
                 '#22c55e',
-                13,
+                14,
                 () => {
                     this.clearPreloadZone();
                     this.observer.set('xr.ramCacheClear', true);
@@ -3251,18 +3297,18 @@ export class XrLookDownMap {
                 }
             );
 
-            const clearDiskX = freeRamX + freeRamW + gap;
+            const clearDiskX = freeRamX + freeRamW + gap3;
             this.drawMapButton(
                 ctx,
                 'zone-clear-disk-active',
                 clearDiskX,
-                row2Top,
+                row3Top,
                 clearDiskW,
-                row2H,
-                xrText(lang, 'Очистить\nдиск', 'Clear\nDisk', '清除\n磁盘'),
+                row3H,
+                xrText(lang, 'Очистить диск', 'Clear Disk', '清除磁盘'),
                 false,
                 accent,
-                13,
+                14,
                 () => {
                     this.clearPreloadZone();
                     this.observer.set('xr.diskCacheClear', true);
@@ -3270,20 +3316,12 @@ export class XrLookDownMap {
                 }
             );
         } else {
-            const diskMb = Number(this.observer.get('xr.diskCacheMb')) || 0;
-            const ramMb = Number(this.observer.get('xr.ramCacheMb')) || 0;
-            const diskStr = diskMb >= 1000 ?
-                `${(diskMb / 1024).toFixed(1)} ${xrText(lang, 'ГБ', 'GB', 'GB')}` :
-                `${diskMb} ${xrText(lang, 'МБ', 'MB', 'MB')}`;
-            const selectW = 380;
-            const freeRamW = 220;
-            const clearDiskW = row2W - selectW - freeRamW - 20;
             this.drawMapButton(
                 ctx,
                 'zone-select',
                 20,
                 row2Top,
-                selectW,
+                row2W,
                 row2H,
                 xrText(lang, 'Загрузить область', 'Load Zone', '加载区域'),
                 false,
@@ -3298,15 +3336,16 @@ export class XrLookDownMap {
                 },
                 !hasPhoto
             );
+            const halfW = (row2W - 10) * 0.5;
             this.drawMapButton(
                 ctx,
                 'zone-free-ram-idle',
-                20 + selectW + 10,
-                row2Top,
-                freeRamW,
-                row2H,
-                ramMb > 0 ?
-                    xrText(lang, `Освободить ОЗУ\n(${ramMb} МБ)`, `Free RAM\n(${ramMb} MB)`, `释放内存\n(${ramMb} MB)`) :
+                20,
+                row3Top,
+                halfW,
+                row3H,
+                idleRamMb > 0 ?
+                    xrText(lang, `Освободить ОЗУ (${idleRamMb} МБ)`, `Free RAM (${idleRamMb} MB)`, `释放内存 (${idleRamMb} MB)`) :
                     xrText(lang, 'ОЗУ свободно', 'RAM Free', '内存空闲'),
                 false,
                 '#22c55e',
@@ -3315,17 +3354,17 @@ export class XrLookDownMap {
                     this.observer.set('xr.ramCacheClear', true);
                     this.forceRedraw = true;
                 },
-                ramMb <= 5
+                idleRamMb <= 5
             );
             this.drawMapButton(
                 ctx,
                 'zone-clear-disk',
-                20 + selectW + 10 + freeRamW + 10,
-                row2Top,
-                clearDiskW,
-                row2H,
-                diskMb > 0 ?
-                    xrText(lang, `Очистить диск\n(${diskStr})`, `Clear Disk\n(${diskStr})`, `清除磁盘\n(${diskStr})`) :
+                20 + halfW + 10,
+                row3Top,
+                halfW,
+                row3H,
+                idleDiskMb > 0 ?
+                    xrText(lang, `Очистить диск (${formatMb(idleDiskMb)})`, `Clear Disk (${formatMb(idleDiskMb)})`, `清除磁盘 (${formatMb(idleDiskMb)})`) :
                     xrText(lang, 'Диск пуст', 'Disk Empty', '磁盘为空'),
                 false,
                 accent,
@@ -3335,7 +3374,7 @@ export class XrLookDownMap {
                     this.observer.set('xr.diskCacheClear', true);
                     this.forceRedraw = true;
                 },
-                diskMb <= 0
+                idleDiskMb <= 0
             );
         }
 
