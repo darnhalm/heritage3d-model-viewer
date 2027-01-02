@@ -3859,13 +3859,15 @@ export class TileManager {
                     this.preloadZonePhase = 'disk';
                     const MAX_DISK_PHASE_TILES = 2400;
                     let diskTargets = collectCover(this.preloadZoneDiskDepth, false);
-                    if (diskTargets.length > MAX_DISK_PHASE_TILES) {
+                    if (diskTargets.length > 1) {
                         diskTargets.sort((a, b) => {
                             const da = a.obb ? distanceToObb(a.obb, camPos) : 0;
                             const db = b.obb ? distanceToObb(b.obb, camPos) : 0;
                             return da - db;
                         });
-                        diskTargets = diskTargets.slice(0, MAX_DISK_PHASE_TILES);
+                        if (diskTargets.length > MAX_DISK_PHASE_TILES) {
+                            diskTargets = diskTargets.slice(0, MAX_DISK_PHASE_TILES);
+                        }
                     }
                     this.preloadZoneDiskTargets = diskTargets;
                 } else {
@@ -3919,14 +3921,22 @@ export class TileManager {
             const maxDiskInFlight = eyesBusy ? 1 : 2;
             const nowMs = performance.now();
             let earliestRetryMs = Number.POSITIVE_INFINITY;
+            let waitingOnLiveOrWrite = false;
             for (let i = 0; i < diskTargets.length; i++) {
                 const tile = diskTargets[i];
+                const tileLoadingLive = tile.state === TILE_LOADING || tile.state === TILE_QUEUED;
                 let missingDisk = false;
                 for (let u = 0; u < tile.contentUris.length; u++) {
                     const uri = tile.contentUris[u];
                     if (!this.diskCache.isCacheable(uri)) continue;
                     if (!this.diskCache.hasCached(uri) && !this.preloadZoneDiskFailed.has(uri)) {
                         missingDisk = true;
+                        // Avoid starting a duplicate Phase B request while live walking/gaze is
+                        // already downloading this tile into RAM or flushing it to flash storage.
+                        if (tileLoadingLive || this.diskCache.isInFlightOrPendingDisk(uri)) {
+                            waitingOnLiveOrWrite = true;
+                            continue;
+                        }
                         const retryAt = this.preloadZoneDiskRetryAfter.get(uri);
                         if (retryAt !== undefined && retryAt > nowMs) {
                             if (retryAt < earliestRetryMs) earliestRetryMs = retryAt;
@@ -3938,8 +3948,12 @@ export class TileManager {
                 if (!missingDisk) diskReady++;
                 else diskUnfinished++;
             }
-            if (diskUnfinished > 0 && this.preloadZoneDiskInFlight.size === 0 && Number.isFinite(earliestRetryMs)) {
-                this.scheduleWakeup(earliestRetryMs - nowMs + 25);
+            if (diskUnfinished > 0 && this.preloadZoneDiskInFlight.size === 0) {
+                if (waitingOnLiveOrWrite) {
+                    this.scheduleWakeup(260);
+                } else if (Number.isFinite(earliestRetryMs)) {
+                    this.scheduleWakeup(earliestRetryMs - nowMs + 25);
+                }
             }
             this.preloadZoneCompletedDepth = this.preloadZoneDiskDepth;
             this.preloadZoneReady = diskReady;

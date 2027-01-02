@@ -385,7 +385,8 @@ export async function loadTileContent(
             } finally {
                 timeout.cleanup();
             }
-            const fromDisk = response.headers.get(DISK_CACHE_HEADER) === 'disk';
+            const cacheState = response.headers.get(DISK_CACHE_HEADER);
+            const fromDisk = cacheState === 'disk' || cacheState === 'coalesced';
             token.controller?.signal.throwIfAborted();
             const bytes = buffer.byteLength;
 

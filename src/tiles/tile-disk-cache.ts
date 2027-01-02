@@ -3,10 +3,46 @@ import { networkTileResourceProvider, type TileResourceProvider } from './tile-r
 const CACHE_PREFIX = 'h3d-tiles-v1-';
 const META_PATH = '/__h3d_tile_meta__';
 const MAX_SINGLE_ENTRY_BYTES = 128 * 1024 * 1024;
+const MAX_PENDING_WRITETHROUGHS = 24;
+const SHARED_FETCH_TIMEOUT_MS = 20000;
+const PREFETCH_TIMEOUT_MS = 15000;
 const DEFAULT_DISK_BUDGET_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB per dataset ceiling
 const MIN_FREE_RESERVE_BYTES = 512 * 1024 * 1024; // always leave ≥ 512 MB free on headset
 
 export const DISK_CACHE_HEADER = 'X-H3D-Cache';
+
+type SharedNetworkResult = {
+    buffer: ArrayBuffer;
+    status: number;
+    statusText: string;
+    contentType: string | null;
+};
+
+type SharedNetworkEntry = {
+    controller: AbortController;
+    promise: Promise<SharedNetworkResult>;
+    waiters: number;
+    persistToDisk: boolean;
+    forceDiskWrite: boolean;
+};
+
+const createAbortError = (): DOMException => new DOMException('The operation was aborted.', 'AbortError');
+
+const awaitWithAbort = <T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> => {
+    if (!signal) return promise;
+    if (signal.aborted) return Promise.reject(createAbortError());
+    return new Promise<T>((resolve, reject) => {
+        const onAbort = () => reject(createAbortError());
+        signal.addEventListener('abort', onAbort, { once: true });
+        promise.then((value) => {
+            signal.removeEventListener('abort', onAbort);
+            resolve(value);
+        }, (err) => {
+            signal.removeEventListener('abort', onAbort);
+            reject(err);
+        });
+    });
+};
 
 export type DiskCacheStats = {
     available: boolean;
@@ -123,6 +159,12 @@ export class DiskCachedTileResourceProvider implements TileResourceProvider {
     private writeChain: Promise<void> = Promise.resolve();
 
     private pendingWriteThroughs = 0;
+
+    private cacheGeneration = 0;
+
+    private readonly inFlightNetwork = new Map<string, SharedNetworkEntry>();
+
+    private readonly pendingDiskWrites = new Map<string, Promise<boolean>>();
 
     private closed = false;
 
@@ -272,6 +314,19 @@ export class DiskCachedTileResourceProvider implements TileResourceProvider {
         return this.knownKeys.has(toCacheRequestUrl(resolvedUrl));
     }
 
+    /**
+     * Synchronous O(1) check whether a resolved tile URI is currently being downloaded over the
+     * network (by live view or disk prefetch) or queued for flash write-through.
+     *
+     * @param resolvedUrl - Resolved tile resource URL.
+     * @returns True if an HTTP download or disk write for this URI is already active.
+     */
+    isInFlightOrPendingDisk(resolvedUrl: string): boolean {
+        if (!this.isCacheable(resolvedUrl)) return false;
+        const reqUrl = toCacheRequestUrl(resolvedUrl);
+        return this.inFlightNetwork.has(reqUrl) || this.pendingDiskWrites.has(reqUrl);
+    }
+
     getStats(): DiskCacheStats {
         return {
             available: this.available,
@@ -292,7 +347,9 @@ export class DiskCachedTileResourceProvider implements TileResourceProvider {
             this.metaFlushTimer = null;
         }
         this.metaDirty = false;
+        this.cacheGeneration++;
         this.knownKeys.clear();
+        this.pendingDiskWrites.clear();
         this.storedBytes = 0;
         this.quotaExhausted = false;
         this.cache = null;
@@ -317,6 +374,7 @@ export class DiskCachedTileResourceProvider implements TileResourceProvider {
         if (!this.available || this.closed || this.quotaExhausted) return false;
         if (buffer.byteLength <= 0 || buffer.byteLength > MAX_SINGLE_ENTRY_BYTES) return false;
         if (this.knownKeys.has(reqUrl)) return true;
+        const generation = this.cacheGeneration;
         if (this.storedBytes + buffer.byteLength > this.budgetBytes) {
             await this.refreshBudget();
             if (this.storedBytes + buffer.byteLength > this.budgetBytes) {
@@ -325,9 +383,9 @@ export class DiskCachedTileResourceProvider implements TileResourceProvider {
             }
         }
         const cache = await this.ensureOpen();
-        if (!cache || this.closed) return false;
+        if (!cache || this.closed || generation !== this.cacheGeneration) return false;
         return this.enqueueDiskWrite(async () => {
-            if (this.closed || this.quotaExhausted) return false;
+            if (this.closed || this.quotaExhausted || generation !== this.cacheGeneration) return false;
             if (this.knownKeys.has(reqUrl)) return true;
             const headers: Record<string, string> = {
                 'Content-Type': contentType || 'application/octet-stream',
@@ -341,6 +399,7 @@ export class DiskCachedTileResourceProvider implements TileResourceProvider {
                         putTimer = setTimeout(() => reject(new Error('CacheStorage put timeout')), 10000);
                     })
                 ]);
+                if (generation !== this.cacheGeneration) return false;
                 this.knownKeys.add(reqUrl);
                 this.storedBytes += buffer.byteLength;
                 this.scheduleMetaFlush();
@@ -356,17 +415,171 @@ export class DiskCachedTileResourceProvider implements TileResourceProvider {
         });
     }
 
+    private scheduleDiskWrite(
+        reqUrl: string,
+        buffer: ArrayBuffer,
+        contentType: string | null,
+        force = false
+    ): Promise<boolean> {
+        const existing = this.pendingDiskWrites.get(reqUrl);
+        if (existing) return existing;
+        if (this.knownKeys.has(reqUrl)) return Promise.resolve(true);
+        if (!force && this.pendingWriteThroughs >= MAX_PENDING_WRITETHROUGHS) {
+            return Promise.resolve(false);
+        }
+        this.pendingWriteThroughs++;
+        const writePromise = this.storeBytes(reqUrl, buffer, contentType).catch(() => false).finally(() => {
+            this.pendingWriteThroughs = Math.max(0, this.pendingWriteThroughs - 1);
+            if (this.pendingDiskWrites.get(reqUrl) === writePromise) {
+                this.pendingDiskWrites.delete(reqUrl);
+            }
+        });
+        this.pendingDiskWrites.set(reqUrl, writePromise);
+        return writePromise;
+    }
+
+    /**
+     * Single-flight HTTP download coalescer shared between live-view `fetch()` (RAM/GPU) and
+     * background `prefetchToDisk()` (Preload Zone Phase B). If both queues request the same URI
+     * concurrently, only ONE HTTP request is sent; aborting one caller never cancels the other.
+     *
+     * @param url - Resolved network URL.
+     * @param reqUrl - Canonical Cache Storage key URL.
+     * @param persistToDisk - Whether the downloaded bytes should be persisted to flash storage.
+     * @param forceDiskWrite - Bypass background write-through concurrency cap for explicit disk prefetch.
+     * @param signal - Optional per-caller AbortSignal.
+     * @returns Downloaded payload plus `coalesced` flag (true when joined an existing request).
+     */
+    private fetchNetworkCoalesced(
+        url: string,
+        reqUrl: string,
+        persistToDisk: boolean,
+        forceDiskWrite: boolean,
+        signal?: AbortSignal
+    ): Promise<{ result: SharedNetworkResult; coalesced: boolean }> {
+        if (signal?.aborted) {
+            return Promise.reject(createAbortError());
+        }
+        let entry = this.inFlightNetwork.get(reqUrl);
+        const coalesced = Boolean(entry);
+        if (!entry) {
+            const controller = new AbortController();
+            const timer = setTimeout(() => {
+                controller.abort(new Error(`Tile fetch timeout on ${url}`));
+            }, SHARED_FETCH_TIMEOUT_MS);
+            const created: SharedNetworkEntry = {
+                controller,
+                promise: null as unknown as Promise<SharedNetworkResult>,
+                waiters: 0,
+                persistToDisk,
+                forceDiskWrite
+            };
+            const promise = (async (): Promise<SharedNetworkResult> => {
+                try {
+                    const upstream = await this.inner.fetch(url, { signal: controller.signal });
+                    const contentType = upstream.headers.get('content-type');
+                    const buffer = await upstream.arrayBuffer();
+                    controller.signal.throwIfAborted();
+                    if ((created.persistToDisk || this.writeThrough) && upstream.ok &&
+                        !this.quotaExhausted && !this.closed &&
+                        !this.knownKeys.has(reqUrl) && !this.pendingDiskWrites.has(reqUrl)) {
+                        this.scheduleDiskWrite(reqUrl, buffer.slice(0), contentType, created.forceDiskWrite);
+                    }
+                    return {
+                        buffer,
+                        status: upstream.status,
+                        statusText: upstream.statusText,
+                        contentType
+                    };
+                } finally {
+                    clearTimeout(timer);
+                    if (this.inFlightNetwork.get(reqUrl) === created) {
+                        this.inFlightNetwork.delete(reqUrl);
+                    }
+                }
+            })();
+            // Prevent unhandled rejection when all waiters detach after aborting.
+            promise.catch(() => {});
+            created.promise = promise;
+            this.inFlightNetwork.set(reqUrl, created);
+            entry = created;
+        } else {
+            if (persistToDisk) entry.persistToDisk = true;
+            if (forceDiskWrite) entry.forceDiskWrite = true;
+        }
+
+        const active = entry;
+        active.waiters++;
+        return new Promise<{ result: SharedNetworkResult; coalesced: boolean }>((resolve, reject) => {
+            let settled = false;
+            const onAbort = () => {
+                if (settled) return;
+                settled = true;
+                signal?.removeEventListener('abort', onAbort);
+                active.waiters = Math.max(0, active.waiters - 1);
+                if (active.waiters === 0) {
+                    active.controller.abort(signal?.reason);
+                }
+                reject(createAbortError());
+            };
+            if (signal) {
+                if (signal.aborted) {
+                    onAbort();
+                    return;
+                }
+                signal.addEventListener('abort', onAbort, { once: true });
+            }
+            active.promise.then((result) => {
+                if (settled) return;
+                settled = true;
+                signal?.removeEventListener('abort', onAbort);
+                active.waiters = Math.max(0, active.waiters - 1);
+                resolve({ result, coalesced });
+            }, (err) => {
+                if (settled) return;
+                settled = true;
+                signal?.removeEventListener('abort', onAbort);
+                active.waiters = Math.max(0, active.waiters - 1);
+                reject(err);
+            });
+        });
+    }
+
     resolve(uri: string, baseUrl: string): string {
         return this.inner.resolve(uri, baseUrl);
     }
 
     async fetch(url: string, init?: { signal?: AbortSignal }): Promise<Response> {
         const cacheable = this.available && isCacheableTileUrl(url, this.rootTilesetUrl);
-        let reqUrl = '';
-        if (cacheable) {
-            reqUrl = toCacheRequestUrl(url);
-            const cache = this.cache ?? await this.ensureOpen();
-            if (cache && this.knownKeys.has(reqUrl)) {
+        if (!cacheable) {
+            return this.inner.fetch(url, init);
+        }
+
+        const reqUrl = toCacheRequestUrl(url);
+        const cache = this.cache ?? await this.ensureOpen();
+        if (cache && this.knownKeys.has(reqUrl)) {
+            try {
+                const hit = await cache.match(reqUrl);
+                init?.signal?.throwIfAborted();
+                if (hit && hit.ok) {
+                    return hit;
+                }
+                this.knownKeys.delete(reqUrl);
+            } catch (err) {
+                if (err instanceof DOMException && err.name === 'AbortError') throw err;
+            }
+        }
+
+        // If Phase B (or a previous live request) just finished downloading this URI and is
+        // flushing it to flash storage right now, wait briefly and read it locally (0 HTTP bytes).
+        const pendingWrite = cache ? this.pendingDiskWrites.get(reqUrl) : undefined;
+        if (cache && pendingWrite) {
+            try {
+                await awaitWithAbort(pendingWrite, init?.signal);
+            } catch (err) {
+                if (err instanceof DOMException && err.name === 'AbortError') throw err;
+            }
+            if (this.knownKeys.has(reqUrl)) {
                 try {
                     const hit = await cache.match(reqUrl);
                     init?.signal?.throwIfAborted();
@@ -380,39 +593,29 @@ export class DiskCachedTileResourceProvider implements TileResourceProvider {
             }
         }
 
-        const upstream = await this.inner.fetch(url, init);
-        if (!cacheable || !this.writeThrough || !upstream.ok || this.quotaExhausted) {
-            return upstream;
+        const { result, coalesced } = await this.fetchNetworkCoalesced(url, reqUrl, this.writeThrough, false, init?.signal);
+        const headers: Record<string, string> = {};
+        if (result.contentType) {
+            headers['Content-Type'] = result.contentType;
         }
-
-        const contentType = upstream.headers.get('content-type');
-        const buf = await upstream.arrayBuffer();
-        init?.signal?.throwIfAborted();
-
-        // Persist asynchronously to flash storage without blocking GPU decoding, capping
-        // concurrent background copies so Quest 3 Chromium Simple Cache never backlogs.
-        if (this.pendingWriteThroughs < 8) {
-            const copyForDisk = buf.slice(0);
-            this.pendingWriteThroughs++;
-            this.storeBytes(reqUrl, copyForDisk, contentType).catch(() => {}).finally(() => {
-                this.pendingWriteThroughs = Math.max(0, this.pendingWriteThroughs - 1);
-            });
+        if (coalesced) {
+            headers[DISK_CACHE_HEADER] = 'coalesced';
         }
-
-        return new Response(buf, {
-            status: upstream.status,
-            statusText: upstream.statusText,
-            headers: contentType ? { 'Content-Type': contentType } : undefined
+        return new Response(coalesced ? result.buffer.slice(0) : result.buffer, {
+            status: result.status,
+            statusText: result.statusText,
+            headers
         });
     }
 
     /**
      * Download a tile directly into Quest 3 flash storage without instantiating GPU meshes or
-     * consuming VRAM (used in Phase B of VR Map Preload Zone after the 192 MB RAM window fills).
+     * consuming VRAM (used in Phase B of VR Map Preload Zone after the RAM window fills).
+     * Coalesces with any active live-view download of the same URI so a tile is never fetched twice.
      *
      * @param url - Resolved tile resource URL.
      * @param signal - Optional cancellation signal.
-     * @returns Byte size fetched from network (0 if already cached on disk).
+     * @returns Byte size newly fetched from network (0 if already cached or coalesced onto live fetch).
      */
     async prefetchToDisk(url: string, signal?: AbortSignal): Promise<number> {
         if (!this.available || this.closed || this.quotaExhausted || !isCacheableTileUrl(url, this.rootTilesetUrl)) {
@@ -424,6 +627,12 @@ export class DiskCachedTileResourceProvider implements TileResourceProvider {
         if (!cache || this.closed) return 0;
         if (this.knownKeys.has(reqUrl)) return 0;
 
+        const existingWrite = this.pendingDiskWrites.get(reqUrl);
+        if (existingWrite) {
+            await awaitWithAbort(existingWrite, signal);
+            if (this.knownKeys.has(reqUrl)) return 0;
+        }
+
         const timeoutController = new AbortController();
         const onAbort = () => timeoutController.abort(signal?.reason);
         if (signal) {
@@ -432,27 +641,32 @@ export class DiskCachedTileResourceProvider implements TileResourceProvider {
         }
         const timer = setTimeout(() => {
             timeoutController.abort(new Error(`Disk prefetch timeout on ${url}`));
-        }, 15000);
-        let upstream: Response;
-        let buf: ArrayBuffer;
+        }, PREFETCH_TIMEOUT_MS);
+        let result: SharedNetworkResult;
+        let coalesced: boolean;
         try {
-            upstream = await this.inner.fetch(url, { signal: timeoutController.signal });
-            if (!upstream.ok) {
-                throw new Error(`HTTP ${upstream.status} on ${url}`);
+            const fetched = await this.fetchNetworkCoalesced(url, reqUrl, true, true, timeoutController.signal);
+            result = fetched.result;
+            coalesced = fetched.coalesced;
+            if (result.status < 200 || result.status >= 300) {
+                throw new Error(`HTTP ${result.status} on ${url}`);
             }
-            buf = await upstream.arrayBuffer();
-            timeoutController.signal.throwIfAborted();
         } finally {
             clearTimeout(timer);
             signal?.removeEventListener('abort', onAbort);
         }
-        const contentType = upstream.headers.get('content-type');
         signal?.throwIfAborted();
-        const stored = await this.storeBytes(reqUrl, buf, contentType);
+        const writePromise = this.pendingDiskWrites.get(reqUrl) ?? (
+            this.knownKeys.has(reqUrl) ?
+                Promise.resolve(true) :
+                this.scheduleDiskWrite(reqUrl, result.buffer.slice(0), result.contentType, true)
+        );
+        const stored = await awaitWithAbort(writePromise, signal);
+        signal?.throwIfAborted();
         if (!stored && !this.quotaExhausted && !this.closed) {
             throw new Error(`Disk cache write failed for ${url}`);
         }
-        return stored ? buf.byteLength : 0;
+        return stored && !coalesced ? result.buffer.byteLength : 0;
     }
 
     async close(): Promise<void> {
@@ -462,6 +676,11 @@ export class DiskCachedTileResourceProvider implements TileResourceProvider {
         }
         await this.flushMetaNow();
         this.closed = true;
+        for (const entry of this.inFlightNetwork.values()) {
+            entry.controller.abort();
+        }
+        this.inFlightNetwork.clear();
+        this.pendingDiskWrites.clear();
         await this.inner.close?.();
     }
 }
