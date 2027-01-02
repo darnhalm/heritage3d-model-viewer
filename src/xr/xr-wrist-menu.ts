@@ -218,7 +218,7 @@ const COLLAPSED_PANEL_H = 342;
 const LOD_DOCK_W = 720;
 const LOD_DOCK_H = 368;
 const MARKUP_DOCK_W = 460;
-const MARKUP_DOCK_H = 590;
+const MARKUP_DOCK_H = 616;
 const WRIST_WIDTH_M = 0.205;
 const PINNED_WIDTH_M = 0.52;
 const ASPECT = CANVAS_H / CANVAS_W;
@@ -3528,23 +3528,19 @@ export class XrWristMenu {
 
         y += 8;
 
-        // Section 2: Colors & semantic category label.
+        // Section 2: Colors.
         ctx.font = '700 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
         ctx.fillStyle = TEXT_SECONDARY;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'top';
-        ctx.fillText(tr('ЦВЕТ И КАТЕГОРИЯ', 'COLOR & CATEGORY', '颜色与类别'), padX, y);
+        ctx.fillText(tr('ЦВЕТ', 'COLOR', '颜色'), padX, y);
         y += 22;
 
         const swatchSize = 48;
         const swatchGap = (innerW - swatchSize * POI_MARKUP_COLORS.length) / Math.max(1, POI_MARKUP_COLORS.length - 1);
-        let activeCatLabel = '';
         POI_MARKUP_COLORS.forEach((preset, i) => {
             const sx = padX + i * (swatchSize + swatchGap);
             const active = s.markupColor.toLowerCase() === preset.hex;
-            if (active) {
-                activeCatLabel = s.lang === 'ru' ? preset.ru : (s.lang === 'zh' ? preset.zh : preset.en);
-            }
             const id = `md-col-${i}`;
             const hovered = this.markupHoveredId === id;
             ctx.save();
@@ -3567,19 +3563,45 @@ export class XrWristMenu {
                 onClick: () => this.opts.onSetMarkupColor(preset.hex)
             });
         });
-        y += swatchSize + 8;
+        y += swatchSize + 14;
 
-        if (activeCatLabel) {
-            ctx.font = '500 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-            ctx.fillStyle = TEXT_PRIMARY;
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'top';
-            ctx.fillText(activeCatLabel, MARKUP_DOCK_W * 0.5, y);
-        }
-        y += 26;
-
-        // Section 3: Conditional Line/Polygon finish bar + Undo + Counter.
+        // Section 3: Explicit Sharp-Corner vs Smooth-Bézier mode toggle (Line / Polygon) + Finish / Undo.
         const dockBezierTool = s.markupTool === 'stroke' || s.markupTool === 'polygon';
+        const sharpOnly = this.opts.observer.get('xr.markupSharpOnly') === true;
+        if (dockBezierTool) {
+            const segGap = 8;
+            const segW = (innerW - segGap) * 0.5;
+            const segH = 38;
+            const cornerOpts: Array<{ id: string; label: string; sharp: boolean }> = [
+                { id: 'md-corner-sharp', label: tr('Прямой угол', 'Sharp Corner', '直角折线'), sharp: true },
+                { id: 'md-corner-bezier', label: tr('Угол + Безье', 'Corner + Curve', '折线 + 贝塞尔'), sharp: false }
+            ];
+            cornerOpts.forEach((opt, idx) => {
+                const bx = padX + idx * (segW + segGap);
+                const active = sharpOnly === opt.sharp;
+                const hovered = this.markupHoveredId === opt.id;
+                drawRoundedRect(ctx, bx, y, segW, segH, 10);
+                ctx.fillStyle = active ? s.accent : (hovered ? BG_HOVER : BG_BTN);
+                ctx.fill();
+                ctx.font = `${active ? '700' : '600'} 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+                ctx.fillStyle = '#ffffff';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(opt.label, bx + segW * 0.5, y + segH * 0.5 + 1);
+                this.markupHitboxes.push({
+                    id: opt.id,
+                    x: bx,
+                    y,
+                    w: segW,
+                    h: segH,
+                    onClick: () => this.opts.observer.set('xr.markupSharpOnly', opt.sharp)
+                });
+            });
+            y += segH + 10;
+        } else {
+            y += 12;
+        }
+
         const dockMinPts = s.markupTool === 'polygon' ? 3 : 2;
         if (dockBezierTool && s.markupDraftCount >= dockMinPts) {
             const finishId = 'md-finish';
@@ -3662,18 +3684,18 @@ export class XrWristMenu {
 
         // Context-sensitive footer hints.
         let primaryHint: string;
-        if (s.markupTool === 'stroke') {
-            primaryHint = tr(
-                'Зажмите курок / щипок и ведите по модели',
-                'Hold trigger / pinch and drag along surface',
-                '按住扳机或捏合并沿表面拖动绘制'
-            );
-        } else if (s.markupTool === 'polygon') {
-            primaryHint = tr(
-                'Кликайте вершины · Двойной клик / щипок — замкнуть',
-                'Click vertices · Double-click / pinch to close',
-                '依次点击顶点 · 双击或双捏合自动闭合'
-            );
+        if (s.markupTool === 'stroke' || s.markupTool === 'polygon') {
+            primaryHint = sharpOnly ?
+                tr(
+                    'Клик — прямой угол · A — завершить · X — назад',
+                    'Click — sharp corner · A — finish · X — undo',
+                    '点击放直角点 · A 完成 · X 撤销'
+                ) :
+                tr(
+                    'Клик — прямой угол · Удержание >0.4с + тянуть — Безье',
+                    'Click — sharp corner · Hold >0.4s + drag — curve',
+                    '点击放直角 · 按住 >0.4秒拖动拉出曲线'
+                );
         } else if (s.markupTool === 'point') {
             primaryHint = tr(
                 'Наведите на модель · Курок / щипок — точка в слой',

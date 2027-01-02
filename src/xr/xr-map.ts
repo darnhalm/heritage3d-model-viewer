@@ -57,7 +57,12 @@ const MAP_ASPECT = MAP_CANVAS_H / MAP_CANVAS_W;
 const MAP_PLOT_INNER = 540;
 const MAP_PLOT_LEFT = (MAP_CANVAS_W - MAP_PLOT_INNER) * 0.5;
 const MAP_PLOT_TOP = 64;
-const MAP_ZOOM_LEVELS = [1, 2, 4, 8] as const;
+const MAP_MIN_ZOOM_LEVELS = [1, 2, 4, 8] as const;
+const MAP_MAX_ZOOM_FACTOR = 256;
+// Target physical map spans relative to human avatar scale (~1.7 m):
+// max zoom reaches ~8 m across the map (~4.5x avatar height); "Follow Me" jumps to ~24 m (~14x).
+const MAP_MIN_AVATAR_SPAN_M = 8;
+const MAP_FOLLOW_AVATAR_SPAN_M = 24;
 const SCALE_BAR_STEPS_M = [0.25, 0.5, 1, 2, 5, 10, 20, 25, 50, 100, 200, 500, 1000, 2000, 5000] as const;
 
 // Head pitch thresholds (camera.forward.y): ~-0.75 ≈ looking down ~50°+.
@@ -421,6 +426,10 @@ export class XrLookDownMap {
     private lastEstimateKey = '';
 
     private lastEstimateText = '';
+
+    private cachedZoomSpanKey = -1;
+
+    private cachedZoomLevels: number[] = [...MAP_MIN_ZOOM_LEVELS];
 
     private lastDrawTime = 0;
 
@@ -1253,7 +1262,8 @@ export class XrLookDownMap {
                 } else {
                     const ratio = Math.max(0.05, distM) / Math.max(0.04, this.pinchZoomAnchorDist);
                     const steps = Math.round(Math.log(ratio) / Math.log(1.38));
-                    const nextIdx = Math.max(0, Math.min(MAP_ZOOM_LEVELS.length - 1, this.pinchZoomAnchorIndex + steps));
+                    const maxZoomIdx = this.getZoomLevels().length - 1;
+                    const nextIdx = Math.max(0, Math.min(maxZoomIdx, this.pinchZoomAnchorIndex + steps));
                     if (nextIdx !== this.zoomIndex) {
                         this.zoomIndex = nextIdx;
                         if (this.zoomIndex === 0) {
@@ -1475,8 +1485,9 @@ export class XrLookDownMap {
                 const nowMs = performance.now();
                 if (nowMs - this.lastStickZoomMs >= 260) {
                     this.lastStickZoomMs = nowMs;
+                    const maxZoomIdx = this.getZoomLevels().length - 1;
                     const nextIdx = aimStickY < 0 ?
-                        Math.min(MAP_ZOOM_LEVELS.length - 1, this.zoomIndex + 1) :
+                        Math.min(maxZoomIdx, this.zoomIndex + 1) :
                         Math.max(0, this.zoomIndex - 1);
                     if (nextIdx !== this.zoomIndex) {
                         this.zoomIndex = nextIdx;
@@ -1575,8 +1586,61 @@ export class XrLookDownMap {
         }
     }
 
+    /**
+     * Build a dynamic power-of-two zoom ladder scaled to human avatar dimensions rather than
+     * stopping at a fixed 8x of the full site: huge multi-kilometer scenes automatically extend
+     * up to 16x..256x so the user can always zoom down to ~8 m (~4.5x avatar height).
+     *
+     * @returns Ordered zoom multipliers starting at `1`.
+     */
+    private getZoomLevels(): number[] {
+        const rawUnitScale = Number(this.observer.get('measure.unitScale') ?? 1);
+        const metersPerUnit = Number.isFinite(rawUnitScale) && rawUnitScale > 0 ? rawUnitScale : 1;
+        const fullSpanM = Math.max(1, this.mapMaxX - this.mapMinX, this.mapMaxZ - this.mapMinZ) * metersPerUnit;
+        const spanKey = Math.round(fullSpanM * 10);
+        if (spanKey !== this.cachedZoomSpanKey) {
+            this.cachedZoomSpanKey = spanKey;
+            const levels: number[] = [...MAP_MIN_ZOOM_LEVELS];
+            while (
+                levels[levels.length - 1] < MAP_MAX_ZOOM_FACTOR &&
+                fullSpanM / levels[levels.length - 1] > MAP_MIN_AVATAR_SPAN_M
+            ) {
+                levels.push(levels[levels.length - 1] * 2);
+            }
+            this.cachedZoomLevels = levels;
+            if (this.zoomIndex >= levels.length) {
+                this.zoomIndex = levels.length - 1;
+            }
+        }
+        return this.cachedZoomLevels;
+    }
+
+    /**
+     * Pick an avatar-scale zoom index (~24 m visible span) when engaging "Follow Me" from a wide
+     * overview so huge archaeological sites immediately frame the user's immediate surroundings.
+     *
+     * @returns Recommended zoom index (at least `1`).
+     */
+    private getFollowZoomIndex(): number {
+        const levels = this.getZoomLevels();
+        const rawUnitScale = Number(this.observer.get('measure.unitScale') ?? 1);
+        const metersPerUnit = Number.isFinite(rawUnitScale) && rawUnitScale > 0 ? rawUnitScale : 1;
+        const fullSpanM = Math.max(1, this.mapMaxX - this.mapMinX, this.mapMaxZ - this.mapMinZ) * metersPerUnit;
+        let bestIdx = 1;
+        for (let i = 1; i < levels.length; i++) {
+            bestIdx = i;
+            if (fullSpanM / levels[i] <= MAP_FOLLOW_AVATAR_SPAN_M * 1.25) {
+                break;
+            }
+        }
+        return Math.min(levels.length - 1, Math.max(1, bestIdx));
+    }
+
     private computeViewport(headPos: Vec3): MapViewport {
-        const zoom = MAP_ZOOM_LEVELS[this.zoomIndex] ?? 1;
+        const levels = this.getZoomLevels();
+        const clampedIdx = Math.max(0, Math.min(levels.length - 1, this.zoomIndex));
+        this.zoomIndex = clampedIdx;
+        const zoom = levels[clampedIdx] ?? 1;
         const viewSize = 1 / zoom;
         if (this.followPlayer) {
             const spanX = Math.max(1e-5, this.mapMaxX - this.mapMinX);
@@ -1609,7 +1673,7 @@ export class XrLookDownMap {
         forRendering: boolean
     ): boolean {
         if (!cap || vp.zoom <= 1.01) return false;
-        const eps = 1e-3;
+        const eps = Math.min(1e-3, vp.viewSize * 0.02);
         const contains = vp.uMin >= cap.uMin - eps &&
             vp.vMin >= cap.vMin - eps &&
             vp.uMin + vp.viewSize <= cap.uMin + cap.viewSize + eps &&
@@ -1645,7 +1709,7 @@ export class XrLookDownMap {
             return;
         }
 
-        const vpKey = `${vp.zoom}|${Math.round(vp.uMin * 100)}|${Math.round(vp.vMin * 100)}`;
+        const vpKey = `${vp.zoom}|${Math.round(vp.uMin * vp.zoom * 20)}|${Math.round(vp.vMin * vp.zoom * 20)}`;
         const nowMs = performance.now();
         if (vpKey !== this.detailLastVpKey) {
             this.detailLastVpKey = vpKey;
@@ -2622,6 +2686,7 @@ export class XrLookDownMap {
         );
         bx += 106;
 
+        const maxZoomIdx = this.getZoomLevels().length - 1;
         this.drawMapButton(
             ctx,
             'zoom-in',
@@ -2634,12 +2699,12 @@ export class XrLookDownMap {
             accent,
             26,
             () => {
-                if (this.zoomIndex < MAP_ZOOM_LEVELS.length - 1) {
+                if (this.zoomIndex < maxZoomIdx) {
                     this.zoomIndex++;
                     this.forceRedraw = true;
                 }
             },
-            this.zoomIndex >= MAP_ZOOM_LEVELS.length - 1
+            this.zoomIndex >= maxZoomIdx
         );
         bx += 100;
 
@@ -2656,8 +2721,11 @@ export class XrLookDownMap {
             17,
             () => {
                 this.followPlayer = !this.followPlayer;
-                if (this.followPlayer && this.zoomIndex === 0) {
-                    this.zoomIndex = 1;
+                if (this.followPlayer) {
+                    const followIdx = this.getFollowZoomIndex();
+                    if (this.zoomIndex < followIdx) {
+                        this.zoomIndex = followIdx;
+                    }
                 }
                 this.forceRedraw = true;
             }

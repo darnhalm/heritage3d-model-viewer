@@ -84,11 +84,16 @@ const roundNorm3 = (v: Vec3): [number, number, number] => [
     Number(v.z.toFixed(4))
 ];
 
+// Hold trigger at least 420 ms before Bézier smoothing handles engage so quick/normal clicks
+// always place crisp sharp corners even with slight VR hand wobble during trigger squeeze.
+const PEN_SMOOTH_HOLD_MS = 420;
+
 type VrPenDragState = {
     nodeIndex: number;
     anchor: Vec3;
     normal: Vec3;
     distance: number;
+    pressStartMs: number;
     dragged: boolean;
     filteredHandle: Vec3;
     lastTimeMs: number;
@@ -580,6 +585,9 @@ export class XrMarkupTool {
         const finishBtnTouched = !dominantSource.hand && isBtnTouched(dominantSource, 4);
         const undoBtnHeld = !!offHandSource && !offHandSource.hand && isBtnPressed(offHandSource, 4);
         const undoBtnTouched = !!offHandSource && !offHandSource.hand && isBtnTouched(offHandSource, 4);
+        const offHandGripHeld = !!offHandSource && !offHandSource.hand &&
+            (!!offHandSource.squeezing || isBtnPressed(offHandSource, 1));
+        const sharpCornerOnly = this.observer.get('xr.markupSharpOnly') === true || offHandGripHeld;
         const triggerJustPressed = triggerHeld && !this.wasTriggerHeld;
         const triggerJustReleased = !triggerHeld && this.wasTriggerHeld;
         const gripJustPressed = gripHeld && !this.wasGripHeld;
@@ -684,43 +692,65 @@ export class XrMarkupTool {
             const shapeKind: 'stroke' | 'polygon' = activeTool;
             const minPts = shapeKind === 'polygon' ? 3 : 2;
 
-            // Update active Click-Drag Bézier handle pull with adaptive One-Euro-style tremor filter.
+            // Update active Click-Drag Bézier handle pull with hold delay + One-Euro tremor filter.
             if (this.penDrag) {
                 if (triggerHeld && this.draft && this.draftNodes[this.penDrag.nodeIndex]) {
-                    const planeHit = intersectRayWithPlane(
-                        tmpRayOrigin,
-                        tmpRayDir,
-                        this.penDrag.anchor,
-                        this.penDrag.normal
-                    );
-                    if (planeHit) {
-                        tmpPlaneHit.copy(planeHit);
-                        const nowMs = performance.now();
-                        const dtSec = Math.max(0.004, Math.min(0.1, (nowMs - this.penDrag.lastTimeMs) / 1000));
-                        this.penDrag.lastTimeMs = nowMs;
+                    const node = this.draftNodes[this.penDrag.nodeIndex];
+                    const nowMs = performance.now();
+                    const heldMs = nowMs - this.penDrag.pressStartMs;
 
-                        // Adaptive smoothing: strong damping when hand is slow (kills VR laser tremor),
-                        // crisp response when intentionally sweeping out a curve handle.
-                        const rawDelta = tmpPlaneHit.distance(this.penDrag.filteredHandle);
-                        const speedPerSec = rawDelta / (dtSec * Math.max(0.05, rigScale));
-                        const alpha = Math.max(0.14, Math.min(0.72, 0.14 + speedPerSec * 0.32));
-                        this.penDrag.filteredHandle.lerp(this.penDrag.filteredHandle, tmpPlaneHit, alpha);
-
-                        tmpHandleVec.sub2(this.penDrag.filteredHandle, this.penDrag.anchor);
-                        const handleLen = tmpHandleVec.length();
-                        const deadzone = Math.max(0.028 * rigScale, this.penDrag.distance * 0.018);
-                        if (this.penDrag.dragged || handleLen >= deadzone) {
-                            this.penDrag.dragged = true;
-                            const maxLen = Math.max(1.5 * rigScale, this.penDrag.distance * 0.45);
-                            if (handleLen > maxLen && handleLen > 1e-6) {
-                                tmpHandleVec.mulScalar(maxLen / handleLen);
-                            }
-                            const node = this.draftNodes[this.penDrag.nodeIndex];
-                            const cp2Vec = this.penDrag.anchor.clone().add(tmpHandleVec);
-                            const cp1Vec = this.penDrag.anchor.clone().sub(tmpHandleVec);
-                            node.cp2 = roundPos3(cp2Vec);
-                            node.cp1 = roundPos3(cp1Vec);
+                    if (sharpCornerOnly) {
+                        if (node.cp1 || node.cp2) {
+                            delete node.cp1;
+                            delete node.cp2;
+                            this.penDrag.dragged = false;
                             this.syncDraftFromNodes();
+                        }
+                    } else if (heldMs < PEN_SMOOTH_HOLD_MS) {
+                        // Keep anchor locked during the initial hold window so normal trigger clicks
+                        // always create a crisp sharp corner without accidental wobble curves.
+                        this.penDrag.filteredHandle.copy(this.penDrag.anchor);
+                        this.penDrag.lastTimeMs = nowMs;
+                    } else {
+                        const planeHit = intersectRayWithPlane(
+                            tmpRayOrigin,
+                            tmpRayDir,
+                            this.penDrag.anchor,
+                            this.penDrag.normal
+                        );
+                        if (planeHit) {
+                            tmpPlaneHit.copy(planeHit);
+                            const dtSec = Math.max(0.004, Math.min(0.1, (nowMs - this.penDrag.lastTimeMs) / 1000));
+                            this.penDrag.lastTimeMs = nowMs;
+
+                            // Adaptive smoothing: strong damping when hand is slow (kills VR laser tremor),
+                            // crisp response when intentionally sweeping out a curve handle.
+                            const rawDelta = tmpPlaneHit.distance(this.penDrag.filteredHandle);
+                            const speedPerSec = rawDelta / (dtSec * Math.max(0.05, rigScale));
+                            const alpha = Math.max(0.14, Math.min(0.72, 0.14 + speedPerSec * 0.32));
+                            this.penDrag.filteredHandle.lerp(this.penDrag.filteredHandle, tmpPlaneHit, alpha);
+
+                            tmpHandleVec.sub2(this.penDrag.filteredHandle, this.penDrag.anchor);
+                            const handleLen = tmpHandleVec.length();
+                            const deadzone = Math.max(0.045 * rigScale, this.penDrag.distance * 0.028);
+                            if (handleLen >= deadzone) {
+                                this.penDrag.dragged = true;
+                                const maxLen = Math.max(1.5 * rigScale, this.penDrag.distance * 0.45);
+                                if (handleLen > maxLen && handleLen > 1e-6) {
+                                    tmpHandleVec.mulScalar(maxLen / handleLen);
+                                }
+                                const cp2Vec = this.penDrag.anchor.clone().add(tmpHandleVec);
+                                const cp1Vec = this.penDrag.anchor.clone().sub(tmpHandleVec);
+                                node.cp2 = roundPos3(cp2Vec);
+                                node.cp1 = roundPos3(cp1Vec);
+                                this.syncDraftFromNodes();
+                            } else if (this.penDrag.dragged) {
+                                // Pulling back near the node cleanly resets to a sharp corner.
+                                this.penDrag.dragged = false;
+                                delete node.cp1;
+                                delete node.cp2;
+                                this.syncDraftFromNodes();
+                            }
                         }
                     }
                 } else {
@@ -774,6 +804,7 @@ export class XrMarkupTool {
                             anchor: hit.point.clone(),
                             normal: hit.normal.clone(),
                             distance: hit.distance,
+                            pressStartMs: nowMs,
                             dragged: false,
                             filteredHandle: hit.point.clone(),
                             lastTimeMs: nowMs
@@ -797,6 +828,7 @@ export class XrMarkupTool {
                                 anchor: hit.point.clone(),
                                 normal: hit.normal.clone(),
                                 distance: hit.distance,
+                                pressStartMs: nowMs,
                                 dragged: false,
                                 filteredHandle: hit.point.clone(),
                                 lastTimeMs: nowMs
