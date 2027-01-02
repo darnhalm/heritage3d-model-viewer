@@ -23,6 +23,7 @@ import {
     type AppBase,
     type BoundingBox,
     type LightComponent,
+    type MeshInstance,
     type RenderComponent,
     type XrInputSource
 } from 'playcanvas';
@@ -364,6 +365,8 @@ export class XrLookDownMap {
     private tempRenderLayersRestore: Array<{ rc: RenderComponent; layers: number[] }> = [];
 
     private tempLightLayersRestore: Array<{ light: LightComponent; layers: number[] }> = [];
+
+    private tempFadeRestore: Array<{ mi: MeshInstance; prev: unknown }> = [];
 
     private captureHooksBound = false;
 
@@ -925,6 +928,7 @@ export class XrLookDownMap {
         const entityRestore: Array<{ entity: Entity; wasEnabled: boolean }> = [];
         const renderRestore: Array<{ rc: RenderComponent; layers: number[] }> = [];
         const lightRestore: Array<{ light: LightComponent; layers: number[] }> = [];
+        const fadeRestore: Array<{ mi: MeshInstance; prev: unknown }> = [];
 
         if (useIsolatedLayer && this.captureLayer) {
             const capLayerId = this.captureLayer.id;
@@ -944,6 +948,17 @@ export class XrLookDownMap {
                     rc.layers = wasEnabled ?
                         (oldLayers.includes(capLayerId) ? oldLayers : [...oldLayers, capLayerId]) :
                         [capLayerId];
+                    // Force any mid-crossfade tile to 100% opaque during the 1-frame ortho capture
+                    // so Bayer 4x4 dither discard never bakes black checkerboard holes into the map.
+                    const mis = rc.meshInstances;
+                    for (let m = 0; m < mis.length; m++) {
+                        const mi = mis[m];
+                        const fadeParam = mi.getParameter('tileLodFade') as { data?: Float32Array | number[] } | undefined;
+                        if (fadeParam && fadeParam.data !== undefined) {
+                            fadeRestore.push({ mi, prev: fadeParam.data });
+                            mi.setParameter('tileLodFade', [1, 0]);
+                        }
+                    }
                 }
                 if (!wasEnabled) {
                     entityRestore.push({ entity, wasEnabled });
@@ -965,6 +980,7 @@ export class XrLookDownMap {
         this.tempEnabledRestore = entityRestore;
         this.tempRenderLayersRestore = renderRestore;
         this.tempLightLayersRestore = lightRestore;
+        this.tempFadeRestore = fadeRestore;
         this.orthoCamEntity.enabled = true;
     };
 
@@ -1012,6 +1028,11 @@ export class XrLookDownMap {
     }
 
     private restoreTempTileVisibility() {
+        for (let i = 0; i < this.tempFadeRestore.length; i++) {
+            const item = this.tempFadeRestore[i];
+            item.mi.setParameter('tileLodFade', item.prev as number[]);
+        }
+        this.tempFadeRestore = [];
         for (let i = 0; i < this.tempLightLayersRestore.length; i++) {
             const item = this.tempLightLayersRestore[i];
             if (item.light.entity?.parent) {

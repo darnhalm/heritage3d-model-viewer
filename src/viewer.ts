@@ -1448,7 +1448,7 @@ class Viewer {
 
     private xrTileDebugOverlay: XrTileDebugOverlay | null = null;
 
-    private autoOutdoorTilePriority: 'default' | 'foveated' = 'foveated';
+    private autoOutdoorTilePriority: 'default' | 'foveated' = 'default';
 
     private lastPublishedAutoInteriorActive = false;
 
