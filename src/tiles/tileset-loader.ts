@@ -144,6 +144,18 @@ export function buildTileTree(json: TileJson, options: BuildTreeOptions): Tile {
     const externalTilesetUri = uris.find(u => /\.json(?:\?|$)/i.test(u)) ?? null;
     const contentUris = uris.filter(u => u !== externalTilesetUri);
 
+    // NASA EnforceNonZeroError guard: if a non-leaf node erroneously specifies geometricError <= 0,
+    // derive half of its parent's error (or bounding sphere radius) so traversal never stalls.
+    const hasDescendants = Boolean(
+        (json.children && json.children.length > 0) ||
+        externalTilesetUri ||
+        json.implicitTiling
+    );
+    const rawGeometricError = (json.geometricError ?? 0) * maxScaleOfMat4(worldMatrix);
+    const geometricError = (hasDescendants && (!Number.isFinite(rawGeometricError) || rawGeometricError <= 0)) ?
+        (parent && parent.geometricError > 0 ? parent.geometricError * 0.5 : (obb ? obb.sphere.radius * 0.5 : 1)) :
+        (Number.isFinite(rawGeometricError) ? Math.max(0, rawGeometricError) : 0);
+
     const tile: Tile = {
         json,
         parent,
@@ -154,7 +166,7 @@ export function buildTileTree(json: TileJson, options: BuildTreeOptions): Tile {
         // по фрустуму и всегда получают бесконечную ошибку — то есть максимально
         // консервативное поведение вместо неверного.
         obb: obb as Tile['obb'],
-        geometricError: (json.geometricError ?? 0) * maxScaleOfMat4(worldMatrix),
+        geometricError,
         refine,
         contentUris,
         externalTilesetUri,
@@ -207,7 +219,16 @@ export function recomputeWorldVolumes(tile: Tile, tilesetToWorld: Mat4) {
     if (obb) {
         tile.obb = obb;
     }
-    tile.geometricError = (tile.json.geometricError ?? 0) * maxScaleOfMat4(worldMatrix);
+    const hasDescendants = Boolean(
+        tile.children.length > 0 ||
+        tile.externalTilesetUri ||
+        tile.externalRoot ||
+        tile.implicit
+    );
+    const rawError = (tile.json.geometricError ?? 0) * maxScaleOfMat4(worldMatrix);
+    tile.geometricError = (hasDescendants && (!Number.isFinite(rawError) || rawError <= 0)) ?
+        (tile.parent && tile.parent.geometricError > 0 ? tile.parent.geometricError * 0.5 : (tile.obb ? tile.obb.sphere.radius * 0.5 : 1)) :
+        (Number.isFinite(rawError) ? Math.max(0, rawError) : 0);
     tile.children.forEach(child => recomputeWorldVolumes(child, tilesetToWorld));
     if (tile.externalRoot) {
         recomputeWorldVolumes(tile.externalRoot, tilesetToWorld);

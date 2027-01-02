@@ -49,6 +49,10 @@ type XrControllerOptions = {
     isWalkMode: () => boolean;
     getOverviewState?: () => XrMapOverviewState | null;
     getMapRegionCover?: (region: XrMapRegion) => XrMapOverviewState | null;
+    estimatePreloadZone?: (
+        zone: XrMapRegion,
+        maxDepth: number
+    ) => { tiles: number; estimatedMb: number; depth: number } | null;
     getGalleryWallInfo?: () => GalleryWallInfo | null;
     switchRepresentation?: (id: string) => void;
     markupCallbacks?: XrMarkupCallbacks;
@@ -353,7 +357,8 @@ export class XrSessionController {
             poi => this.jumpToPoi(poi),
             () => persistPrefs(),
             zone => this.jumpToPreloadZoneEdge(zone),
-            opts.getMapRegionCover
+            opts.getMapRegionCover,
+            opts.estimatePreloadZone
         );
         this.poiTour = new XrPoiTour(
             opts.app,
@@ -1947,6 +1952,9 @@ export class XrSessionController {
             }
         }
         this.vignette.pulse(0.65);
+        if (poi.id && String(this.opts.observer.get('poi.activeId') ?? '') !== poi.id) {
+            this.opts.observer.set('poi.activeId', poi.id);
+        }
     }
 
     /**

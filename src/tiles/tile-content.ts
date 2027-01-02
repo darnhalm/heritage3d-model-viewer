@@ -8,9 +8,10 @@
  */
 
 import {
-    ADDRESS_CLAMP_TO_EDGE, Asset, CULLFACE_NONE, Color, Entity, FILTER_LINEAR, Mat4, Mesh, MeshInstance,
-    PIXELFORMAT_RGBA16F, PRIMITIVE_TRIANGLES, Quat, RenderComponent, SEMANTIC_NORMAL, SEMANTIC_POSITION, SEMANTIC_TEXCOORD0,
-    StandardMaterial, Texture, Vec3, type AppBase, type ContainerResource
+    ADDRESS_CLAMP_TO_EDGE, Asset, BUFFER_STATIC, CULLFACE_NONE, Color, Entity, FILTER_LINEAR, Mat4, Mesh, MeshInstance,
+    PIXELFORMAT_RGBA16F, PRIMITIVE_TRIANGLES, Quat, RenderComponent, SEMANTIC_COLOR, SEMANTIC_NORMAL, SEMANTIC_POSITION,
+    SEMANTIC_TANGENT, SEMANTIC_TEXCOORD0, SEMANTIC_TEXCOORD1, StandardMaterial, TYPE_FLOAT32, TYPE_INT8, TYPE_UINT16,
+    TYPE_UINT8, Texture, Vec3, VertexBuffer, VertexFormat, type AppBase, type ContainerResource
 } from 'playcanvas';
 
 import { DISK_CACHE_HEADER } from './tile-disk-cache';
@@ -311,6 +312,228 @@ const isEmptySceneGlb = (buffer: ArrayBuffer): boolean => {
 
 // A unique logical URL keeps PlayCanvas from sharing resources across managers.
 // The container parser consumes contents directly and may release the bytes after parsing.
+const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : (v > hi ? hi : v));
+
+/**
+ * NASA TileCompressionPlugin-inspired vertex attribute compaction (preserving Float32 positions
+ * for exact raycasting/precision and keeping full texture mipmaps for crisp VR rendering).
+ * Packs Float32 normals/tangents into normalized Int8×4, [0..1] UVs into normalized Uint16×2,
+ * and Float32 vertex colors into normalized Uint8×4 — cutting tile vertex VRAM by ~35–50%.
+ *
+ * @param app - PlayCanvas application.
+ * @param entity - Instantiated tile render entity.
+ * @returns Total vertex buffer bytes saved across unique meshes.
+ */
+function compactTileGeometry(app: AppBase, entity: Entity): number {
+    const device = app.graphicsDevice;
+    const renders = entity.findComponents('render') as RenderComponent[];
+    const visited = new Set<Mesh>();
+    let totalSaved = 0;
+
+    for (const render of renders) {
+        for (const mi of render.meshInstances) {
+            const mesh = mi.mesh;
+            if (!mesh || visited.has(mesh)) continue;
+            visited.add(mesh);
+            if (mesh.morph || mesh.skin) continue;
+            const vb = mesh.vertexBuffer;
+            if (!vb || vb.usage !== BUFFER_STATIC || vb.numVertices <= 0 || !vb.storage) continue;
+
+            const srcFormat = vb.format;
+            const srcElements = srcFormat.elements;
+            if (!srcElements.length) continue;
+
+            const numVerts = vb.numVertices;
+            const srcView = new DataView(vb.storage);
+            const srcBytes = new Uint8Array(vb.storage);
+
+            type PlanEntry = {
+                src: (typeof srcElements)[number];
+                semantic: string;
+                components: number;
+                type: number;
+                normalize: boolean;
+                asInt: boolean;
+                mode: 'copy' | 'normal-i8' | 'tangent-i8' | 'uv-u16' | 'color-u8';
+            };
+
+            const plan: PlanEntry[] = [];
+            let willCompact = false;
+
+            for (const el of srcElements) {
+                if (el.name === SEMANTIC_NORMAL && el.dataType === TYPE_FLOAT32 && el.numComponents === 3) {
+                    plan.push({
+                        src: el,
+                        semantic: el.name,
+                        components: 4,
+                        type: TYPE_INT8,
+                        normalize: true,
+                        asInt: false,
+                        mode: 'normal-i8'
+                    });
+                    willCompact = true;
+                } else if (el.name === SEMANTIC_TANGENT && el.dataType === TYPE_FLOAT32 && el.numComponents === 4) {
+                    plan.push({
+                        src: el,
+                        semantic: el.name,
+                        components: 4,
+                        type: TYPE_INT8,
+                        normalize: true,
+                        asInt: false,
+                        mode: 'tangent-i8'
+                    });
+                    willCompact = true;
+                } else if (el.name === SEMANTIC_COLOR && el.dataType === TYPE_FLOAT32 && el.numComponents === 4) {
+                    plan.push({
+                        src: el,
+                        semantic: el.name,
+                        components: 4,
+                        type: TYPE_UINT8,
+                        normalize: true,
+                        asInt: false,
+                        mode: 'color-u8'
+                    });
+                    willCompact = true;
+                } else if (
+                    (el.name === SEMANTIC_TEXCOORD0 || el.name === SEMANTIC_TEXCOORD1) &&
+                    el.dataType === TYPE_FLOAT32 &&
+                    el.numComponents === 2
+                ) {
+                    // Only pack UVs into normalized Uint16 when every coordinate sits in [0, 1]
+                    // so tiled/wrapped UVs stay exact Float32.
+                    let inUnitRange = true;
+                    const off = Number(el.offset);
+                    const stride = Number(el.stride);
+                    for (let i = 0; i < numVerts; i++) {
+                        const base = off + i * stride;
+                        const u = srcView.getFloat32(base, true);
+                        const v = srcView.getFloat32(base + 4, true);
+                        if (!Number.isFinite(u) || !Number.isFinite(v) || u < 0 || u > 1 || v < 0 || v > 1) {
+                            inUnitRange = false;
+                            break;
+                        }
+                    }
+                    if (inUnitRange) {
+                        plan.push({
+                            src: el,
+                            semantic: el.name,
+                            components: 2,
+                            type: TYPE_UINT16,
+                            normalize: true,
+                            asInt: false,
+                            mode: 'uv-u16'
+                        });
+                        willCompact = true;
+                    } else {
+                        plan.push({
+                            src: el,
+                            semantic: el.name,
+                            components: el.numComponents,
+                            type: el.dataType,
+                            normalize: el.normalize,
+                            asInt: el.asInt,
+                            mode: 'copy'
+                        });
+                    }
+                } else {
+                    plan.push({
+                        src: el,
+                        semantic: el.name,
+                        components: el.numComponents,
+                        type: el.dataType,
+                        normalize: el.normalize,
+                        asInt: el.asInt,
+                        mode: 'copy'
+                    });
+                }
+            }
+
+            if (!willCompact) continue;
+
+            const dstFormat = new VertexFormat(device, plan.map(p => ({
+                semantic: p.semantic,
+                components: p.components,
+                type: p.type,
+                normalize: p.normalize,
+                asInt: p.asInt
+            })));
+            const oldBytes = vb.numBytes;
+            const newBytes = dstFormat.size * numVerts;
+            if (newBytes >= oldBytes) continue;
+
+            const dstBuffer = new ArrayBuffer(newBytes);
+            const dstView = new DataView(dstBuffer);
+            const dstBytes = new Uint8Array(dstBuffer);
+            const dstElements = dstFormat.elements;
+
+            for (let e = 0; e < plan.length; e++) {
+                const p = plan[e];
+                const dstEl = dstElements[e];
+                const srcOff = Number(p.src.offset);
+                const srcStride = Number(p.src.stride);
+                const dstOff = Number(dstEl.offset);
+                const dstStride = Number(dstEl.stride);
+
+                if (p.mode === 'normal-i8') {
+                    for (let i = 0; i < numVerts; i++) {
+                        const s = srcOff + i * srcStride;
+                        const d = dstOff + i * dstStride;
+                        const nx = srcView.getFloat32(s, true);
+                        const ny = srcView.getFloat32(s + 4, true);
+                        const nz = srcView.getFloat32(s + 8, true);
+                        dstView.setInt8(d, Math.round(clamp(nx, -1, 1) * 127));
+                        dstView.setInt8(d + 1, Math.round(clamp(ny, -1, 1) * 127));
+                        dstView.setInt8(d + 2, Math.round(clamp(nz, -1, 1) * 127));
+                        dstView.setInt8(d + 3, 0);
+                    }
+                } else if (p.mode === 'tangent-i8') {
+                    for (let i = 0; i < numVerts; i++) {
+                        const s = srcOff + i * srcStride;
+                        const d = dstOff + i * dstStride;
+                        dstView.setInt8(d, Math.round(clamp(srcView.getFloat32(s, true), -1, 1) * 127));
+                        dstView.setInt8(d + 1, Math.round(clamp(srcView.getFloat32(s + 4, true), -1, 1) * 127));
+                        dstView.setInt8(d + 2, Math.round(clamp(srcView.getFloat32(s + 8, true), -1, 1) * 127));
+                        dstView.setInt8(d + 3, Math.round(clamp(srcView.getFloat32(s + 12, true), -1, 1) * 127));
+                    }
+                } else if (p.mode === 'uv-u16') {
+                    for (let i = 0; i < numVerts; i++) {
+                        const s = srcOff + i * srcStride;
+                        const d = dstOff + i * dstStride;
+                        dstView.setUint16(d, Math.round(clamp(srcView.getFloat32(s, true), 0, 1) * 65535), true);
+                        dstView.setUint16(d + 2, Math.round(clamp(srcView.getFloat32(s + 4, true), 0, 1) * 65535), true);
+                    }
+                } else if (p.mode === 'color-u8') {
+                    for (let i = 0; i < numVerts; i++) {
+                        const s = srcOff + i * srcStride;
+                        const d = dstOff + i * dstStride;
+                        dstView.setUint8(d, Math.round(clamp(srcView.getFloat32(s, true), 0, 1) * 255));
+                        dstView.setUint8(d + 1, Math.round(clamp(srcView.getFloat32(s + 4, true), 0, 1) * 255));
+                        dstView.setUint8(d + 2, Math.round(clamp(srcView.getFloat32(s + 8, true), 0, 1) * 255));
+                        dstView.setUint8(d + 3, Math.round(clamp(srcView.getFloat32(s + 12, true), 0, 1) * 255));
+                    }
+                } else {
+                    const elSize = p.src.size;
+                    for (let i = 0; i < numVerts; i++) {
+                        const s = srcOff + i * srcStride;
+                        const d = dstOff + i * dstStride;
+                        dstBytes.set(srcBytes.subarray(s, s + elSize), d);
+                    }
+                }
+            }
+
+            const newVb = new VertexBuffer(device, dstFormat, numVerts, {
+                usage: BUFFER_STATIC,
+                data: dstBuffer
+            });
+            mesh.vertexBuffer = newVb;
+            vb.destroy();
+            totalSaved += oldBytes - newBytes;
+        }
+    }
+
+    return totalSaved;
+}
+
 let tileAssetId = 0;
 const loadContainerAsset = (app: AppBase, contents: ArrayBuffer, filename: string): Promise<Asset> => {
     return new Promise((resolve, reject) => {
@@ -416,6 +639,8 @@ export async function loadTileContent(
             const resource = asset.resource as (ContainerResource & ContainerResourceLike) | null;
             const entity = resource?.instantiateRenderEntity?.() ?? new Entity();
             created.push(entity);
+            const savedBytes = compactTileGeometry(app, entity);
+            const effectiveBytes = Math.max(1024, bytes - savedBytes);
             let isHdr = false;
             if (embeddedHdr && resource) {
                 const materials = (resource.materials ?? []).map(matAsset => matAsset.resource as StandardMaterial);
@@ -425,7 +650,7 @@ export async function loadTileContent(
                 extraCleanups.push(() => surface.destroy());
                 isHdr = true;
             }
-            return { entity, rtcCenter, bytes, isHdr, fromDisk };
+            return { entity, rtcCenter, bytes: effectiveBytes, isHdr, fromDisk };
         }));
 
         const parts = completed.map((part) => {

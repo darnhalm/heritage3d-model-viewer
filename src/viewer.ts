@@ -1462,6 +1462,8 @@ class Viewer {
 
     private lastPublishedDiskCacheMb = -1;
 
+    private lastPrefetchFocusKey = '';
+
     microphoneController: MicrophoneController;
 
     settingsService: SettingsService;
@@ -2606,6 +2608,7 @@ class Viewer {
             isWalkMode: () => this.cameraControls.mode === 'walk',
             getOverviewState: () => (this.tileManager ? this.tileManager.ensureCoarseOverview() : null),
             getMapRegionCover: region => (this.tileManager ? this.tileManager.ensureMapRegionCover(region) : null),
+            estimatePreloadZone: (zone, maxDepth) => (this.tileManager ? this.tileManager.estimatePreloadZone(zone, maxDepth) : null),
             getGalleryWallInfo: () => this.orthoCanvas?.getGalleryInfo() ?? null,
             switchRepresentation: (id: string) => {
                 this.switchRepresentation(id).catch(() => {});
@@ -6922,6 +6925,78 @@ class Viewer {
             fov: math.clamp(rawFov, 1, 179),
             roll: Number.isFinite(view.roll) ? math.clamp(view.roll, -180, 180) : 0
         };
+    }
+
+    private updateTilePrefetchFocus(metersPerSceneUnit: number, xrActive: boolean) {
+        if (!this.tileManager || this.orthoCanvas) return;
+        const scale = Math.max(1e-6, metersPerSceneUnit);
+        const radiusUnits = 24 / scale;
+
+        // Priority 1: Active camera flight destination (Cesium `preloadFlightDestinations`).
+        const fly = this.cameraFlyTransition ?? this.poiObserverTransition;
+        if (fly) {
+            const p = fly.endFocus;
+            const key = `fly:${p.x.toFixed(1)},${p.y.toFixed(1)},${p.z.toFixed(1)}`;
+            if (key !== this.lastPrefetchFocusKey) {
+                this.lastPrefetchFocusKey = key;
+                this.tileManager.setPrefetchFocusPoint(p, radiusUnits, xrActive ? 10 : 11);
+            }
+            return;
+        }
+
+        // Priority 2: Next stop in the active POI Tour (both Desktop and VR).
+        const activeId = String(this.observer.get('poi.activeId') ?? '');
+        const activeTour = String(this.observer.get('poi.activeTour') ?? '').trim();
+        const rawList = String(this.observer.get('poi.list') ?? '');
+        const key = `poi:${activeId}:${activeTour}:${rawList.length}:${xrActive ? 1 : 0}`;
+        if (key === this.lastPrefetchFocusKey) return;
+        this.lastPrefetchFocusKey = key;
+
+        if (!activeId || !rawList) {
+            this.tileManager.setPrefetchFocusPoint(null);
+            return;
+        }
+        try {
+            const parsed = JSON.parse(rawList) as Array<{
+                id?: string;
+                visible?: boolean;
+                tour?: string;
+                position?: [number, number, number];
+                camera?: { focus?: [number, number, number]; position?: [number, number, number] };
+            }>;
+            if (!Array.isArray(parsed) || parsed.length < 2) {
+                this.tileManager.setPrefetchFocusPoint(null);
+                return;
+            }
+            const stops = parsed.filter((item) => {
+                if (!item || item.visible === false) return false;
+                if (activeTour && String(item.tour ?? '').trim() !== activeTour) return false;
+                return Array.isArray(item.position) || Array.isArray(item.camera?.focus);
+            });
+            if (stops.length < 2) {
+                this.tileManager.setPrefetchFocusPoint(null);
+                return;
+            }
+            const idx = stops.findIndex(item => String(item.id ?? '') === activeId);
+            if (idx < 0) {
+                this.tileManager.setPrefetchFocusPoint(null);
+                return;
+            }
+            const nextStop = stops[(idx + 1) % stops.length];
+            const rawPt = nextStop.camera?.focus ?? nextStop.position ?? nextStop.camera?.position;
+            if (Array.isArray(rawPt) && rawPt.length >= 3 &&
+                Number.isFinite(rawPt[0]) && Number.isFinite(rawPt[1]) && Number.isFinite(rawPt[2])) {
+                this.tileManager.setPrefetchFocusPoint(
+                    new Vec3(rawPt[0], rawPt[1], rawPt[2]),
+                    radiusUnits,
+                    xrActive ? 10 : 11
+                );
+            } else {
+                this.tileManager.setPrefetchFocusPoint(null);
+            }
+        } catch {
+            this.tileManager.setPrefetchFocusPoint(null);
+        }
     }
 
     private getActivePoiCameraView(): PoiCameraView | null {
@@ -12625,7 +12700,13 @@ class Viewer {
                     this.tileManager.setPreloadZone(null);
                 } else {
                     try {
-                        const parsed = JSON.parse(rawZone) as { minX?: number; maxX?: number; minZ?: number; maxZ?: number };
+                        const parsed = JSON.parse(rawZone) as {
+                            minX?: number;
+                            maxX?: number;
+                            minZ?: number;
+                            maxZ?: number;
+                            maxDepth?: number;
+                        };
                         if (Number.isFinite(parsed.minX) && Number.isFinite(parsed.maxX) &&
                             Number.isFinite(parsed.minZ) && Number.isFinite(parsed.maxZ)) {
                             this.tileManager.setPreloadZone({
@@ -12633,6 +12714,9 @@ class Viewer {
                                 maxX: Number(parsed.maxX),
                                 minZ: Number(parsed.minZ),
                                 maxZ: Number(parsed.maxZ)
+                            }, {
+                                maxDepth: parsed.maxDepth === 11 ? 11 : 12,
+                                isolate: this.observer.get('xr.preloadZoneIsolate') === true
                             });
                         }
                     } catch {
@@ -12640,6 +12724,7 @@ class Viewer {
                     }
                 }
             }
+            this.tileManager.setPreloadZoneIsolate(this.observer.get('xr.preloadZoneIsolate') === true);
             const diskStats = this.tileManager.getDiskCacheStats();
             const diskMb = diskStats?.available ? Math.round(diskStats.bytes / 1048576) : 0;
             if (diskMb !== this.lastPublishedDiskCacheMb) {
@@ -12670,10 +12755,13 @@ class Viewer {
             this.lastAppliedPreloadZoneRaw = '';
             this.lastPublishedPreloadZoneStatus = '';
             this.observer.set('xr.preloadZoneStatus', '');
+            this.observer.set('xr.preloadZoneIsolate', false);
         }
-        this.tileManager?.setLodFadeEnabled(xrActive && this.observer.get('xr.lodFade') !== false);
+        // Enable fixed ordered-dither Bayer 4x4 LOD cross-fade on both Web and VR (disabled on 2D ortho).
+        this.tileManager?.setLodFadeEnabled(!this.orthoCanvas && (xrActive ? this.observer.get('xr.lodFade') !== false : true));
         this.tileManager?.setVrTexelDensityCap(xrActive && this.observer.get('xr.texelDensityCap') === true);
         this.tileManager?.setDynamicSseMode(xrActive ? 'vr' : (this.cameraControls.mode === 'walk' ? 'walk' : 'off'));
+        this.updateTilePrefetchFocus(metersPerSceneUnit, xrActive);
         this.tileManager?.update(interior ? {
             metersPerSceneUnit,
             eyeHeight: this.cameraControls.walkEyeHeight,

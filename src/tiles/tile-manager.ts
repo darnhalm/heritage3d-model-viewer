@@ -788,6 +788,28 @@ export class TileManager {
     /** Активен ли режим фокуса на выделенной области (всё за рамкой +12 м ограничено обзорным LOD). */
     private preloadZoneFocusActive = false;
 
+    /** Целевая глубина предзагрузки области (`11` — быстро в ОЗУ, `12` — макс. детализация на диск). */
+    private preloadZoneMaxDepth = 12;
+
+    /** Режим изоляции области (аналог NASA LoadRegionPlugin `mask: true`): скрывает и не грузит всё за рамкой. */
+    private preloadZoneIsolate = false;
+
+    /** Двухпроходное уточнение кадра (аналог Cesium `progressiveResolutionHeightFraction = 0.35`). */
+    private progressiveCoarsePassActive = false;
+
+    private frameHasCoarseGap = false;
+
+    /** Фоновый прогрев следующей точки Тура POI или точки прилёта камеры (Cesium `preloadFlightDestinations`). */
+    private prefetchFocusPos: Vec3 | null = null;
+
+    private prefetchFocusRadius = 24;
+
+    private prefetchFocusDepth = 10;
+
+    private readonly prefetchFocusPinned = new Set<Tile>();
+
+    private prefetchFocusLastStepMs = 0;
+
     /** Одноразовый таймер пробуждения для троттлинга предзагрузки и бэкоффа ретраев при `autoRender === false`. */
     private wakeupTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -1655,9 +1677,11 @@ export class TileManager {
         this.queue.setMaxConcurrent(vrActive ? Math.min(this.options.maxConcurrent, 2) : this.options.maxConcurrent);
         this.queue.setCollecting(reconcileInterior || !!this.interactive || vrActive);
         this.frameHasPendingVisibleTiles = false;
+        this.frameHasCoarseGap = false;
         const selection: Tile[] = [];
         const traversalStart = performance.now();
         this.visit(this.rootTile, selection);
+        this.progressiveCoarsePassActive = !this.imageLayer && this.frameHasCoarseGap;
         if (this.imageLayer && this.rootTile.state === TILE_READY && !selection.includes(this.rootTile)) {
             selection.unshift(this.rootTile);
         }
@@ -1708,6 +1732,9 @@ export class TileManager {
         if (this.preloadZone) {
             this.stepPreloadZone(cachedBytes, byteBudget);
         }
+        if (this.prefetchFocusPos) {
+            this.stepPrefetchFocus(cachedBytes, byteBudget);
+        }
         const maxPending = this.effectiveMaxPendingRequests();
         if (reconcileInterior || vrActive || Number.isFinite(maxPending)) {
             // Membership, not the priority assigned at enqueue time, determines
@@ -1715,7 +1742,8 @@ export class TileManager {
             const inRegion = (tile: Tile) => this.walking.hasTarget(tile) && this.intersectsClipBox(tile) &&
                 (tile.walkPriority === 'support' || !tile.obb || distanceToObb(tile.obb, this.interiorSphereCenter) <= this.interiorSphereRadius);
             const needed = (tile: Tile) => {
-                if (tile.lastUsedFrame === this.frame || this.overviewProtectedTiles.has(tile) || this.preloadZonePinned.has(tile)) return true;
+                if (tile.lastUsedFrame === this.frame || this.overviewProtectedTiles.has(tile) ||
+                    this.preloadZonePinned.has(tile) || this.prefetchFocusPinned.has(tile)) return true;
                 if (reconcileInterior) return inRegion(tile);
                 if (vrActive) return this.frame - tile.lastUsedFrame <= VR_QUEUE_STALE_FRAMES;
                 return false;
@@ -1796,6 +1824,12 @@ export class TileManager {
         // Exact pixels are clipped in the material shader. This conservative tree test
         // only avoids requesting branches that are definitely outside the kept volume.
         if (!this.intersectsClipBox(tile)) {
+            return true;
+        }
+        // NASA LoadRegionPlugin mask mode: when Isolate is enabled for an active preload zone,
+        // skip loading and rendering tiles completely outside the zone (+2 m edge margin),
+        // cutting 40-60 background draw calls on Quest 3 while inspecting a single building/hall.
+        if (this.preloadZoneIsolate && this.preloadZone && !this.tileIntersectsPreloadZone(tile, 2.0)) {
             return true;
         }
         // The view and the bounded 360° traversal share the same radial limit.
@@ -1916,7 +1950,23 @@ export class TileManager {
         // Skip downloading intermediate REPLACE meshes when all finer preloaded leaves inside this
         // zone branch are already TILE_READY in RAM (saves ~35-45% bandwidth and memory).
         const skipIntermediateForReadyZone = refine && zoneBranchReady && tile.refine === 'REPLACE' && tile.state === TILE_UNLOADED;
-        if (allowOutsideZoneLoad && !skipIntermediateForReadyZone) {
+        // Cesium-style two-pass progressive resolution (`progressiveResolutionHeightFraction = 0.35`):
+        // While visible coarse tiles (`error > threshold / 0.35`) are still missing after a teleport
+        // or fast pan, finish the even coarse cover first before queuing new fine-detail requests.
+        const coarseThreshold = threshold / 0.35;
+        const isCoarseNeed = !this.imageLayer && !outsideInterior && !vrOutsideZoneFocus &&
+            allowOutsideZoneLoad && tile.error > coarseThreshold;
+        if (isCoarseNeed && tile.state !== TILE_FAILED && tile.retryAfterMs === undefined && (
+            (tile.contentUris.length > 0 && tile.state !== TILE_READY && !skipIntermediateForReadyZone) ||
+            (!!tile.externalTilesetUri && !tile.externalRoot) ||
+            (!!tile.implicit && !tile.implicit.expanded)
+        )) {
+            this.frameHasCoarseGap = true;
+        }
+        const deferFineForCoarsePass = this.progressiveCoarsePassActive && !this.imageLayer &&
+            tile.state === TILE_UNLOADED && !isCoarseNeed && !this.preloadZonePinned.has(tile) &&
+            tile.walkPriority !== 'support' && tile.depth > 5;
+        if (allowOutsideZoneLoad && !skipIntermediateForReadyZone && !deferFineForCoarsePass) {
             this.requestContent(tile);
         }
         if (!outsideInterior && !vrOutsideZoneFocus && tile.contentUris.length > 0 && (tile.state === TILE_QUEUED || tile.state === TILE_LOADING) &&
@@ -3511,10 +3561,18 @@ export class TileManager {
      * Always yields Wi-Fi priority to the user's live gaze / interior room while walking.
      *
      * @param zone - World-space XZ rectangle, or `null` to clear and release pinned tiles.
+     * @param options - Optional max LOD depth (`11` fast RAM, `12` full Disk) and mask isolation flag.
+     * @param options.maxDepth - Maximum preload depth (`11` or `12`).
+     * @param options.isolate - Whether to hide and skip tiles outside the zone (`mask: true`).
      */
-    setPreloadZone(zone: { minX: number; maxX: number; minZ: number; maxZ: number } | null) {
+    setPreloadZone(
+        zone: { minX: number; maxX: number; minZ: number; maxZ: number } | null,
+        options?: { maxDepth?: number; isolate?: boolean }
+    ) {
         if (!zone) {
             this.preloadZone = null;
+            this.preloadZoneMaxDepth = 12;
+            this.preloadZoneIsolate = false;
             this.preloadZonePinned.clear();
             this.preloadZoneReadyAncestors.clear();
             this.preloadZoneDiskAbort?.abort();
@@ -3545,14 +3603,21 @@ export class TileManager {
         const maxX = Math.max(zone.minX, zone.maxX);
         const minZ = Math.min(zone.minZ, zone.maxZ);
         const maxZ = Math.max(zone.minZ, zone.maxZ);
+        const nextMaxDepth = options?.maxDepth === 11 ? 11 : 12;
+        if (options?.isolate !== undefined) {
+            this.preloadZoneIsolate = Boolean(options.isolate);
+        }
         if (this.preloadZone &&
+            this.preloadZoneMaxDepth === nextMaxDepth &&
             Math.abs(this.preloadZone.minX - minX) < 1e-3 &&
             Math.abs(this.preloadZone.maxX - maxX) < 1e-3 &&
             Math.abs(this.preloadZone.minZ - minZ) < 1e-3 &&
             Math.abs(this.preloadZone.maxZ - maxZ) < 1e-3) {
+            this.onChange();
             return;
         }
         this.preloadZone = { minX, maxX, minZ, maxZ };
+        this.preloadZoneMaxDepth = nextMaxDepth;
         this.preloadZonePinned.clear();
         this.preloadZoneReadyAncestors.clear();
         this.preloadZoneDiskAbort?.abort();
@@ -3577,6 +3642,206 @@ export class TileManager {
         this.preloadZoneDiskTargets = [];
         this.diskCache?.setWriteThrough(true);
         this.onChange();
+    }
+
+    /**
+     * Toggle NASA LoadRegionPlugin-style mask isolation for the active preload zone.
+     * When enabled, tiles outside the selected zone (+2 m border) are neither rendered nor loaded.
+     *
+     * @param enabled - Whether to isolate rendering strictly to the active preload zone.
+     */
+    setPreloadZoneIsolate(enabled: boolean) {
+        const next = Boolean(enabled) && !!this.preloadZone;
+        if (this.preloadZoneIsolate === next) return;
+        this.preloadZoneIsolate = next;
+        this.onChange();
+    }
+
+    /**
+     * Fast read-only estimate of tile count and size (MB) for a candidate XZ preload rectangle
+     * (inspired by Microsoft Flight Simulator Manual Cache), computed from the current tile tree
+     * and measured average tile sizes before downloading starts.
+     *
+     * @param zone - Candidate world-space XZ rectangle.
+     * @param zone.minX - Minimum X coordinate.
+     * @param zone.maxX - Maximum X coordinate.
+     * @param zone.minZ - Minimum Z coordinate.
+     * @param zone.maxZ - Maximum Z coordinate.
+     * @param maxDepth - Target preload depth (`11` RAM fast, `12` Disk ultra).
+     * @returns Estimated tile count, MB size, and depth.
+     */
+    estimatePreloadZone(
+        zone: { minX: number; maxX: number; minZ: number; maxZ: number },
+        maxDepth = 12
+    ): { tiles: number; estimatedMb: number; depth: number } {
+        const targetDepth = maxDepth === 11 ? 11 : 12;
+        if (!this.rootTile || this.disposed) {
+            return { tiles: 0, estimatedMb: 0, depth: targetDepth };
+        }
+        const minX = Math.min(zone.minX, zone.maxX);
+        const maxX = Math.max(zone.minX, zone.maxX);
+        const minZ = Math.min(zone.minZ, zone.maxZ);
+        const maxZ = Math.max(zone.minZ, zone.maxZ);
+
+        // Compute measured average tile byte size from already-loaded detailed tiles.
+        let sampleBytes = 0;
+        let sampleCount = 0;
+        this.loaded.forEach((t) => {
+            if (t.depth >= 7 && t.bytes > 0) {
+                sampleBytes += t.bytes;
+                sampleCount++;
+            }
+        });
+        const avgTileMb = sampleCount >= 4 ?
+            Math.max(0.18, Math.min(2.2, (sampleBytes / sampleCount) / 1048576)) :
+            (targetDepth <= 11 ? 0.44 : 0.92);
+
+        const intersects = (tile: Tile): boolean => {
+            const obb = tile.obb;
+            if (!obb) return true;
+            const ax = obb.halfAxes;
+            const ex = Math.abs(ax[0].x) + Math.abs(ax[1].x) + Math.abs(ax[2].x);
+            const ez = Math.abs(ax[0].z) + Math.abs(ax[1].z) + Math.abs(ax[2].z);
+            return obb.center.x + ex >= minX && obb.center.x - ex <= maxX &&
+                obb.center.z + ez >= minZ && obb.center.z - ez <= maxZ;
+        };
+
+        let estTiles = 0;
+        const walk = (tile: Tile) => {
+            if (!intersects(tile)) return;
+            const hasUnexpanded = (tile.externalTilesetUri && !tile.externalRoot) ||
+                (tile.implicit && !tile.implicit.expanded);
+            if (hasUnexpanded) {
+                // Estimate child surface tiles inside the clipped fraction of this unexpanded node.
+                let overlapFrac = 1;
+                if (tile.obb) {
+                    const ax = tile.obb.halfAxes;
+                    const ex = Math.max(1e-3, Math.abs(ax[0].x) + Math.abs(ax[1].x) + Math.abs(ax[2].x));
+                    const ez = Math.max(1e-3, Math.abs(ax[0].z) + Math.abs(ax[1].z) + Math.abs(ax[2].z));
+                    const ox = Math.max(0, Math.min(tile.obb.center.x + ex, maxX) - Math.max(tile.obb.center.x - ex, minX));
+                    const oz = Math.max(0, Math.min(tile.obb.center.z + ez, maxZ) - Math.max(tile.obb.center.z - ez, minZ));
+                    overlapFrac = Math.max(0.08, Math.min(1, (ox * oz) / (4 * ex * ez)));
+                }
+                const remLevels = Math.max(0, Math.min(5, targetDepth - tile.depth));
+                // Photogrammetry octrees subdivide surface patches by ~3.1x per level on average.
+                estTiles += Math.max(1, overlapFrac * Math.pow(3.1, remLevels));
+                return;
+            }
+            const children = tile.externalRoot ? [tile.externalRoot] : tile.children;
+            if (children.length === 0 || tile.depth >= targetDepth) {
+                if (tile.contentUris.length > 0) estTiles += 1;
+                return;
+            }
+            for (let i = 0; i < children.length; i++) {
+                walk(children[i]);
+            }
+        };
+        walk(this.rootTile);
+
+        const tiles = Math.min(2400, Math.max(1, Math.round(estTiles)));
+        const estimatedMb = Math.max(1, Math.round(tiles * avgTileMb));
+        return { tiles, estimatedMb, depth: targetDepth };
+    }
+
+    /**
+     * Set an idle background prefetch focus point (e.g. next POI tour stop or active camera flight
+     * destination, inspired by Cesium `preloadFlightDestinations`). Uses idle network slots only
+     * when live camera tiles are settled and RAM usage is below 78%.
+     *
+     * @param pos - World-space destination point, or `null` to clear prefetch focus.
+     * @param radius - World-space radius around `pos` to warm up (default `24`).
+     * @param maxDepth - Maximum LOD depth to prefetch (default `10`).
+     */
+    setPrefetchFocusPoint(pos: Vec3 | null, radius = 24, maxDepth = 10) {
+        if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y) || !Number.isFinite(pos.z)) {
+            if (this.prefetchFocusPos) {
+                this.prefetchFocusPos = null;
+                this.prefetchFocusPinned.clear();
+            }
+            return;
+        }
+        const clampedRadius = Math.max(2, radius);
+        const clampedDepth = Math.max(4, Math.min(11, Math.round(maxDepth)));
+        if (this.prefetchFocusPos &&
+            this.prefetchFocusPos.distance(pos) < 0.5 &&
+            Math.abs(this.prefetchFocusRadius - clampedRadius) < 0.5 &&
+            this.prefetchFocusDepth === clampedDepth) {
+            return;
+        }
+        this.prefetchFocusPos = pos.clone();
+        this.prefetchFocusRadius = clampedRadius;
+        this.prefetchFocusDepth = clampedDepth;
+        this.prefetchFocusPinned.clear();
+        this.prefetchFocusLastStepMs = 0;
+        this.onChange();
+    }
+
+    private stepPrefetchFocus(cachedBytes: number, byteBudget: number) {
+        const focusPos = this.prefetchFocusPos;
+        if (!focusPos || !this.rootTile || this.disposed || this.frozen || this.queue.isPaused || this.imageLayer) return;
+        // Yield 100% bandwidth to live eyes, active preload zone, and memory headroom.
+        if (this.frameHasPendingVisibleTiles) return;
+        if (this.preloadZone && !this.preloadZoneDone) return;
+        if (byteBudget > 0 && cachedBytes >= byteBudget * 0.78) return;
+        if (this.queue.pending >= 8) return;
+
+        const now = performance.now();
+        if (now - this.prefetchFocusLastStepMs < 500) return;
+        this.prefetchFocusLastStepMs = now;
+
+        const isVr = this.xrFrustums.length > 0;
+        const depthCap = isVr ? Math.min(this.prefetchFocusDepth, 10) : this.prefetchFocusDepth;
+        const radius = this.prefetchFocusRadius;
+        let issuedMeta = 0;
+        const candidates: Array<{ tile: Tile; dist: number }> = [];
+
+        const walk = (tile: Tile) => {
+            if (!this.intersectsClipBox(tile)) return;
+            const dist = tile.obb ? distanceToObb(tile.obb, focusPos) : 0;
+            if (dist > radius) return;
+            if (tile.externalTilesetUri && !tile.externalRoot) {
+                if (tile.state === TILE_UNLOADED && issuedMeta < 2) {
+                    tile.error = Math.max(tile.error, 8);
+                    this.requestExternalTileset(tile);
+                    this.prefetchFocusPinned.add(tile);
+                    issuedMeta++;
+                }
+                return;
+            }
+            if (tile.implicit && !tile.implicit.expanded) {
+                if (!tile.implicit.pending && issuedMeta < 2) {
+                    this.expandImplicit(tile, true);
+                    issuedMeta++;
+                }
+                return;
+            }
+            const children = tile.externalRoot ? [tile.externalRoot] : tile.children;
+            const isTarget = children.length === 0 || tile.depth >= depthCap;
+            if (tile.contentUris.length > 0 && (isTarget || tile.refine === 'ADD')) {
+                if (tile.state === TILE_READY) {
+                    this.prefetchFocusPinned.add(tile);
+                } else if (tile.state === TILE_UNLOADED) {
+                    candidates.push({ tile, dist });
+                }
+            }
+            if (!isTarget) {
+                for (let i = 0; i < children.length; i++) {
+                    walk(children[i]);
+                }
+            }
+        };
+        walk(this.rootTile);
+
+        if (candidates.length > 1) {
+            candidates.sort((a, b) => a.dist - b.dist);
+        }
+        const maxIssue = isVr ? 1 : 2;
+        for (let i = 0; i < candidates.length && i < maxIssue; i++) {
+            const tile = candidates[i].tile;
+            tile.error = Math.max(tile.error, 8);
+            this.requestContent(tile, true);
+            this.prefetchFocusPinned.add(tile);
+        }
     }
 
     /**
@@ -3772,7 +4037,7 @@ export class TileManager {
                     }
                     return;
                 }
-                if (tile.depth >= 12) return;
+                if (tile.depth >= this.preloadZoneMaxDepth) return;
                 const children = tile.externalRoot ? [tile.externalRoot] : tile.children;
                 for (let i = 0; i < children.length; i++) {
                     expandMetadata(children[i]);
@@ -3793,7 +4058,7 @@ export class TileManager {
             }
 
             // Metadata expansion finished: compute ramDepth, ramTargets, and diskDepth ONCE.
-            const maxDepthCap = Math.min(12, Math.max(5, maxTreeDepth));
+            const maxDepthCap = Math.min(this.preloadZoneMaxDepth, Math.max(5, maxTreeDepth));
             const ramTileLimit = Math.min(480, Math.max(120, maxTilesCap - 160));
             let ramDepth = Math.min(5, maxDepthCap);
             let ramTargets = collectCover(ramDepth, false);

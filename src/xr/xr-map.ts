@@ -225,6 +225,11 @@ export class XrLookDownMap {
 
     private readonly onZoneSelected?: (zone: { minX: number; maxX: number; minZ: number; maxZ: number }) => void;
 
+    private readonly estimateZone?: (
+        zone: XrMapRegion,
+        maxDepth: number
+    ) => { tiles: number; estimatedMb: number; depth: number } | null;
+
     private initialized = false;
 
     private captureLayer: Layer | null = null;
@@ -409,6 +414,14 @@ export class XrLookDownMap {
 
     private activeZone: { minX: number; maxX: number; minZ: number; maxZ: number } | null = null;
 
+    private zoneQuality: 'ram' | 'disk' = 'disk';
+
+    private zoneIsolate = false;
+
+    private lastEstimateKey = '';
+
+    private lastEstimateText = '';
+
     private lastDrawTime = 0;
 
     private forceRedraw = false;
@@ -425,7 +438,8 @@ export class XrLookDownMap {
         onJumpToPoi?: (poi: XrPoiTarget) => void,
         _onAutoShowChanged?: (enabled: boolean) => void,
         onZoneSelected?: (zone: { minX: number; maxX: number; minZ: number; maxZ: number }) => void,
-        getRegionCover?: (region: XrMapRegion) => XrMapOverviewState | null
+        getRegionCover?: (region: XrMapRegion) => XrMapOverviewState | null,
+        estimateZone?: (zone: XrMapRegion, maxDepth: number) => { tiles: number; estimatedMb: number; depth: number } | null
     ) {
         this.app = app;
         this.observer = observer;
@@ -434,6 +448,7 @@ export class XrLookDownMap {
         this.getRegionCover = getRegionCover;
         this.onJumpToPoi = onJumpToPoi;
         this.onZoneSelected = onZoneSelected;
+        this.estimateZone = estimateZone;
     }
 
     private ensureInitialized() {
@@ -1990,7 +2005,10 @@ export class XrLookDownMap {
         this.draggingZone = false;
         this.dragStartWorld = null;
         this.dragCurWorld = null;
-        this.observer.set('xr.preloadZone', JSON.stringify(this.activeZone));
+        this.lastEstimateKey = '';
+        this.lastEstimateText = '';
+        const maxDepth = this.zoneQuality === 'ram' ? 11 : 12;
+        this.observer.set('xr.preloadZone', JSON.stringify({ ...this.activeZone, maxDepth }));
         this.onZoneSelected?.(this.activeZone);
         this.forceRedraw = true;
     }
@@ -2001,6 +2019,10 @@ export class XrLookDownMap {
         this.draggingZone = false;
         this.dragStartWorld = null;
         this.dragCurWorld = null;
+        this.zoneIsolate = false;
+        this.lastEstimateKey = '';
+        this.lastEstimateText = '';
+        this.observer.set('xr.preloadZoneIsolate', false);
         this.observer.set('xr.preloadZone', '');
         this.forceRedraw = true;
     }
@@ -2394,7 +2416,25 @@ export class XrLookDownMap {
 
                 const wM = Math.max(1, Math.round((zoneRect.maxX - zoneRect.minX) * metersPerSceneUnit));
                 const hM = Math.max(1, Math.round((zoneRect.maxZ - zoneRect.minZ) * metersPerSceneUnit));
-                const dimLabel = `${wM}×${hM} ${meterUnit}`;
+                let estSuffix = '';
+                if (this.draggingZone && this.estimateZone) {
+                    const maxDepth = this.zoneQuality === 'ram' ? 11 : 12;
+                    const estKey = `${wM}x${hM}:${Math.round(zoneRect.minX)}:${Math.round(zoneRect.minZ)}:${maxDepth}`;
+                    if (estKey !== this.lastEstimateKey) {
+                        this.lastEstimateKey = estKey;
+                        const est = this.estimateZone(zoneRect, maxDepth);
+                        if (est && est.estimatedMb > 0) {
+                            const sizeStr = est.estimatedMb >= 1024 ?
+                                `${(est.estimatedMb / 1024).toFixed(1)} ${xrText(lang, 'ГБ', 'GB', 'GB')}` :
+                                `${est.estimatedMb} ${xrText(lang, 'МБ', 'MB', 'MB')}`;
+                            this.lastEstimateText = ` · ~${sizeStr} (L${est.depth})`;
+                        } else {
+                            this.lastEstimateText = '';
+                        }
+                    }
+                    estSuffix = this.lastEstimateText;
+                }
+                const dimLabel = `${wM}×${hM} ${meterUnit}${estSuffix}`;
                 ctx.font = '700 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
                 const dimW = ctx.measureText(dimLabel).width + 14;
                 const dimH = 22;
@@ -2646,47 +2686,71 @@ export class XrLookDownMap {
                 row2Top + row2H * 0.5 + 1
             );
         } else if (this.selectingZone) {
-            const cancelW = 132;
-            const hintW = row2W - cancelW - 10;
-            drawRoundedRect(ctx, 20, row2Top, hintW, row2H, 10);
+            const qualW = 166;
+            const cancelW = 114;
+            const hintW = row2W - qualW - cancelW - 20;
+            this.drawMapButton(
+                ctx,
+                'zone-quality',
+                20,
+                row2Top,
+                qualW,
+                row2H,
+                this.zoneQuality === 'ram' ?
+                    xrText(lang, 'L11 · ОЗУ', 'L11 · RAM', 'L11 · 内存') :
+                    xrText(lang, 'L12 · Диск', 'L12 · Disk', 'L12 · 磁盘'),
+                true,
+                this.zoneQuality === 'ram' ? '#0284c7' : '#7c3aed',
+                15,
+                () => {
+                    this.zoneQuality = this.zoneQuality === 'disk' ? 'ram' : 'disk';
+                    this.lastEstimateKey = '';
+                    this.forceRedraw = true;
+                }
+            );
+            const hintX = 20 + qualW + 10;
+            drawRoundedRect(ctx, hintX, row2Top, hintW, row2H, 10);
             ctx.fillStyle = 'rgba(14, 48, 72, 0.85)';
             ctx.fill();
             ctx.lineWidth = 2;
             ctx.strokeStyle = '#38bdf8';
             ctx.stroke();
-            ctx.font = '700 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+            ctx.font = '700 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
             ctx.fillStyle = '#e0f2fe';
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
             ctx.fillText(
                 this.draggingZone ?
-                    xrText(lang, 'Отпусти курок для старта загрузки…', 'Release trigger to start loading…', '松开扳机开始加载…') :
-                    xrText(lang, 'Зажми курок и обведи нужную область', 'Hold trigger and drag a box on the map', '按住扳机框选目标区域'),
-                20 + hintW * 0.5,
+                    xrText(lang, 'Отпусти курок…', 'Release trigger…', '松开扳机…') :
+                    xrText(lang, 'Обведи область на карте', 'Drag a box on the map', '在地图上框选区域'),
+                hintX + hintW * 0.5,
                 row2Top + row2H * 0.5 + 1
             );
             this.drawMapButton(
                 ctx,
                 'zone-cancel',
-                20 + hintW + 10,
+                hintX + hintW + 10,
                 row2Top,
                 cancelW,
                 row2H,
                 xrText(lang, 'Отмена', 'Cancel', '取消'),
                 false,
                 accent,
-                16,
+                15,
                 () => {
                     this.selectingZone = false;
                     this.draggingZone = false;
                     this.dragStartWorld = null;
                     this.dragCurWorld = null;
+                    this.lastEstimateKey = '';
+                    this.lastEstimateText = '';
                     this.forceRedraw = true;
                 }
             );
         } else if (this.activeZone) {
-            const unloadW = 194;
-            const statusW = row2W - unloadW - 10;
+            const isoW = 136;
+            const unloadW = 128;
+            const statusW = row2W - isoW - unloadW - 20;
             let done = false;
             let phase: 'ram' | 'disk' | 'done' = 'ram';
             let depth = 0;
@@ -2752,25 +2816,44 @@ export class XrLookDownMap {
                     xrText(lang, `Готово${depthTag} · ОЗУ ${mb} · Диск ${diskStr}`, `Ready${depthTag} · RAM ${mb} · Disk ${diskStr}`, `就绪${depthTag} · 内存 ${mb} · 磁盘 ${diskStr}`) :
                     xrText(lang, `Готово${depthTag} · ОЗУ ${mb}/${budgetMb} МБ`, `Ready${depthTag} · RAM ${mb}/${budgetMb} MB`, `就绪${depthTag} · 内存 ${mb}/${budgetMb} MB`)) :
                 (phase === 'disk' ?
-                    xrText(lang, `На диск ${pct}%${depthTag} · ${zDiskMb}/${zDiskBudgetMb} МБ`, `Disk ${pct}%${depthTag} · ${zDiskMb}/${zDiskBudgetMb} MB`, `磁盘 ${pct}%${depthTag} · ${zDiskMb}/${zDiskBudgetMb} MB`) :
-                    xrText(lang, `Загрузка ${pct}%${depthTag} · ОЗУ ${mb}/${budgetMb} МБ`, `Loading ${pct}%${depthTag} · RAM ${mb}/${budgetMb} MB`, `加载 ${pct}%${depthTag} · 内存 ${mb}/${budgetMb} MB`));
-            ctx.font = '700 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+                    xrText(lang, `Диск ${pct}%${depthTag} · ${zDiskMb}/${zDiskBudgetMb} МБ`, `Disk ${pct}%${depthTag} · ${zDiskMb}/${zDiskBudgetMb} MB`, `磁盘 ${pct}%${depthTag} · ${zDiskMb}/${zDiskBudgetMb} MB`) :
+                    xrText(lang, `ОЗУ ${pct}%${depthTag} · ${mb}/${budgetMb} МБ`, `RAM ${pct}%${depthTag} · ${mb}/${budgetMb} MB`, `内存 ${pct}%${depthTag} · ${mb}/${budgetMb} MB`));
+            ctx.font = '700 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
             ctx.fillStyle = PCUI_TEXT_PRIMARY;
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
             ctx.fillText(statusText, 20 + statusW * 0.5, row2Top + row2H * 0.5 + 1);
 
+            const isoX = 20 + statusW + 10;
+            this.drawMapButton(
+                ctx,
+                'zone-isolate',
+                isoX,
+                row2Top,
+                isoW,
+                row2H,
+                xrText(lang, 'Изолировать', 'Isolate', '隔离区域'),
+                this.zoneIsolate,
+                '#0284c7',
+                14,
+                () => {
+                    this.zoneIsolate = !this.zoneIsolate;
+                    this.observer.set('xr.preloadZoneIsolate', this.zoneIsolate);
+                    this.forceRedraw = true;
+                }
+            );
+
             this.drawMapButton(
                 ctx,
                 'zone-clear',
-                20 + statusW + 10,
+                isoX + isoW + 10,
                 row2Top,
                 unloadW,
                 row2H,
-                xrText(lang, 'Выгрузить область', 'Unload Zone', '卸载区域'),
+                xrText(lang, 'Выгрузить', 'Unload', '卸载'),
                 false,
                 accent,
-                15,
+                14,
                 () => this.clearPreloadZone()
             );
         } else {

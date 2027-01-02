@@ -2,9 +2,9 @@ import { type Material, type MeshInstance, type RenderComponent } from 'playcanv
 
 import type { Tile } from './tile-types';
 
-const FADE_DURATION_SEC = 0.26;
+const FADE_DURATION_SEC = 0.22;
 // Skip cross-fade during massive jumps (e.g. map teleport / reset) to avoid GPU overdraw spikes.
-const MAX_CONCURRENT_EXITING = 14;
+const MAX_CONCURRENT_EXITING = 16;
 
 const FADE_UNIFORMS_GLSL = `
 uniform vec2 tileLodFade;
@@ -70,9 +70,21 @@ type ChunkBackup = {
 
 type FadeEntry = {
     progress: number;
-    direction: 1 | -1;
+    /** `+1`: finer child dissolving IN over opaque parent; `-1`: finer child dissolving OUT over opaque parent; `0`: opaque parent held behind dissolving children. */
+    direction: 1 | -1 | 0;
+    /** Keeps exiting tile entity enabled until the cross-fade finishes. */
+    keepEnabled: boolean;
     materials: Material[];
     param: Float32Array;
+};
+
+const isAncestorOf = (ancestor: Tile, descendant: Tile): boolean => {
+    let cur = descendant.parent;
+    while (cur) {
+        if (cur === ancestor) return true;
+        cur = cur.parent;
+    }
+    return false;
 };
 
 const collectTileMaterials = (tile: Tile): { materials: Material[]; meshInstances: MeshInstance[] } => {
@@ -131,11 +143,18 @@ export class TileLodFade {
 
     isFadingOut(tile: Tile): boolean {
         const entry = this.entries.get(tile);
-        return !!entry && entry.direction < 0;
+        return !!entry && entry.keepEnabled;
     }
 
     /**
-     * Start complementary fade-out / fade-in transitions for tiles swapping in `applySelection`.
+     * Start ordered-dither transitions for true ancestor↔descendant LOD swaps in `applySelection`.
+     *
+     * Key invariant (prevents flashing on Web & Z-occlusion on zoom-out):
+     * - Coarser parent is ALWAYS 100% opaque behind finer children (depthBias places coarser
+     *   parents slightly farther in Z, so zero blue-sky bleed and zero parent shader recompile).
+     * - Refining (`parent → children`): parent stays held opaque while finer children Bayer-dither IN.
+     * - Coarsening (`children → parent`): parent appears immediately opaque while finer children Bayer-dither OUT.
+     * - Pure frustum-edge entries/exits (no parent↔child counterpart) never trigger `clear()` and never flash.
      *
      * @param exiting - Tiles leaving the active selection.
      * @param entering - Tiles entering the active selection.
@@ -144,28 +163,82 @@ export class TileLodFade {
         if (!this._enabled) return;
 
         // Mass jump (initial load, teleport, reset): swap instantly to avoid overdraw spikes.
-        if (exiting.length === 0 || entering.length === 0 || exiting.length > MAX_CONCURRENT_EXITING) {
+        if (exiting.length > MAX_CONCURRENT_EXITING || entering.length > MAX_CONCURRENT_EXITING * 3) {
             this.clear();
             return;
         }
 
-        // Only cross-fade when both sides have drawable entities.
         const validExiting = exiting.filter(t => !!t.entity);
         const validEntering = entering.filter(t => !!t.entity);
-        if (!validExiting.length || !validEntering.length) return;
 
-        // Keep exiting parent tiles 100% opaque (no discard holes -> zero blue-sky bleed under Quest 3 FFR),
-        // while entering detailed tiles dissolve smoothly in over them.
-        for (const tile of validExiting) {
-            this.entries.set(tile, {
+        // If a previously held/fading-out tile re-entered selection without a swap partner, restore it cleanly.
+        if (!validExiting.length || !validEntering.length) {
+            for (const tile of validEntering) {
+                const prev = this.entries.get(tile);
+                if (prev && prev.keepEnabled) {
+                    if (prev.direction === -1) {
+                        prev.direction = 1;
+                        prev.keepEnabled = false;
+                        prev.progress = Math.max(0, 1 - prev.progress);
+                        prev.param[0] = prev.progress;
+                        prev.param[1] = 1;
+                        this.applyParamToTile(tile, prev.param);
+                    } else {
+                        this.removeTile(tile);
+                    }
+                }
+            }
+            return;
+        }
+
+        const holdOpaqueParents = new Set<Tile>();
+        const fadeInChildren = new Set<Tile>();
+        const fadeOutChildren = new Set<Tile>();
+
+        // Pair only genuine ancestor↔descendant LOD swaps; ignore unrelated frustum-edge tiles.
+        for (const enter of validEntering) {
+            for (const exit of validExiting) {
+                if (isAncestorOf(exit, enter)) {
+                    // Refining: exit is coarser parent, enter is finer child.
+                    holdOpaqueParents.add(exit);
+                    fadeInChildren.add(enter);
+                } else if (isAncestorOf(enter, exit)) {
+                    // Coarsening: enter is coarser parent, exit is finer child.
+                    fadeOutChildren.add(exit);
+                }
+            }
+        }
+
+        // Entering coarser parents must be immediately opaque (never left in an old fade state).
+        for (const enter of validEntering) {
+            if (!fadeInChildren.has(enter)) {
+                const prev = this.entries.get(enter);
+                if (prev) this.removeTile(enter);
+            }
+        }
+
+        if (holdOpaqueParents.size === 0 && fadeInChildren.size === 0 && fadeOutChildren.size === 0) {
+            return;
+        }
+
+        for (const parent of holdOpaqueParents) {
+            const existing = this.entries.get(parent);
+            if (existing && existing.materials.length > 0) {
+                this.removeTile(parent);
+            }
+            this.entries.set(parent, {
                 progress: 0,
-                direction: -1,
+                direction: 0,
+                keepEnabled: true,
                 materials: [],
                 param: new Float32Array([1, 0])
             });
         }
-        for (const tile of validEntering) {
-            this.startFade(tile, 1);
+        for (const child of fadeInChildren) {
+            this.startFade(child, 1, false);
+        }
+        for (const child of fadeOutChildren) {
+            this.startFade(child, -1, true);
         }
         if (this.lastTickMs === 0) {
             this.lastTickMs = performance.now();
@@ -191,9 +264,11 @@ export class TileLodFade {
         const finished: Tile[] = [];
         this.entries.forEach((entry, tile) => {
             entry.progress = Math.min(1, entry.progress + step);
-            entry.param[0] = entry.progress;
-            entry.param[1] = entry.direction;
-            this.applyParamToTile(tile, entry.param);
+            if (entry.direction !== 0) {
+                entry.param[0] = entry.progress;
+                entry.param[1] = entry.direction;
+                this.applyParamToTile(tile, entry.param);
+            }
             if (entry.progress >= 1) {
                 finished.push(tile);
             }
@@ -212,9 +287,11 @@ export class TileLodFade {
         const entry = this.entries.get(tile);
         if (!entry) return;
         this.entries.delete(tile);
-        this.clearParamOnTile(tile);
-        for (const mat of entry.materials) {
-            this.releaseMaterial(mat);
+        if (entry.materials.length > 0) {
+            this.clearParamOnTile(tile);
+            for (const mat of entry.materials) {
+                this.releaseMaterial(mat);
+            }
         }
     }
 
@@ -226,18 +303,24 @@ export class TileLodFade {
         this.lastTickMs = 0;
     }
 
-    private startFade(tile: Tile, direction: 1 | -1) {
+    private startFade(tile: Tile, direction: 1 | -1, keepEnabled: boolean) {
         const existing = this.entries.get(tile);
         if (existing) {
-            // Reversing mid-fade keeps continuity without popping.
-            if (existing.direction !== direction) {
-                existing.direction = direction;
-                existing.progress = Math.max(0, 1 - existing.progress);
-                existing.param[0] = existing.progress;
-                existing.param[1] = direction;
-                this.applyParamToTile(tile, existing.param);
+            if (existing.materials.length === 0) {
+                // Previously held opaque without dither shader — remove and re-init cleanly below.
+                this.entries.delete(tile);
+            } else {
+                // Reversing mid-fade keeps continuity without popping.
+                existing.keepEnabled = keepEnabled;
+                if (existing.direction !== direction) {
+                    existing.direction = direction;
+                    existing.progress = Math.max(0, 1 - existing.progress);
+                    existing.param[0] = existing.progress;
+                    existing.param[1] = direction;
+                    this.applyParamToTile(tile, existing.param);
+                }
+                return;
             }
-            return;
         }
 
         const { materials, meshInstances } = collectTileMaterials(tile);
@@ -253,6 +336,7 @@ export class TileLodFade {
         this.entries.set(tile, {
             progress: 0,
             direction,
+            keepEnabled,
             materials,
             param
         });
