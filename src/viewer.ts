@@ -1464,6 +1464,8 @@ class Viewer {
 
     private lastPublishedDiskCacheMb = -1;
 
+    private lastPublishedRamCacheMb = -1;
+
     private lastPrefetchFocusKey = '';
 
     microphoneController: MicrophoneController;
@@ -10971,6 +10973,10 @@ class Viewer {
             this.lastPublishedDiskCacheMb = 0;
             this.observer.set('xr.diskCacheMb', 0);
         }
+        if (this.lastPublishedRamCacheMb !== 0) {
+            this.lastPublishedRamCacheMb = 0;
+            this.observer.set('xr.ramCacheMb', 0);
+        }
         this.xrTileDebugOverlay?.hideAll();
         if (this.lastPublishedAutoInteriorActive) {
             this.lastPublishedAutoInteriorActive = false;
@@ -12701,8 +12707,13 @@ class Viewer {
         }
         const interior = tilePriority === 'walk' || autoInteriorActive;
         if (this.tileManager && xrActive && !this.orthoCanvas) {
+            if (this.observer.get('xr.ramCacheClear')) {
+                this.observer.set('xr.ramCacheClear', false);
+                this.tileManager.flushRamCache();
+            }
             if (this.observer.get('xr.diskCacheClear')) {
                 this.observer.set('xr.diskCacheClear', false);
+                this.tileManager.flushRamCache();
                 this.tileManager.clearDiskCache().catch(() => {});
             }
             const rawZone = String(this.observer.get('xr.preloadZone') ?? '');
@@ -12743,6 +12754,11 @@ class Viewer {
                 this.lastPublishedDiskCacheMb = diskMb;
                 this.observer.set('xr.diskCacheMb', diskMb);
             }
+            const ramMb = Math.round(this.tileManager.getStats().bytes / 1048576);
+            if (ramMb !== this.lastPublishedRamCacheMb) {
+                this.lastPublishedRamCacheMb = ramMb;
+                this.observer.set('xr.ramCacheMb', ramMb);
+            }
             const zStatus = this.tileManager.getPreloadZoneStatus();
             const statusJson = zStatus.active ?
                 JSON.stringify({
@@ -12754,9 +12770,13 @@ class Viewer {
                     total: zStatus.total,
                     ramDepth: zStatus.ramDepth,
                     ramReady: zStatus.ramReady,
+                    ramInRam: zStatus.ramInRam,
+                    ramOnDisk: zStatus.ramOnDisk,
                     ramTotal: zStatus.ramTotal,
                     diskDepth: zStatus.diskDepth,
                     diskReady: zStatus.diskReady,
+                    diskInRam: zStatus.diskInRam,
+                    diskOnDisk: zStatus.diskOnDisk,
                     diskTotal: zStatus.diskTotal,
                     mb: Math.round(zStatus.bytes / 1048576),
                     budgetMb: Math.round(zStatus.budgetBytes / 1048576),

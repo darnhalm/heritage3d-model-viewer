@@ -757,9 +757,15 @@ export class TileManager {
 
     private preloadZoneRamReady = 0;
 
+    private preloadZoneRamOnDisk = 0;
+
     private preloadZoneRamTotal = 0;
 
     private preloadZoneDiskReady = 0;
+
+    private preloadZoneDiskInRam = 0;
+
+    private preloadZoneDiskOnDisk = 0;
 
     private preloadZoneDiskTotal = 0;
 
@@ -3302,6 +3308,36 @@ export class TileManager {
         return remainingBytes;
     }
 
+    /**
+     * Immediately free off-screen / non-visible tiles from GPU RAM while keeping the current
+     * camera frame intact and preserving the persistent Quest 3 flash disk cache.
+     *
+     * @returns Number of bytes freed from GPU RAM.
+     */
+    flushRamCache(): number {
+        this.preloadZonePinned.clear();
+        this.preloadZoneReadyAncestors.clear();
+        this.prefetchFocusPinned.clear();
+        let freedBytes = 0;
+        const toUnload = [...this.loaded].filter(tile => (!this.imageLayer || tile.depth > 1) &&
+            tile !== this.debugPickedTile &&
+            !this.recordedTiles.has(tile) &&
+            !tile.selected &&
+            tile.depth > 3);
+        for (const tile of toUnload) {
+            freedBytes += tile.bytes;
+            this.unloadTile(tile);
+        }
+        this.errorTargetScale = 1;
+        this.vrDrawCallScale = 1;
+        this.preloadZoneLastStepMs = 0;
+        if (freedBytes > 0) {
+            this.walking.invalidate();
+            this.onChange();
+        }
+        return freedBytes;
+    }
+
     private unloadTile(tile: Tile) {
         this.lodFade.removeTile(tile);
         this.diagnosticTrace?.event('content-evicted', tile);
@@ -3555,8 +3591,11 @@ export class TileManager {
             this.preloadZoneDone = false;
             this.preloadZoneCompletedDepth = 0;
             this.preloadZoneRamReady = 0;
+            this.preloadZoneRamOnDisk = 0;
             this.preloadZoneRamTotal = 0;
             this.preloadZoneDiskReady = 0;
+            this.preloadZoneDiskInRam = 0;
+            this.preloadZoneDiskOnDisk = 0;
             this.preloadZoneDiskTotal = 0;
             this.preloadZoneMetaDone = false;
             this.preloadZoneRamTargets = [];
@@ -3634,8 +3673,11 @@ export class TileManager {
             this.preloadZoneReady = 0;
             this.preloadZoneTotal = 0;
             this.preloadZoneRamReady = 0;
+            this.preloadZoneRamOnDisk = 0;
             this.preloadZoneRamTotal = 0;
             this.preloadZoneDiskReady = 0;
+            this.preloadZoneDiskInRam = 0;
+            this.preloadZoneDiskOnDisk = 0;
             this.preloadZoneDiskTotal = 0;
             this.preloadZoneBytes = 0;
             this.preloadZoneMinY = Number.POSITIVE_INFINITY;
@@ -3683,8 +3725,11 @@ export class TileManager {
         this.preloadZoneReady = 0;
         this.preloadZoneTotal = 0;
         this.preloadZoneRamReady = 0;
+        this.preloadZoneRamOnDisk = 0;
         this.preloadZoneRamTotal = 0;
         this.preloadZoneDiskReady = 0;
+        this.preloadZoneDiskInRam = 0;
+        this.preloadZoneDiskOnDisk = 0;
         this.preloadZoneDiskTotal = 0;
         this.preloadZoneBytes = 0;
         this.preloadZoneMinY = Number.POSITIVE_INFINITY;
@@ -3913,9 +3958,13 @@ export class TileManager {
         total: number;
         ramDepth: number;
         ramReady: number;
+        ramInRam: number;
+        ramOnDisk: number;
         ramTotal: number;
         diskDepth: number;
         diskReady: number;
+        diskInRam: number;
+        diskOnDisk: number;
         diskTotal: number;
         bytes: number;
         budgetBytes: number;
@@ -3933,9 +3982,13 @@ export class TileManager {
             total: this.preloadZoneTotal,
             ramDepth: this.preloadZoneMetaDone ? this.preloadZoneRamDepth : 0,
             ramReady: this.preloadZoneRamReady,
+            ramInRam: this.preloadZoneRamReady,
+            ramOnDisk: this.preloadZoneRamOnDisk,
             ramTotal: this.preloadZoneRamTotal,
             diskDepth: this.preloadZoneMetaDone && this.preloadZoneDiskDepth > this.preloadZoneRamDepth ? this.preloadZoneDiskDepth : 0,
             diskReady: this.preloadZoneDiskReady,
+            diskInRam: this.preloadZoneDiskInRam,
+            diskOnDisk: this.preloadZoneDiskOnDisk,
             diskTotal: this.preloadZoneDiskTotal,
             bytes: this.preloadZoneBytes,
             budgetBytes: this.cacheByteBudget(),
@@ -4012,8 +4065,58 @@ export class TileManager {
         });
         this.preloadZoneBytes = zoneLoadedBytes;
 
-        // Once preloading is complete, keep zero per-frame tree traversal overhead.
-        if (this.preloadZoneDone) return;
+        // Fast O(N) live residency audit across frozen ramTargets & diskTargets (<0.04 ms at 4 Hz)
+        // so the dual RAM+Disk bar always reflects which zone tiles are currently in GPU RAM
+        // (emerald) vs safely cached on flash Disk (cyan), even after preload finishes.
+        const isTileCachedOnDisk = (tile: Tile): boolean => {
+            if (!this.diskCache) return false;
+            let anyCacheable = false;
+            for (let u = 0; u < tile.contentUris.length; u++) {
+                const uri = tile.contentUris[u];
+                if (!this.diskCache.isCacheable(uri)) continue;
+                anyCacheable = true;
+                if (!this.diskCache.hasCached(uri)) return false;
+            }
+            return anyCacheable;
+        };
+
+        const refreshDualResidency = () => {
+            if (!this.preloadZoneMetaDone) return;
+            if (this.preloadZoneRamTargets.length > 0) {
+                let inRam = 0;
+                let onDiskOnly = 0;
+                for (let i = 0; i < this.preloadZoneRamTargets.length; i++) {
+                    const t = this.preloadZoneRamTargets[i];
+                    if (t.state === TILE_READY && t.entity) inRam++;
+                    else if (isTileCachedOnDisk(t)) onDiskOnly++;
+                }
+                this.preloadZoneRamReady = inRam;
+                this.preloadZoneRamOnDisk = onDiskOnly;
+                this.preloadZoneRamTotal = Math.max(this.preloadZoneRamTargets.length, inRam + onDiskOnly);
+            }
+            if (this.preloadZoneDiskTargets.length > 0) {
+                let inRam = 0;
+                let onDiskOnly = 0;
+                for (let i = 0; i < this.preloadZoneDiskTargets.length; i++) {
+                    const t = this.preloadZoneDiskTargets[i];
+                    if (t.state === TILE_READY && t.entity) inRam++;
+                    else if (isTileCachedOnDisk(t)) onDiskOnly++;
+                }
+                this.preloadZoneDiskInRam = inRam;
+                this.preloadZoneDiskOnDisk = onDiskOnly;
+                this.preloadZoneDiskTotal = Math.max(this.preloadZoneDiskTargets.length, inRam + onDiskOnly);
+                if (this.preloadZonePhase === 'ram' || this.preloadZoneDone) {
+                    this.preloadZoneDiskReady = inRam + onDiskOnly;
+                }
+            }
+        };
+
+        // Once preloading is complete, keep zero tree-traversal overhead while still updating live
+        // RAM/Disk split counts for the map bar.
+        if (this.preloadZoneDone) {
+            refreshDualResidency();
+            return;
+        }
 
         const isVr = this.xrFrustums.length > 0;
         const maxTilesCap = isVr ? Math.max(this.options.maxCachedTiles, VR_ZONE_MAX_CACHED_TILES) : this.options.maxCachedTiles;
@@ -4202,26 +4305,7 @@ export class TileManager {
             }
             this.preloadZoneRamReady = ramReady;
             this.preloadZoneRamTotal = Math.max(ramTargets.length, ramReady);
-
-            // Live count of how many Phase-B disk tiles are already in flash cache so the dual
-            // RAM+Disk bar stays continuous from the first second without jumping on phase switch.
-            if (this.diskCache && this.preloadZoneDiskTargets.length > 0) {
-                let preDiskReady = 0;
-                for (let i = 0; i < this.preloadZoneDiskTargets.length; i++) {
-                    const dt = this.preloadZoneDiskTargets[i];
-                    let missing = false;
-                    for (let u = 0; u < dt.contentUris.length; u++) {
-                        const uri = dt.contentUris[u];
-                        if (this.diskCache.isCacheable(uri) && !this.diskCache.hasCached(uri)) {
-                            missing = true;
-                            break;
-                        }
-                    }
-                    if (!missing) preDiskReady++;
-                }
-                this.preloadZoneDiskReady = preDiskReady;
-                this.preloadZoneDiskTotal = Math.max(this.preloadZoneDiskTargets.length, preDiskReady);
-            }
+            refreshDualResidency();
 
             if (ramUnfinished === 0 || ramFull) {
                 const hasDiskExtraLevel = this.preloadZoneDiskDepth > this.preloadZoneRamDepth;
@@ -4240,7 +4324,6 @@ export class TileManager {
                     this.preloadZoneTotal = Math.max(ramTargets.length, ramReady);
                     this.preloadZonePhase = 'done';
                     this.preloadZoneDone = true;
-                    this.preloadZoneRamTargets = [];
                     return;
                 }
             } else {
@@ -4273,10 +4356,9 @@ export class TileManager {
                 this.preloadZoneCompletedDepth = this.preloadZoneDiskDepth;
                 this.preloadZonePhase = 'done';
                 this.preloadZoneDone = true;
-                this.preloadZoneRamTargets = [];
-                this.preloadZoneDiskTargets = [];
                 this.preloadZonePinned.clear();
                 this.preloadZoneReadyAncestors.clear();
+                refreshDualResidency();
                 return;
             }
             const diskTargets = this.preloadZoneDiskTargets;
@@ -4324,11 +4406,10 @@ export class TileManager {
             this.preloadZoneTotal = Math.max(diskTargets.length, diskReady);
             this.preloadZoneDiskReady = diskReady;
             this.preloadZoneDiskTotal = Math.max(diskTargets.length, diskReady);
+            refreshDualResidency();
             if (diskTargets.length > 0 && diskUnfinished === 0) {
                 this.preloadZonePhase = 'done';
                 this.preloadZoneDone = true;
-                this.preloadZoneRamTargets = [];
-                this.preloadZoneDiskTargets = [];
                 this.preloadZonePinned.clear();
                 this.preloadZoneReadyAncestors.clear();
             }

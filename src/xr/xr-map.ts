@@ -2260,7 +2260,16 @@ export class XrLookDownMap {
         ctx.fillStyle = disabled ? '#5d606c' : PCUI_TEXT_PRIMARY;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(label, x + w * 0.5, y + h * 0.5 + 1);
+        if (label.includes('\n')) {
+            const lines = label.split('\n');
+            const lineH = Math.round(fontSize * 1.22);
+            const startY = y + h * 0.5 - ((lines.length - 1) * lineH) * 0.5 + 0.5;
+            for (let i = 0; i < lines.length; i++) {
+                ctx.fillText(lines[i], x + w * 0.5, startY + i * lineH);
+            }
+        } else {
+            ctx.fillText(label, x + w * 0.5, y + h * 0.5 + 1);
+        }
 
         if (!disabled) {
             this.buttonHitboxes.push({ id, x, y, w, h, onClick });
@@ -2986,24 +2995,27 @@ export class XrLookDownMap {
                 }
             );
         } else if (this.activeZone) {
-            const isoW = 136;
-            const unloadW = 128;
-            const statusW = row2W - isoW - unloadW - 20;
+            const isoW = 116;
+            const freeRamW = 134;
+            const clearDiskW = 132;
+            const gap = 8;
+            const statusW = row2W - isoW - freeRamW - clearDiskW - gap * 3;
             let done = false;
             let phase: 'ram' | 'disk' | 'done' = 'ram';
             let depth = 0;
             let ready = 0;
             let total = 0;
             let ramDepth = 0;
-            let ramReady = 0;
+            let ramInRam = 0;
+            let ramOnDisk = 0;
             let ramTotal = 0;
             let diskDepth = 0;
-            let diskReady = 0;
+            let diskInRam = 0;
+            let diskOnDisk = 0;
             let diskTotal = 0;
             let mb = 0;
             let budgetMb = 384;
             let zDiskMb = Number(this.observer.get('xr.diskCacheMb')) || 0;
-            let zDiskBudgetMb = 2048;
             try {
                 const rawStatus = this.observer.get('xr.preloadZoneStatus');
                 if (typeof rawStatus === 'string' && rawStatus) {
@@ -3015,14 +3027,17 @@ export class XrLookDownMap {
                         total?: number;
                         ramDepth?: number;
                         ramReady?: number;
+                        ramInRam?: number;
+                        ramOnDisk?: number;
                         ramTotal?: number;
                         diskDepth?: number;
                         diskReady?: number;
+                        diskInRam?: number;
+                        diskOnDisk?: number;
                         diskTotal?: number;
                         mb?: number;
                         budgetMb?: number;
                         diskMb?: number;
-                        diskBudgetMb?: number;
                     };
                     done = Boolean(parsed.done);
                     phase = parsed.phase === 'disk' || parsed.phase === 'done' ? parsed.phase : 'ram';
@@ -3030,15 +3045,16 @@ export class XrLookDownMap {
                     ready = Number(parsed.ready) || 0;
                     total = Number(parsed.total) || 0;
                     ramDepth = Number(parsed.ramDepth) || 0;
-                    ramReady = Number(parsed.ramReady) || 0;
+                    ramInRam = Number(parsed.ramInRam ?? parsed.ramReady) || 0;
+                    ramOnDisk = Number(parsed.ramOnDisk) || 0;
                     ramTotal = Number(parsed.ramTotal) || 0;
                     diskDepth = Number(parsed.diskDepth) || 0;
-                    diskReady = Number(parsed.diskReady) || 0;
+                    diskInRam = Number(parsed.diskInRam) || 0;
+                    diskOnDisk = Number(parsed.diskOnDisk ?? parsed.diskReady) || 0;
                     diskTotal = Number(parsed.diskTotal) || 0;
                     mb = Number(parsed.mb) || 0;
                     budgetMb = Number(parsed.budgetMb) || 384;
                     if (typeof parsed.diskMb === 'number') zDiskMb = parsed.diskMb;
-                    if (typeof parsed.diskBudgetMb === 'number' && parsed.diskBudgetMb > 0) zDiskBudgetMb = parsed.diskBudgetMb;
                 }
             } catch {
                 // Ignore malformed status payload.
@@ -3049,125 +3065,155 @@ export class XrLookDownMap {
                 `${zDiskMb} ${xrText(lang, 'МБ', 'MB', 'MB')}`;
             const showDualTracks = diskDepth > 0 && diskTotal > 0;
 
+            // Unified color language across all VR meters:
+            // Emerald = resident in GPU RAM right now; Cyan = stored on Quest 3 Disk (ready in ~20 ms).
+            const drawSplitTrack = (
+                y: number,
+                h: number,
+                radius: number,
+                inRamCount: number,
+                onDiskCount: number,
+                totalCount: number,
+                borderCss: string,
+                leftLabel: string,
+                rightLabel: string,
+                leftColor: string,
+                rightColor: string,
+                fontSize: number
+            ) => {
+                drawRoundedRect(ctx, 20, y, statusW, h, radius);
+                ctx.fillStyle = '#1b2028';
+                ctx.fill();
+
+                if (totalCount > 0 && (inRamCount > 0 || onDiskCount > 0)) {
+                    const ramFrac = Math.min(1, inRamCount / totalCount);
+                    const diskFrac = Math.min(1 - ramFrac, onDiskCount / totalCount);
+                    const ramW = statusW * ramFrac;
+                    const diskW = statusW * diskFrac;
+                    ctx.save();
+                    drawRoundedRect(ctx, 20, y, statusW, h, radius);
+                    ctx.clip();
+                    if (ramW > 0.5) {
+                        ctx.fillStyle = 'rgba(34, 197, 94, 0.44)';
+                        ctx.fillRect(20, y, ramW, h);
+                    }
+                    if (diskW > 0.5) {
+                        ctx.fillStyle = 'rgba(56, 189, 248, 0.36)';
+                        ctx.fillRect(20 + ramW, y, diskW, h);
+                    }
+                    if (ramW > 1 && diskW > 1) {
+                        ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+                        ctx.fillRect(20 + ramW - 0.75, y, 1.5, h);
+                    }
+                    ctx.restore();
+                }
+
+                drawRoundedRect(ctx, 20, y, statusW, h, radius);
+                ctx.lineWidth = 1.6;
+                ctx.strokeStyle = borderCss;
+                ctx.stroke();
+
+                ctx.font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+                ctx.textBaseline = 'middle';
+                const midY = y + h * 0.5 + 0.5;
+                ctx.textAlign = 'left';
+                ctx.fillStyle = leftColor;
+                ctx.fillText(leftLabel, 28, midY);
+                ctx.textAlign = 'right';
+                ctx.fillStyle = rightColor;
+                ctx.fillText(rightLabel, 20 + statusW - 8, midY);
+            };
+
             if (showDualTracks) {
-                // Dual stacked progress tracks:
-                // Top (emerald) = RAM fast working cover (e.g. L11), matching LOD strip ОЗУ color.
-                // Bottom (cyan) = Disk full-detail cache (e.g. L12), matching LOD strip Диск color.
                 const trackGap = 4;
                 const trackH = (row2H - trackGap) * 0.5;
-                const ramDone = done || phase === 'disk' || (ramTotal > 0 && ramReady >= ramTotal);
-                const ramPct = ramDone ? 100 : (ramTotal > 0 ? Math.min(99, Math.round((ramReady / ramTotal) * 100)) : 0);
-                const diskDone = done || (diskTotal > 0 && diskReady >= diskTotal);
-                const diskPct = diskDone ? 100 : (diskTotal > 0 ? Math.min(99, Math.round((diskReady / diskTotal) * 100)) : 0);
+                const ramCovered = Math.min(ramTotal, ramInRam + ramOnDisk);
+                const ramDone = done || phase === 'disk' || (ramTotal > 0 && ramCovered >= ramTotal);
+                const diskCovered = Math.min(diskTotal, diskInRam + diskOnDisk);
+                const diskDone = done || (diskTotal > 0 && diskCovered >= diskTotal);
+                const diskWaiting = phase === 'ram' && !done;
 
-                const drawTrack = (
-                    y: number,
-                    pctVal: number,
-                    fillCss: string,
-                    borderCss: string,
-                    leftLabel: string,
-                    rightLabel: string,
-                    leftColor: string,
-                    rightColor: string
-                ) => {
-                    drawRoundedRect(ctx, 20, y, statusW, trackH, 7);
-                    ctx.fillStyle = '#1b2028';
-                    ctx.fill();
-                    if (pctVal > 0) {
-                        ctx.save();
-                        drawRoundedRect(ctx, 20, y, statusW, trackH, 7);
-                        ctx.clip();
-                        ctx.fillStyle = fillCss;
-                        ctx.fillRect(20, y, (statusW * pctVal) / 100, trackH);
-                        ctx.restore();
-                    }
-                    drawRoundedRect(ctx, 20, y, statusW, trackH, 7);
-                    ctx.lineWidth = 1.6;
-                    ctx.strokeStyle = borderCss;
-                    ctx.stroke();
-
-                    ctx.font = '700 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-                    ctx.textBaseline = 'middle';
-                    const midY = y + trackH * 0.5 + 0.5;
-                    ctx.textAlign = 'left';
-                    ctx.fillStyle = leftColor;
-                    ctx.fillText(leftLabel, 30, midY);
-                    ctx.textAlign = 'right';
-                    ctx.fillStyle = rightColor;
-                    ctx.fillText(rightLabel, 20 + statusW - 10, midY);
-                };
-
-                const ramLeft = xrText(
-                    lang,
-                    `ОЗУ · L${ramDepth}${ramDone ? ' · готово' : ` · ${ramPct}%`}`,
-                    `RAM · L${ramDepth}${ramDone ? ' · ready' : ` · ${ramPct}%`}`,
-                    `内存 · L${ramDepth}${ramDone ? ' · 就绪' : ` · ${ramPct}%`}`
-                );
-                const ramRight = `${ramReady}/${ramTotal} · ${mb} ${xrText(lang, 'МБ', 'MB', 'MB')}`;
-                drawTrack(
+                const ramLeft = ramOnDisk > 0 ?
+                    xrText(lang, `L${ramDepth} · ОЗУ ${ramInRam} · Диск ${ramOnDisk}`, `L${ramDepth} · RAM ${ramInRam} · Disk ${ramOnDisk}`, `L${ramDepth} · 内存 ${ramInRam} · 磁盘 ${ramOnDisk}`) :
+                    xrText(lang, `L${ramDepth} · ОЗУ ${ramInRam}/${ramTotal}`, `L${ramDepth} · RAM ${ramInRam}/${ramTotal}`, `L${ramDepth} · 内存 ${ramInRam}/${ramTotal}`);
+                const ramRight = `${mb} ${xrText(lang, 'МБ', 'MB', 'MB')}`;
+                drawSplitTrack(
                     row2Top,
-                    ramPct,
-                    ramDone ? 'rgba(34, 197, 94, 0.34)' : 'rgba(52, 211, 153, 0.32)',
+                    trackH,
+                    7,
+                    ramInRam,
+                    ramOnDisk,
+                    ramTotal,
                     ramDone ? '#22c55e' : '#34d399',
                     ramLeft,
                     ramRight,
                     '#d1fae5',
-                    PCUI_TEXT_PRIMARY
+                    PCUI_TEXT_PRIMARY,
+                    12
                 );
 
-                const diskWaiting = phase === 'ram' && !done;
-                const diskLeft = xrText(
-                    lang,
-                    `Диск · L${diskDepth}${diskDone ? ' · готово' : (diskWaiting ? ' · ждёт ОЗУ' : ` · ${diskPct}%`)}`,
-                    `Disk · L${diskDepth}${diskDone ? ' · ready' : (diskWaiting ? ' · queued' : ` · ${diskPct}%`)}`,
-                    `磁盘 · L${diskDepth}${diskDone ? ' · 就绪' : (diskWaiting ? ' · 等待内存' : ` · ${diskPct}%`)}`
-                );
-                const diskRight = `${diskReady}/${diskTotal} · ${diskStr}/${zDiskBudgetMb >= 1000 ? `${(zDiskBudgetMb / 1024).toFixed(1)} ${xrText(lang, 'ГБ', 'GB', 'GB')}` : `${zDiskBudgetMb} ${xrText(lang, 'МБ', 'MB', 'MB')}`}`;
-                drawTrack(
+                const diskLeft = diskInRam > 0 ?
+                    xrText(lang, `L${diskDepth} · ОЗУ ${diskInRam} · Диск ${diskOnDisk}`, `L${diskDepth} · RAM ${diskInRam} · Disk ${diskOnDisk}`, `L${diskDepth} · 内存 ${diskInRam} · 磁盘 ${diskOnDisk}`) :
+                    (diskWaiting ?
+                        xrText(lang, `L${diskDepth} · Диск ${diskOnDisk}/${diskTotal} · ждёт`, `L${diskDepth} · Disk ${diskOnDisk}/${diskTotal} · wait`, `L${diskDepth} · 磁盘 ${diskOnDisk}/${diskTotal} · 等待`) :
+                        xrText(lang, `L${diskDepth} · Диск ${diskOnDisk}/${diskTotal}`, `L${diskDepth} · Disk ${diskOnDisk}/${diskTotal}`, `L${diskDepth} · 磁盘 ${diskOnDisk}/${diskTotal}`));
+                const diskRight = `${diskCovered}/${diskTotal} · ${diskStr}`;
+                drawSplitTrack(
                     row2Top + trackH + trackGap,
-                    diskPct,
-                    diskDone ? 'rgba(14, 165, 233, 0.38)' : (diskWaiting ? 'rgba(56, 189, 248, 0.16)' : 'rgba(56, 189, 248, 0.36)'),
+                    trackH,
+                    7,
+                    diskInRam,
+                    diskOnDisk,
+                    diskTotal,
                     diskDone ? '#38bdf8' : (diskWaiting ? '#334155' : '#38bdf8'),
                     diskLeft,
                     diskRight,
-                    diskWaiting ? '#94a3b8' : '#e0f2fe',
-                    diskWaiting ? '#94a3b8' : PCUI_TEXT_PRIMARY
+                    diskWaiting && diskCovered === 0 ? '#94a3b8' : '#e0f2fe',
+                    diskWaiting && diskCovered === 0 ? '#94a3b8' : PCUI_TEXT_PRIMARY,
+                    12
                 );
             } else {
-                const effReady = ramTotal > 0 ? ramReady : ready;
+                const effInRam = ramTotal > 0 ? ramInRam : ready;
+                const effOnDisk = ramTotal > 0 ? ramOnDisk : 0;
                 const effTotal = ramTotal > 0 ? ramTotal : total;
                 const effDepth = ramDepth > 0 ? ramDepth : depth;
-                const pct = done ? 100 : (effTotal > 0 ? Math.min(99, Math.round((effReady / effTotal) * 100)) : 0);
-                drawRoundedRect(ctx, 20, row2Top, statusW, row2H, 10);
-                ctx.fillStyle = '#1e242c';
-                ctx.fill();
-                if (pct > 0) {
-                    ctx.save();
-                    drawRoundedRect(ctx, 20, row2Top, statusW, row2H, 10);
-                    ctx.clip();
-                    ctx.fillStyle = done ? 'rgba(34, 197, 94, 0.36)' : 'rgba(52, 211, 153, 0.32)';
-                    ctx.fillRect(20, row2Top, (statusW * pct) / 100, row2H);
-                    ctx.restore();
+                if (effDepth === 0) {
+                    drawSplitTrack(
+                        row2Top,
+                        row2H,
+                        10,
+                        0,
+                        0,
+                        0,
+                        '#34d399',
+                        xrText(lang, 'Оценка области…', 'Scanning zone…', '正在扫描区域…'),
+                        `${mb}/${budgetMb} ${xrText(lang, 'МБ', 'MB', 'MB')}`,
+                        PCUI_TEXT_PRIMARY,
+                        '#94a3b8',
+                        13
+                    );
+                } else {
+                    const leftTxt = effOnDisk > 0 ?
+                        xrText(lang, `L${effDepth} · ОЗУ ${effInRam} · Диск ${effOnDisk}`, `L${effDepth} · RAM ${effInRam} · Disk ${effOnDisk}`, `L${effDepth} · 内存 ${effInRam} · 磁盘 ${effOnDisk}`) :
+                        xrText(lang, `L${effDepth} · ОЗУ ${effInRam}/${effTotal}`, `L${effDepth} · RAM ${effInRam}/${effTotal}`, `L${effDepth} · 内存 ${effInRam}/${effTotal}`);
+                    drawSplitTrack(
+                        row2Top,
+                        row2H,
+                        10,
+                        effInRam,
+                        effOnDisk,
+                        effTotal,
+                        done ? '#22c55e' : '#34d399',
+                        leftTxt,
+                        `${mb}/${budgetMb} ${xrText(lang, 'МБ', 'MB', 'MB')}`,
+                        '#d1fae5',
+                        PCUI_TEXT_PRIMARY,
+                        13
+                    );
                 }
-                drawRoundedRect(ctx, 20, row2Top, statusW, row2H, 10);
-                ctx.lineWidth = 2;
-                ctx.strokeStyle = done ? '#22c55e' : '#34d399';
-                ctx.stroke();
-
-                const depthTag = effDepth > 0 ? ` · L${effDepth}` : '';
-                const statusText = done ?
-                    xrText(lang, `ОЗУ готово${depthTag} · ${mb}/${budgetMb} МБ`, `RAM ready${depthTag} · ${mb}/${budgetMb} MB`, `内存就绪${depthTag} · ${mb}/${budgetMb} MB`) :
-                    (effDepth === 0 ?
-                        xrText(lang, 'Оценка области…', 'Scanning zone…', '正在扫描区域…') :
-                        xrText(lang, `ОЗУ ${pct}%${depthTag} · ${effReady}/${effTotal} · ${mb} МБ`, `RAM ${pct}%${depthTag} · ${effReady}/${effTotal} · ${mb} MB`, `内存 ${pct}%${depthTag} · ${effReady}/${effTotal} · ${mb} MB`));
-                ctx.font = '700 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-                ctx.fillStyle = PCUI_TEXT_PRIMARY;
-                ctx.textAlign = 'center';
-                ctx.textBaseline = 'middle';
-                ctx.fillText(statusText, 20 + statusW * 0.5, row2Top + row2H * 0.5 + 1);
             }
 
-            const isoX = 20 + statusW + 10;
+            const isoX = 20 + statusW + gap;
             this.drawMapButton(
                 ctx,
                 'zone-isolate',
@@ -3178,7 +3224,7 @@ export class XrLookDownMap {
                 xrText(lang, 'Изолировать', 'Isolate', '隔离区域'),
                 this.zoneIsolate,
                 '#0284c7',
-                14,
+                13,
                 () => {
                     this.zoneIsolate = !this.zoneIsolate;
                     this.observer.set('xr.preloadZoneIsolate', this.zoneIsolate);
@@ -3186,31 +3232,58 @@ export class XrLookDownMap {
                 }
             );
 
+            const freeRamX = isoX + isoW + gap;
             this.drawMapButton(
                 ctx,
-                'zone-clear',
-                isoX + isoW + 10,
+                'zone-free-ram',
+                freeRamX,
                 row2Top,
-                unloadW,
+                freeRamW,
                 row2H,
-                xrText(lang, 'Выгрузить', 'Unload', '卸载'),
+                xrText(lang, 'Освободить\nОЗУ', 'Free\nRAM', '释放\n内存'),
+                false,
+                '#22c55e',
+                13,
+                () => {
+                    this.clearPreloadZone();
+                    this.observer.set('xr.ramCacheClear', true);
+                    this.forceRedraw = true;
+                }
+            );
+
+            const clearDiskX = freeRamX + freeRamW + gap;
+            this.drawMapButton(
+                ctx,
+                'zone-clear-disk-active',
+                clearDiskX,
+                row2Top,
+                clearDiskW,
+                row2H,
+                xrText(lang, 'Очистить\nдиск', 'Clear\nDisk', '清除\n磁盘'),
                 false,
                 accent,
-                14,
-                () => this.clearPreloadZone()
+                13,
+                () => {
+                    this.clearPreloadZone();
+                    this.observer.set('xr.diskCacheClear', true);
+                    this.forceRedraw = true;
+                }
             );
         } else {
             const diskMb = Number(this.observer.get('xr.diskCacheMb')) || 0;
+            const ramMb = Number(this.observer.get('xr.ramCacheMb')) || 0;
             const diskStr = diskMb >= 1000 ?
                 `${(diskMb / 1024).toFixed(1)} ${xrText(lang, 'ГБ', 'GB', 'GB')}` :
                 `${diskMb} ${xrText(lang, 'МБ', 'MB', 'MB')}`;
-            const halfW = (row2W - 10) * 0.5;
+            const selectW = 380;
+            const freeRamW = 220;
+            const clearDiskW = row2W - selectW - freeRamW - 20;
             this.drawMapButton(
                 ctx,
                 'zone-select',
                 20,
                 row2Top,
-                halfW,
+                selectW,
                 row2H,
                 xrText(lang, 'Загрузить область', 'Load Zone', '加载区域'),
                 false,
@@ -3227,17 +3300,36 @@ export class XrLookDownMap {
             );
             this.drawMapButton(
                 ctx,
-                'zone-clear-disk',
-                20 + halfW + 10,
+                'zone-free-ram-idle',
+                20 + selectW + 10,
                 row2Top,
-                halfW,
+                freeRamW,
+                row2H,
+                ramMb > 0 ?
+                    xrText(lang, `Освободить ОЗУ\n(${ramMb} МБ)`, `Free RAM\n(${ramMb} MB)`, `释放内存\n(${ramMb} MB)`) :
+                    xrText(lang, 'ОЗУ свободно', 'RAM Free', '内存空闲'),
+                false,
+                '#22c55e',
+                14,
+                () => {
+                    this.observer.set('xr.ramCacheClear', true);
+                    this.forceRedraw = true;
+                },
+                ramMb <= 5
+            );
+            this.drawMapButton(
+                ctx,
+                'zone-clear-disk',
+                20 + selectW + 10 + freeRamW + 10,
+                row2Top,
+                clearDiskW,
                 row2H,
                 diskMb > 0 ?
-                    xrText(lang, `Очистить кеш (${diskStr})`, `Clear Cache (${diskStr})`, `清除缓存 (${diskStr})`) :
-                    xrText(lang, 'Кеш пуст', 'Cache Empty', '缓存为空'),
+                    xrText(lang, `Очистить диск\n(${diskStr})`, `Clear Disk\n(${diskStr})`, `清除磁盘\n(${diskStr})`) :
+                    xrText(lang, 'Диск пуст', 'Disk Empty', '磁盘为空'),
                 false,
                 accent,
-                15,
+                14,
                 () => {
                     this.clearPreloadZone();
                     this.observer.set('xr.diskCacheClear', true);
