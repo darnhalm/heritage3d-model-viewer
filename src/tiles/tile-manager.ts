@@ -4174,7 +4174,10 @@ export class TileManager {
         // Pass 1 (runs ONLY until external metadata finishes expanding, ~1-2 s total):
         // Expand external .json / implicit .subtree up to depth 12, then freeze the RAM & Disk plan.
         if (!this.preloadZoneMetaDone) {
-            const maxNewMeta = this.queue.pending < 48 ? (eyesBusy ? 3 : 10) : 0;
+            // Never starve tiny 2-10 KB metadata JSONs behind a busy GLB queue (`pending >= 48`):
+            // give them top priority so "Scanning zone…" always finishes in 1-2 s.
+            const maxPending = this.effectiveMaxPendingRequests();
+            const maxNewMeta = this.queue.pending < Math.max(48, maxPending - 2) ? (eyesBusy ? 6 : 12) : 4;
             let issuedMeta = 0;
             let metaPending = 0;
             let maxTreeDepth = 0;
@@ -4196,7 +4199,7 @@ export class TileManager {
                     if (tile.state === TILE_FAILED) return;
                     metaPending++;
                     if (tile.state === TILE_UNLOADED && issuedMeta < maxNewMeta) {
-                        tile.error = Math.max(tile.error, 20);
+                        tile.error = Math.max(tile.error, 200);
                         this.requestExternalTileset(tile);
                         this.preloadZonePinned.add(tile);
                         issuedMeta++;

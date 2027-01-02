@@ -3058,9 +3058,7 @@ export class XrLookDownMap {
             let diskOnDisk = 0;
             let diskTotal = 0;
             let mb = 0;
-            let budgetMb = 384;
             let zDiskMb = idleDiskMb;
-            let zDiskBudgetMb = 2048;
             try {
                 const rawStatus = this.observer.get('xr.preloadZoneStatus');
                 if (typeof rawStatus === 'string' && rawStatus) {
@@ -3081,9 +3079,7 @@ export class XrLookDownMap {
                         diskOnDisk?: number;
                         diskTotal?: number;
                         mb?: number;
-                        budgetMb?: number;
                         diskMb?: number;
-                        diskBudgetMb?: number;
                     };
                     done = Boolean(parsed.done);
                     phase = parsed.phase === 'disk' || parsed.phase === 'done' ? parsed.phase : 'ram';
@@ -3099,16 +3095,13 @@ export class XrLookDownMap {
                     diskOnDisk = Number(parsed.diskOnDisk ?? parsed.diskReady) || 0;
                     diskTotal = Number(parsed.diskTotal) || 0;
                     mb = Number(parsed.mb) || 0;
-                    budgetMb = Number(parsed.budgetMb) || 384;
                     if (typeof parsed.diskMb === 'number') zDiskMb = parsed.diskMb;
-                    if (typeof parsed.diskBudgetMb === 'number' && parsed.diskBudgetMb > 0) zDiskBudgetMb = parsed.diskBudgetMb;
                 }
             } catch {
                 // Ignore malformed status payload.
             }
 
             const diskStr = formatMb(zDiskMb);
-            const diskBudgetStr = formatMb(zDiskBudgetMb);
             const showDualTracks = diskDepth > 0 && diskTotal > 0;
 
             // Unified color language across all VR meters:
@@ -3182,11 +3175,11 @@ export class XrLookDownMap {
 
                 const ramLeft = xrText(
                     lang,
-                    `ОЗУ · L${ramDepth}${ramDone ? ' · готово' : ` · ${ramPct}%`}`,
-                    `RAM · L${ramDepth}${ramDone ? ' · ready' : ` · ${ramPct}%`}`,
-                    `内存 · L${ramDepth}${ramDone ? ' · 就绪' : ` · ${ramPct}%`}`
+                    `L${ramDepth}${ramDone ? ' · готово' : ` · ${ramPct}%`}`,
+                    `L${ramDepth}${ramDone ? ' · ready' : ` · ${ramPct}%`}`,
+                    `L${ramDepth}${ramDone ? ' · 就绪' : ` · ${ramPct}%`}`
                 );
-                const ramRight = `${mb} / ${budgetMb} ${xrText(lang, 'МБ', 'MB', 'MB')}`;
+                const ramRight = xrText(lang, `ОЗУ ${mb} МБ`, `RAM ${mb} MB`, `内存 ${mb} MB`);
                 drawSplitTrack(
                     row2Top,
                     trackH,
@@ -3204,11 +3197,11 @@ export class XrLookDownMap {
 
                 const diskLeft = xrText(
                     lang,
-                    `Диск · L${diskDepth}${diskDone ? ' · готово' : ` · ${diskPct}%`}`,
-                    `Disk · L${diskDepth}${diskDone ? ' · ready' : ` · ${diskPct}%`}`,
-                    `磁盘 · L${diskDepth}${diskDone ? ' · 就绪' : ` · ${diskPct}%`}`
+                    `L${diskDepth}${diskDone ? ' · готово' : ` · ${diskPct}%`}`,
+                    `L${diskDepth}${diskDone ? ' · ready' : ` · ${diskPct}%`}`,
+                    `L${diskDepth}${diskDone ? ' · 就绪' : ` · ${diskPct}%`}`
                 );
-                const diskRight = `${diskStr} / ${diskBudgetStr}`;
+                const diskRight = xrText(lang, `Диск ${diskStr}`, `Disk ${diskStr}`, `磁盘 ${diskStr}`);
                 drawSplitTrack(
                     row2Top + trackH + trackGap,
                     trackH,
@@ -3239,7 +3232,7 @@ export class XrLookDownMap {
                         0,
                         '#34d399',
                         xrText(lang, 'Оценка области…', 'Scanning zone…', '正在扫描区域…'),
-                        `${mb} / ${budgetMb} ${xrText(lang, 'МБ', 'MB', 'MB')}`,
+                        xrText(lang, `ОЗУ ${mb} МБ`, `RAM ${mb} MB`, `内存 ${mb} MB`),
                         PCUI_TEXT_PRIMARY,
                         '#94a3b8',
                         14
@@ -3247,9 +3240,9 @@ export class XrLookDownMap {
                 } else {
                     const leftTxt = xrText(
                         lang,
-                        `ОЗУ · L${effDepth}${done ? ' · готово' : ` · ${effPct}%`}`,
-                        `RAM · L${effDepth}${done ? ' · ready' : ` · ${effPct}%`}`,
-                        `内存 · L${effDepth}${done ? ' · 就绪' : ` · ${effPct}%`}`
+                        `L${effDepth}${done ? ' · готово' : ` · ${effPct}%`}`,
+                        `L${effDepth}${done ? ' · ready' : ` · ${effPct}%`}`,
+                        `L${effDepth}${done ? ' · 就绪' : ` · ${effPct}%`}`
                     );
                     drawSplitTrack(
                         row2Top,
@@ -3260,7 +3253,7 @@ export class XrLookDownMap {
                         effTotal,
                         done ? '#22c55e' : '#34d399',
                         leftTxt,
-                        `${mb} / ${budgetMb} ${xrText(lang, 'МБ', 'MB', 'MB')}`,
+                        xrText(lang, `ОЗУ ${mb} МБ`, `RAM ${mb} MB`, `内存 ${mb} MB`),
                         '#d1fae5',
                         PCUI_TEXT_PRIMARY,
                         14
