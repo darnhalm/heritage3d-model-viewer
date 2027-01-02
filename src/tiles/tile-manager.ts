@@ -4633,8 +4633,8 @@ export class TileManager {
             const hasContent = tile.contentUris.length > 0 && tile.depth >= this.minimumRenderableDepth;
 
             // Even if tile already satisfies targetError, descend for free into already-ready finer
-            // leaves in RAM (e.g. L11 inside a preloaded zone) so the zoomed map is ultra-sharp.
-            const allKidsReadyInRam = hasChildren && tile.depth < 11 && children.every((c) => {
+            // leaves in RAM (up to L12 inside rooms/preloaded zones) so zoomed & floor-sliced maps stay razor sharp.
+            const allKidsReadyInRam = hasChildren && tile.depth < 12 && children.every((c) => {
                 const t = c.externalRoot ?? c;
                 return t.contentUris.length === 0 || (t.state === TILE_READY && !!t.entity);
             });

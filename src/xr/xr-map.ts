@@ -132,6 +132,13 @@ type MapViewport = {
     vMin: number;
 };
 
+type DetailCaptureVp = {
+    uMin: number;
+    vMin: number;
+    viewSize: number;
+    sliceY: number | null;
+};
+
 const parseVec3Like = (raw: unknown): Vec3 | null => {
     if (Array.isArray(raw) && raw.length >= 3) {
         const x = Number(raw[0]);
@@ -270,9 +277,17 @@ export class XrLookDownMap {
 
     private detailState: 'idle' | 'building' | 'capturing' = 'idle';
 
-    private detailCapturedVp: { uMin: number; vMin: number; viewSize: number } | null = null;
+    private detailCapturedVp: DetailCaptureVp | null = null;
 
-    private detailTargetVp: { uMin: number; vMin: number; viewSize: number } | null = null;
+    private detailTargetVp: DetailCaptureVp | null = null;
+
+    private sliceMode: 'auto' | 'on' | 'off' = 'auto';
+
+    private lastSliceActive = false;
+
+    private currentSliceCutY: number | null = null;
+
+    private lastMetersPerSceneUnit = 1;
 
     private detailCaptureFinal = false;
 
@@ -834,6 +849,9 @@ export class XrLookDownMap {
         this.pinnedOpen = false;
         this.zoomIndex = 0;
         this.followPlayer = false;
+        this.sliceMode = 'auto';
+        this.lastSliceActive = false;
+        this.currentSliceCutY = null;
         this.panU = 0.5;
         this.panV = 0.5;
         this.pointerDownInPlot = false;
@@ -911,7 +929,19 @@ export class XrLookDownMap {
             const cx = this.mapMinX + (d.uMin + d.viewSize * 0.5) * spanX;
             const cz = this.mapMinZ + (d.vMin + d.viewSize * 0.5) * spanZ;
             const halfSpan = Math.max(spanX, spanZ) * 0.5 * d.viewSize;
-            this.orthoCamEntity.setPosition(cx, this.mapCamY, cz);
+            if (d.sliceY !== null) {
+                // Horizontal architectural floor slice slightly above avatar eyes: hardware nearClip
+                // cleanly cuts away roofs, domes, and upper stories while showing walls & doorways.
+                const units = 1 / Math.max(1e-6, this.lastMetersPerSceneUnit);
+                const camY = Math.max(this.mapCamY, d.sliceY + 2.0 * units);
+                this.orthoCamEntity.setPosition(cx, camY, cz);
+                camComp.nearClip = Math.max(0.1, camY - d.sliceY);
+                camComp.farClip = camComp.nearClip + Math.max(12.0 * units, 12);
+            } else {
+                this.orthoCamEntity.setPosition(cx, this.mapCamY, cz);
+                camComp.nearClip = 0.1;
+                camComp.farClip = 2000;
+            }
             this.orthoCamEntity.setEulerAngles(-90, 0, 0);
             camComp.orthoHeight = halfSpan;
             // Always render into the offscreen back buffer (never the texture currently shown on photoQuad)
@@ -924,6 +954,8 @@ export class XrLookDownMap {
             const halfSpan = Math.max(this.mapMaxX - this.mapMinX, this.mapMaxZ - this.mapMinZ) * 0.5;
             this.orthoCamEntity.setPosition(cx, this.mapCamY, cz);
             this.orthoCamEntity.setEulerAngles(-90, 0, 0);
+            camComp.nearClip = 0.1;
+            camComp.farClip = 2000;
             camComp.orthoHeight = halfSpan;
             camComp.renderTarget = this.photoRenderTarget;
         }
@@ -1261,6 +1293,7 @@ export class XrLookDownMap {
         this.photoQuad.setLocalScale(plotSize, 1, plotSize);
 
         const viewport = this.computeViewport(tmpHeadPos);
+        this.computeFloorSliceCutY(tmpHeadPos, metersPerSceneUnit);
         this.updateAdaptiveDetailCapture(viewport);
         this.syncPhotoUvTransform(viewport);
 
@@ -1564,6 +1597,7 @@ export class XrLookDownMap {
             this.forceRedraw = false;
             this.lastDrawTime = now;
             const liveViewport = this.computeViewport(tmpHeadPos);
+            this.computeFloorSliceCutY(tmpHeadPos, metersPerSceneUnit);
             this.syncPhotoUvTransform(liveViewport);
             this.renderHud(this.ctx, tmpHeadPos, tmpFlatFwd, metersPerSceneUnit, liveViewport);
             this.hudTexture.upload();
@@ -1703,16 +1737,45 @@ export class XrLookDownMap {
         };
     }
 
+    private computeFloorSliceCutY(headPos: Vec3, metersPerSceneUnit: number): number | null {
+        this.lastMetersPerSceneUnit = Math.max(1e-6, metersPerSceneUnit);
+        const autoIndoors = this.observer.get('xr.autoInteriorActive') === true;
+        const active = this.sliceMode === 'on' || (this.sliceMode === 'auto' && autoIndoors);
+        if (active !== this.lastSliceActive) {
+            this.lastSliceActive = active;
+            this.forceRedraw = true;
+        }
+        if (!active) {
+            this.currentSliceCutY = null;
+            return null;
+        }
+        // Slice ~25 cm above avatar eye level (~1.90 m above floor): cuts ceilings & upper stories
+        // while keeping doorway openings and interior partition walls clearly legible.
+        const units = 1 / this.lastMetersPerSceneUnit;
+        const cutY = headPos.y + 0.25 * units;
+        this.currentSliceCutY = cutY;
+        return cutY;
+    }
+
     private isDetailCoverValid(
-        cap: { uMin: number; vMin: number; viewSize: number } | null,
+        cap: DetailCaptureVp | null,
         vp: MapViewport,
         forRendering: boolean
     ): boolean {
-        if (!cap || vp.zoom <= 1.01) return false;
+        const desiredSliceY = this.currentSliceCutY;
+        if (!cap) return false;
+        if (vp.zoom <= 1.01 && desiredSliceY === null) return false;
+        // Slice mode mismatch (sliced vs roof view) or vertical floor change on stairs.
+        if ((cap.sliceY === null) !== (desiredSliceY === null)) return false;
+        if (cap.sliceY !== null && desiredSliceY !== null) {
+            const units = 1 / Math.max(1e-6, this.lastMetersPerSceneUnit);
+            const maxVerticalDrift = (forRendering ? 1.8 : 0.75) * units;
+            if (Math.abs(cap.sliceY - desiredSliceY) > maxVerticalDrift) return false;
+        }
         // When checking whether to trigger a proactive offscreen back-buffer capture (`!forRendering`),
         // require a 15% inner safety margin so a fresh capture completes BEFORE the player reaches
         // the border and the front buffer never falls back to the coarse 1x overview.
-        const margin = forRendering ? -Math.min(1e-3, vp.viewSize * 0.02) : (vp.viewSize * 0.15);
+        const margin = (forRendering || vp.zoom <= 1.01) ? -Math.min(1e-3, vp.viewSize * 0.02) : (vp.viewSize * 0.15);
         const contains = vp.uMin >= cap.uMin + margin &&
             vp.vMin >= cap.vMin + margin &&
             vp.uMin + vp.viewSize <= cap.uMin + cap.viewSize - margin &&
@@ -1724,9 +1787,9 @@ export class XrLookDownMap {
     }
 
     /**
-     * Seamless double-buffered top-down detail refinement when zoomed in (`>= 2x`): renders a
-     * fresh 1024x1024 orthographic texture into the offscreen back buffer (with 1.85x padding at
-     * high zoom so walking stays inside the sharp window) and atomically swaps it to front.
+     * Seamless double-buffered top-down detail refinement when zoomed in (`>= 2x`) or when
+     * indoor horizontal Floor Slice is active: renders a fresh 1024x1024 orthographic texture into
+     * the offscreen back buffer and atomically swaps it to front.
      *
      * @param vp - Active normalized map viewport.
      */
@@ -1734,7 +1797,8 @@ export class XrLookDownMap {
         if (this.captureState !== 'done' || !this.orthoCamEntity || this.detailRenderTargets.length < 2) return;
         if (this.detailState === 'capturing') return;
 
-        if (vp.zoom <= 1.01) {
+        const desiredSliceY = this.currentSliceCutY;
+        if (vp.zoom <= 1.01 && desiredSliceY === null) {
             if (this.detailState === 'building') {
                 this.detailState = 'idle';
                 this.detailTargetVp = null;
@@ -1747,7 +1811,10 @@ export class XrLookDownMap {
             return;
         }
 
-        const vpKey = `${vp.zoom}|${Math.round(vp.uMin * vp.zoom * 20)}|${Math.round(vp.vMin * vp.zoom * 20)}`;
+        const sliceBucket = desiredSliceY !== null ?
+            Math.round(desiredSliceY * this.lastMetersPerSceneUnit * 2) :
+            'off';
+        const vpKey = `${vp.zoom}|${Math.round(vp.uMin * vp.zoom * 20)}|${Math.round(vp.vMin * vp.zoom * 20)}|${sliceBucket}`;
         const nowMs = performance.now();
         if (vpKey !== this.detailLastVpKey) {
             this.detailLastVpKey = vpKey;
@@ -1760,18 +1827,19 @@ export class XrLookDownMap {
 
         if (this.detailState === 'idle') {
             if (this.isDetailCoverValid(this.detailCapturedVp, vp, false)) return;
-            // In "Follow Me" mode while walking continuously, kick off the offscreen back-buffer
-            // capture immediately without waiting for the player to stop moving.
-            const settleDelayMs = this.followPlayer ? 0 : 180;
+            const sliceSwitched = (this.detailCapturedVp?.sliceY === null) !== (desiredSliceY === null);
+            // In "Follow Me" mode or right after toggling Floor Slice, kick off the offscreen
+            // back-buffer capture immediately with zero settle lag.
+            const settleDelayMs = (this.followPlayer || sliceSwitched) ? 0 : 180;
             if (nowMs - this.detailVpChangedAt < settleDelayMs) return;
 
-            const padFactor = vp.zoom >= 4 ? 1.85 : 1.4;
+            const padFactor = vp.zoom >= 4 ? 1.85 : (vp.zoom > 1.01 ? 1.4 : 1);
             const capSize = Math.min(1, vp.viewSize * padFactor);
             const centerU = vp.uMin + vp.viewSize * 0.5;
             const centerV = vp.vMin + vp.viewSize * 0.5;
             const uMin = Math.max(0, Math.min(1 - capSize, centerU - capSize * 0.5));
             const vMin = Math.max(0, Math.min(1 - capSize, centerV - capSize * 0.5));
-            this.detailTargetVp = { uMin, vMin, viewSize: capSize };
+            this.detailTargetVp = { uMin, vMin, viewSize: capSize, sliceY: desiredSliceY };
             this.detailState = 'building';
             this.detailFastCaptured = false;
             this.detailLastPollAt = 0;
@@ -2650,6 +2718,29 @@ export class XrLookDownMap {
         ctx.textBaseline = 'middle';
         ctx.fillText(scaleLabel, pillX + pillW * 0.5, pillY + 13);
 
+        // Subtle indoor floor-slice status badge (top-left of map plot).
+        if (hasPhoto && this.lastSliceActive) {
+            const autoTag = this.sliceMode === 'auto' ?
+                xrText(lang, ' · авто', ' · auto', ' · 自动') :
+                '';
+            const sliceBadge = `${xrText(lang, 'Срез этажа', 'Floor Slice', '楼层剖面')}${autoTag}`;
+            ctx.font = '700 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+            const sw = ctx.measureText(sliceBadge).width + 18;
+            const sh = 26;
+            const sx = MAP_PLOT_LEFT + 12;
+            const sy = MAP_PLOT_TOP + 12;
+            drawRoundedRect(ctx, sx, sy, sw, sh, 7);
+            ctx.fillStyle = 'rgba(12, 32, 48, 0.88)';
+            ctx.fill();
+            ctx.strokeStyle = '#38bdf8';
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+            ctx.fillStyle = '#bae6fd';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(sliceBadge, sx + sw * 0.5, sy + sh * 0.5 + 1);
+        }
+
         // Subtle pan hint when zoomed in so users immediately discover drag-to-scroll.
         if (hasPhoto && vp.zoom > 1 && !this.selectingZone) {
             const hintLabel = xrText(lang, 'Тяните карту для прокрутки', 'Drag map to pan', '拖动地图平移');
@@ -2677,7 +2768,7 @@ export class XrLookDownMap {
         ctx.lineWidth = this.selectingZone ? 3 : 2;
         ctx.strokeRect(MAP_PLOT_LEFT, MAP_PLOT_TOP, MAP_PLOT_INNER, MAP_PLOT_INNER);
 
-        // Row 1 control bar: [ - ] [ 2× ] [ + ]   [ ◎ На мне ]
+        // Row 1 control bar: [ - ] [ 8× ] [ + ]  [ Срез ]  [ ◎ На мне ]
         const barTop = MAP_PLOT_TOP + MAP_PLOT_INNER + 14;
         const btnH = 62;
         let bx = 20;
@@ -2687,7 +2778,7 @@ export class XrLookDownMap {
             'zoom-out',
             bx,
             barTop,
-            84,
+            68,
             btnH,
             '−',
             false,
@@ -2706,19 +2797,19 @@ export class XrLookDownMap {
             },
             this.zoomIndex === 0
         );
-        bx += 94;
+        bx += 76;
 
         this.drawMapButton(
             ctx,
             'zoom-reset',
             bx,
             barTop,
-            96,
+            84,
             btnH,
             `${vp.zoom}×`,
             this.zoomIndex > 0,
             accent,
-            19,
+            18,
             () => {
                 if (this.zoomIndex > 0) {
                     this.zoomIndex = 0;
@@ -2731,7 +2822,7 @@ export class XrLookDownMap {
                 this.forceRedraw = true;
             }
         );
-        bx += 106;
+        bx += 92;
 
         const maxZoomIdx = this.getZoomLevels().length - 1;
         this.drawMapButton(
@@ -2739,7 +2830,7 @@ export class XrLookDownMap {
             'zoom-in',
             bx,
             barTop,
-            84,
+            68,
             btnH,
             '+',
             false,
@@ -2753,7 +2844,27 @@ export class XrLookDownMap {
             },
             this.zoomIndex >= maxZoomIdx
         );
-        bx += 100;
+        bx += 78;
+
+        this.drawMapButton(
+            ctx,
+            'floor-slice',
+            bx,
+            barTop,
+            144,
+            btnH,
+            xrText(lang, 'Срез', 'Slice', '切层'),
+            this.lastSliceActive,
+            '#0284c7',
+            16,
+            () => {
+                this.sliceMode = this.lastSliceActive ? 'off' : 'on';
+                this.lastSliceActive = this.sliceMode === 'on';
+                this.forceRedraw = true;
+            },
+            !hasPhoto
+        );
+        bx += 154;
 
         this.drawMapButton(
             ctx,
