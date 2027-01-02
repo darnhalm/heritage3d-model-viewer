@@ -3060,6 +3060,7 @@ export class XrLookDownMap {
             let mb = 0;
             let budgetMb = 384;
             let zDiskMb = idleDiskMb;
+            let zDiskBudgetMb = 2048;
             try {
                 const rawStatus = this.observer.get('xr.preloadZoneStatus');
                 if (typeof rawStatus === 'string' && rawStatus) {
@@ -3082,6 +3083,7 @@ export class XrLookDownMap {
                         mb?: number;
                         budgetMb?: number;
                         diskMb?: number;
+                        diskBudgetMb?: number;
                     };
                     done = Boolean(parsed.done);
                     phase = parsed.phase === 'disk' || parsed.phase === 'done' ? parsed.phase : 'ram';
@@ -3099,12 +3101,14 @@ export class XrLookDownMap {
                     mb = Number(parsed.mb) || 0;
                     budgetMb = Number(parsed.budgetMb) || 384;
                     if (typeof parsed.diskMb === 'number') zDiskMb = parsed.diskMb;
+                    if (typeof parsed.diskBudgetMb === 'number' && parsed.diskBudgetMb > 0) zDiskBudgetMb = parsed.diskBudgetMb;
                 }
             } catch {
                 // Ignore malformed status payload.
             }
 
             const diskStr = formatMb(zDiskMb);
+            const diskBudgetStr = formatMb(zDiskBudgetMb);
             const showDualTracks = diskDepth > 0 && diskTotal > 0;
 
             // Unified color language across all VR meters:
@@ -3171,14 +3175,19 @@ export class XrLookDownMap {
                 const trackH = (row2H - trackGap) * 0.5;
                 const ramCovered = Math.min(ramTotal, ramInRam + ramOnDisk);
                 const ramDone = done || phase === 'disk' || (ramTotal > 0 && ramCovered >= ramTotal);
+                const ramPct = ramDone ? 100 : (ramTotal > 0 ? Math.min(99, Math.round((ramCovered / ramTotal) * 100)) : 0);
                 const diskCovered = Math.min(diskTotal, diskInRam + diskOnDisk);
                 const diskDone = done || (diskTotal > 0 && diskCovered >= diskTotal);
+                const diskPct = diskDone ? 100 : (diskTotal > 0 ? Math.min(99, Math.round((diskCovered / diskTotal) * 100)) : 0);
                 const diskWaiting = phase === 'ram' && !done;
 
-                const ramLeft = ramOnDisk > 0 ?
-                    xrText(lang, `L${ramDepth} · ОЗУ ${ramInRam} · Диск ${ramOnDisk}`, `L${ramDepth} · RAM ${ramInRam} · Disk ${ramOnDisk}`, `L${ramDepth} · 内存 ${ramInRam} · 磁盘 ${ramOnDisk}`) :
-                    xrText(lang, `L${ramDepth} · ОЗУ ${ramInRam}/${ramTotal}`, `L${ramDepth} · RAM ${ramInRam}/${ramTotal}`, `L${ramDepth} · 内存 ${ramInRam}/${ramTotal}`);
-                const ramRight = `${ramCovered}/${ramTotal} · ${mb} ${xrText(lang, 'МБ', 'MB', 'MB')}`;
+                const ramLeft = xrText(
+                    lang,
+                    `ОЗУ · L${ramDepth}${ramDone ? ' · готово' : ` · ${ramPct}%`}`,
+                    `RAM · L${ramDepth}${ramDone ? ' · ready' : ` · ${ramPct}%`}`,
+                    `内存 · L${ramDepth}${ramDone ? ' · 就绪' : ` · ${ramPct}%`}`
+                );
+                const ramRight = `${mb} / ${budgetMb} ${xrText(lang, 'МБ', 'MB', 'MB')}`;
                 drawSplitTrack(
                     row2Top,
                     trackH,
@@ -3194,12 +3203,13 @@ export class XrLookDownMap {
                     13
                 );
 
-                const diskLeft = diskInRam > 0 ?
-                    xrText(lang, `L${diskDepth} · ОЗУ ${diskInRam} · Диск ${diskOnDisk}`, `L${diskDepth} · RAM ${diskInRam} · Disk ${diskOnDisk}`, `L${diskDepth} · 内存 ${diskInRam} · 磁盘 ${diskOnDisk}`) :
-                    (diskWaiting ?
-                        xrText(lang, `L${diskDepth} · Диск ${diskOnDisk}/${diskTotal} · ждёт ОЗУ`, `L${diskDepth} · Disk ${diskOnDisk}/${diskTotal} · queued`, `L${diskDepth} · 磁盘 ${diskOnDisk}/${diskTotal} · 等待内存`) :
-                        xrText(lang, `L${diskDepth} · Диск ${diskOnDisk}/${diskTotal}`, `L${diskDepth} · Disk ${diskOnDisk}/${diskTotal}`, `L${diskDepth} · 磁盘 ${diskOnDisk}/${diskTotal}`));
-                const diskRight = `${diskCovered}/${diskTotal} · ${diskStr}`;
+                const diskLeft = xrText(
+                    lang,
+                    `Диск · L${diskDepth}${diskDone ? ' · готово' : (diskWaiting ? ' · ждёт' : ` · ${diskPct}%`)}`,
+                    `Disk · L${diskDepth}${diskDone ? ' · ready' : (diskWaiting ? ' · wait' : ` · ${diskPct}%`)}`,
+                    `磁盘 · L${diskDepth}${diskDone ? ' · 就绪' : (diskWaiting ? ' · 等待' : ` · ${diskPct}%`)}`
+                );
+                const diskRight = `${diskStr} / ${diskBudgetStr}`;
                 drawSplitTrack(
                     row2Top + trackH + trackGap,
                     trackH,
@@ -3219,6 +3229,8 @@ export class XrLookDownMap {
                 const effOnDisk = ramTotal > 0 ? ramOnDisk : 0;
                 const effTotal = ramTotal > 0 ? ramTotal : total;
                 const effDepth = ramDepth > 0 ? ramDepth : depth;
+                const effCovered = Math.min(effTotal, effInRam + effOnDisk);
+                const effPct = done ? 100 : (effTotal > 0 ? Math.min(99, Math.round((effCovered / effTotal) * 100)) : 0);
                 if (effDepth === 0) {
                     drawSplitTrack(
                         row2Top,
@@ -3229,15 +3241,18 @@ export class XrLookDownMap {
                         0,
                         '#34d399',
                         xrText(lang, 'Оценка области…', 'Scanning zone…', '正在扫描区域…'),
-                        `${mb}/${budgetMb} ${xrText(lang, 'МБ', 'MB', 'MB')}`,
+                        `${mb} / ${budgetMb} ${xrText(lang, 'МБ', 'MB', 'MB')}`,
                         PCUI_TEXT_PRIMARY,
                         '#94a3b8',
                         14
                     );
                 } else {
-                    const leftTxt = effOnDisk > 0 ?
-                        xrText(lang, `L${effDepth} · ОЗУ ${effInRam} · Диск ${effOnDisk}`, `L${effDepth} · RAM ${effInRam} · Disk ${effOnDisk}`, `L${effDepth} · 内存 ${effInRam} · 磁盘 ${effOnDisk}`) :
-                        xrText(lang, `L${effDepth} · ОЗУ ${effInRam}/${effTotal}`, `L${effDepth} · RAM ${effInRam}/${effTotal}`, `L${effDepth} · 内存 ${effInRam}/${effTotal}`);
+                    const leftTxt = xrText(
+                        lang,
+                        `ОЗУ · L${effDepth}${done ? ' · готово' : ` · ${effPct}%`}`,
+                        `RAM · L${effDepth}${done ? ' · ready' : ` · ${effPct}%`}`,
+                        `内存 · L${effDepth}${done ? ' · 就绪' : ` · ${effPct}%`}`
+                    );
                     drawSplitTrack(
                         row2Top,
                         row2H,
@@ -3247,7 +3262,7 @@ export class XrLookDownMap {
                         effTotal,
                         done ? '#22c55e' : '#34d399',
                         leftTxt,
-                        `${mb}/${budgetMb} ${xrText(lang, 'МБ', 'MB', 'MB')}`,
+                        `${mb} / ${budgetMb} ${xrText(lang, 'МБ', 'MB', 'MB')}`,
                         '#d1fae5',
                         PCUI_TEXT_PRIMARY,
                         14
