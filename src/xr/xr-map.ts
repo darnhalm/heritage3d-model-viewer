@@ -3140,16 +3140,16 @@ export class XrLookDownMap {
                     drawRoundedRect(ctx, 20, y, statusW, h, radius);
                     ctx.clip();
                     if (ramW > 0.5) {
-                        ctx.fillStyle = 'rgba(34, 197, 94, 0.44)';
+                        ctx.fillStyle = 'rgba(16, 185, 129, 0.54)';
                         ctx.fillRect(20, y, ramW, h);
                     }
                     if (diskW > 0.5) {
-                        ctx.fillStyle = 'rgba(56, 189, 248, 0.36)';
+                        ctx.fillStyle = 'rgba(14, 165, 233, 0.48)';
                         ctx.fillRect(20 + ramW, y, diskW, h);
                     }
                     if (ramW > 1 && diskW > 1) {
-                        ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
-                        ctx.fillRect(20 + ramW - 0.75, y, 1.5, h);
+                        ctx.fillStyle = 'rgba(255, 255, 255, 0.75)';
+                        ctx.fillRect(20 + ramW - 1, y, 2, h);
                     }
                     ctx.restore();
                 }
@@ -3173,9 +3173,8 @@ export class XrLookDownMap {
             if (showDualTracks) {
                 const trackGap = 4;
                 const trackH = (row2H - trackGap) * 0.5;
-                const ramCovered = Math.min(ramTotal, ramInRam + ramOnDisk);
-                const ramDone = done || phase === 'disk' || (ramTotal > 0 && ramCovered >= ramTotal);
-                const ramPct = ramDone ? 100 : (ramTotal > 0 ? Math.min(99, Math.round((ramCovered / ramTotal) * 100)) : 0);
+                const ramDone = done || phase === 'disk' || (ramTotal > 0 && ramInRam >= ramTotal);
+                const ramPct = ramDone ? 100 : (ramTotal > 0 ? Math.min(99, Math.round((ramInRam / ramTotal) * 100)) : 0);
                 const diskCovered = Math.min(diskTotal, diskInRam + diskOnDisk);
                 const diskDone = done || (diskTotal > 0 && diskCovered >= diskTotal);
                 const diskPct = diskDone ? 100 : (diskTotal > 0 ? Math.min(99, Math.round((diskCovered / diskTotal) * 100)) : 0);
@@ -3229,8 +3228,7 @@ export class XrLookDownMap {
                 const effOnDisk = ramTotal > 0 ? ramOnDisk : 0;
                 const effTotal = ramTotal > 0 ? ramTotal : total;
                 const effDepth = ramDepth > 0 ? ramDepth : depth;
-                const effCovered = Math.min(effTotal, effInRam + effOnDisk);
-                const effPct = done ? 100 : (effTotal > 0 ? Math.min(99, Math.round((effCovered / effTotal) * 100)) : 0);
+                const effPct = done ? 100 : (effTotal > 0 ? Math.min(99, Math.round((effInRam / effTotal) * 100)) : 0);
                 if (effDepth === 0) {
                     drawSplitTrack(
                         row2Top,
