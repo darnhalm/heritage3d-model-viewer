@@ -96,6 +96,9 @@ const tmpRayOriginLocal = new Vec3();
 const tmpRayDirLocal = new Vec3();
 const tmpTipLocal = new Vec3();
 const tmpHitWorld = new Vec3();
+const tmpGrabWorld = new Vec3();
+const tmpLeftPinch = new Vec3();
+const tmpRightPinch = new Vec3();
 const tmpLaserColor = new Color(1, 0.35, 0.15, 1);
 
 type MapPoiHitbox = {
@@ -372,7 +375,29 @@ export class XrLookDownMap {
 
     private wasTriggerHeld = false;
 
+    private wasGripHeld = false;
+
     private wasFingerPoking = false;
+
+    private movingPinned = false;
+
+    private moveGrabViaPoke = false;
+
+    private moveGrabViaGrip = false;
+
+    private moveGrabOffset = new Vec3();
+
+    private moveGrabDist = 0.54;
+
+    private hoveringHeader = false;
+
+    private lastStickZoomMs = 0;
+
+    private pinchZoomActive = false;
+
+    private pinchZoomAnchorDist = 0;
+
+    private pinchZoomAnchorIndex = 0;
 
     private selectingZone = false;
 
@@ -698,6 +723,11 @@ export class XrLookDownMap {
     closeFront() {
         this.pinnedOpen = false;
         this.shown = false;
+        this.movingPinned = false;
+        this.moveGrabViaPoke = false;
+        this.moveGrabViaGrip = false;
+        this.hoveringHeader = false;
+        this.pinchZoomActive = false;
         this.forceRedraw = true;
         if (this.rootEntity) this.rootEntity.enabled = false;
     }
@@ -812,7 +842,13 @@ export class XrLookDownMap {
         this.cursorX = -1;
         this.cursorY = -1;
         this.wasTriggerHeld = false;
+        this.wasGripHeld = false;
         this.wasFingerPoking = false;
+        this.movingPinned = false;
+        this.moveGrabViaPoke = false;
+        this.moveGrabViaGrip = false;
+        this.hoveringHeader = false;
+        this.pinchZoomActive = false;
         this.panU = 0.5;
         this.panV = 0.5;
         this.pointerDownInPlot = false;
@@ -985,6 +1021,8 @@ export class XrLookDownMap {
      * @param metersPerSceneUnit - Scene unit scale (`measure.unitScale`).
      * @param rigScale - Active XR rig scale (scene units per physical meter).
      * @param _probeSurface - Unused (kept for controller interface compatibility).
+     * @param leftSource - Optional off-hand controller / tracked hand (enables two-hand pinch-to-zoom).
+     * @param aimStickY - Dominant controller thumbstick Y axis (`-1` push forward/up = zoom in, `+1` back/down = zoom out).
      * @returns True when the right hand/controller is interacting with the map (suppresses floor teleport).
      */
     update(
@@ -993,7 +1031,9 @@ export class XrLookDownMap {
         rightSource: XrInputSource | null,
         metersPerSceneUnit: number,
         rigScale: number,
-        _probeSurface?: WalkSurfaceProbeFn
+        _probeSurface?: WalkSurfaceProbeFn,
+        leftSource: XrInputSource | null = null,
+        aimStickY = 0
     ): boolean {
         if (this.disposed || !this.initialized || !this.rootEntity || !this.photoQuad || !this.hudQuad) return false;
 
@@ -1057,7 +1097,13 @@ export class XrLookDownMap {
             this.cursorX = -1;
             this.cursorY = -1;
             this.wasTriggerHeld = false;
+            this.wasGripHeld = false;
             this.wasFingerPoking = false;
+            this.movingPinned = false;
+            this.moveGrabViaPoke = false;
+            this.moveGrabViaGrip = false;
+            this.hoveringHeader = false;
+            this.pinchZoomActive = false;
             this.draggingZone = false;
             this.dragStartWorld = null;
             this.dragCurWorld = null;
@@ -1084,7 +1130,13 @@ export class XrLookDownMap {
             this.cursorX = -1;
             this.cursorY = -1;
             this.wasTriggerHeld = false;
+            this.wasGripHeld = false;
             this.wasFingerPoking = false;
+            this.movingPinned = false;
+            this.moveGrabViaPoke = false;
+            this.moveGrabViaGrip = false;
+            this.hoveringHeader = false;
+            this.pinchZoomActive = false;
             this.draggingZone = false;
             this.dragStartWorld = null;
             this.dragCurWorld = null;
@@ -1157,25 +1209,113 @@ export class XrLookDownMap {
         let pokedNow = false;
         const prevHoveredPoiId = this.hoveredPoiId;
         const prevHoveredButtonId = this.hoveredButtonId;
+        const prevHoveringHeader = this.hoveringHeader;
         this.hoveredPoiId = null;
         this.hoveredButtonId = null;
+        this.hoveringHeader = false;
         this.cursorX = -1;
         this.cursorY = -1;
         this.pokeProximity = null;
 
         if (interactive) {
-            const poke = this.checkFingerPoke(rightSource, w, h, rigScale);
-            if (poke) {
+            const leftHandPinch = this.getHandPinchPoint(leftSource, tmpLeftPinch);
+            const rightHandPinch = this.getHandPinchPoint(rightSource, tmpRightPinch);
+            const bothHandsPinching = leftHandPinch && rightHandPinch;
+
+            if (bothHandsPinching) {
+                const distM = tmpLeftPinch.distance(tmpRightPinch) / Math.max(1e-4, rigScale);
+                if (!this.pinchZoomActive) {
+                    this.pinchZoomActive = true;
+                    this.pinchZoomAnchorDist = Math.max(0.04, distM);
+                    this.pinchZoomAnchorIndex = this.zoomIndex;
+                    this.pointerDownInPlot = false;
+                    this.panningMap = false;
+                    this.pointerDownPoi = null;
+                    this.draggingZone = false;
+                    this.movingPinned = false;
+                    this.moveGrabViaPoke = false;
+                    this.moveGrabViaGrip = false;
+                } else {
+                    const ratio = Math.max(0.05, distM) / Math.max(0.04, this.pinchZoomAnchorDist);
+                    const steps = Math.round(Math.log(ratio) / Math.log(1.38));
+                    const nextIdx = Math.max(0, Math.min(MAP_ZOOM_LEVELS.length - 1, this.pinchZoomAnchorIndex + steps));
+                    if (nextIdx !== this.zoomIndex) {
+                        this.zoomIndex = nextIdx;
+                        if (this.zoomIndex === 0) {
+                            this.followPlayer = false;
+                            this.panU = 0.5;
+                            this.panV = 0.5;
+                        }
+                        this.playPokeClick();
+                        this.forceRedraw = true;
+                    }
+                }
+                pointingAtMap = true;
+            } else {
+                this.pinchZoomActive = false;
+            }
+
+            const triggerBtn = rightSource?.gamepad?.buttons?.[0];
+            const triggerHeld = !!rightSource?.selecting || (!!triggerBtn && (triggerBtn.pressed || triggerBtn.value > 0.5));
+            const gripBtn = rightSource?.gamepad?.buttons?.[1];
+            const gripHeld = !rightSource?.hand && (!!rightSource?.squeezing || (!!gripBtn && (gripBtn.pressed || gripBtn.value > 0.5)));
+
+            // While dragging the pinned tablet in space, update its vrOrigin-local position smoothly.
+            if (this.movingPinned && this.pinnedOpen && this.rootEntity) {
+                if (this.moveGrabViaGrip && (!gripHeld || !rightSource)) {
+                    this.movingPinned = false;
+                    this.moveGrabViaGrip = false;
+                    this.forceRedraw = true;
+                } else if (this.moveGrabViaPoke && !rightSource?.hand?.tracking) {
+                    this.movingPinned = false;
+                    this.moveGrabViaPoke = false;
+                    this.forceRedraw = true;
+                } else if (!this.moveGrabViaPoke && !this.moveGrabViaGrip && (!triggerHeld || !rightSource)) {
+                    this.movingPinned = false;
+                    this.forceRedraw = true;
+                } else if (rightSource) {
+                    if (this.moveGrabViaPoke && rightSource.hand?.tracking) {
+                        const tip = rightSource.hand.getJointById('index-finger-tip');
+                        const tipPos = tip?.getPosition();
+                        if (tipPos) {
+                            tmpGrabWorld.copy(tipPos).add(this.moveGrabOffset);
+                            this.applyPinnedWorldPosition(tmpGrabWorld, rigScale);
+                        }
+                    } else {
+                        const rayOrigin = getScaledRayOrigin(rightSource, this.cameraEntity, tmpRayOrigin);
+                        tmpGrabWorld.copy(rayOrigin).addScaled(rightSource.getDirection(), this.moveGrabDist).add(this.moveGrabOffset);
+                        this.applyPinnedWorldPosition(tmpGrabWorld, rigScale);
+                    }
+                    pointingAtMap = true;
+                }
+            }
+
+            const poke = this.pinchZoomActive ? null : this.checkFingerPoke(rightSource, w, h, rigScale);
+            if (poke && !this.movingPinned) {
                 pointingAtMap = true;
                 this.cursorX = poke.canvasX;
                 this.cursorY = poke.canvasY;
                 this.pokeProximity = poke.proximity;
                 const hitBtn = this.findButtonAt(poke.canvasX, poke.canvasY);
-                const hitPoi = (hitBtn || this.selectingZone) ? null : this.findPoiAt(poke.canvasX, poke.canvasY);
+                const overHeader = this.pinnedOpen && !hitBtn && this.isInsideHeaderBar(poke.canvasX, poke.canvasY);
+                this.hoveringHeader = overHeader;
+                const hitPoi = (hitBtn || overHeader || this.selectingZone) ? null : this.findPoiAt(poke.canvasX, poke.canvasY);
                 this.hoveredButtonId = hitBtn?.id ?? null;
                 this.hoveredPoiId = hitPoi?.poi.id ?? null;
 
-                if (this.selectingZone && !hitBtn && this.isInsidePlot(poke.canvasX, poke.canvasY)) {
+                if (overHeader && poke.pressed && !this.wasFingerPoking && rightSource?.hand?.tracking) {
+                    const tipPos = rightSource.hand.getJointById('index-finger-tip')?.getPosition();
+                    if (tipPos && this.rootEntity) {
+                        pokedNow = true;
+                        this.wasFingerPoking = true;
+                        this.movingPinned = true;
+                        this.moveGrabViaPoke = true;
+                        this.moveGrabViaGrip = false;
+                        this.moveGrabOffset.sub2(this.rootEntity.getPosition(), tipPos);
+                        this.playPokeClick();
+                        this.forceRedraw = true;
+                    }
+                } else if (this.selectingZone && !hitBtn && this.isInsidePlot(poke.canvasX, poke.canvasY)) {
                     if (poke.pressed && !this.wasFingerPoking) {
                         pokedNow = true;
                         this.wasFingerPoking = true;
@@ -1221,7 +1361,12 @@ export class XrLookDownMap {
                         this.endPlotPan(true);
                     }
                 }
-            } else {
+            } else if (poke && this.movingPinned && this.moveGrabViaPoke && poke.released) {
+                this.movingPinned = false;
+                this.moveGrabViaPoke = false;
+                this.wasFingerPoking = false;
+                this.forceRedraw = true;
+            } else if (!this.movingPinned) {
                 if (this.draggingZone && this.wasFingerPoking && this.dragStartWorld && this.dragCurWorld) {
                     this.commitPreloadZone(this.dragStartWorld, this.dragCurWorld, metersPerSceneUnit);
                 }
@@ -1231,7 +1376,7 @@ export class XrLookDownMap {
                 this.wasFingerPoking = false;
             }
 
-            if (!poke && rightSource) {
+            if (!this.pinchZoomActive && !poke && !this.movingPinned && rightSource) {
                 const rayOrigin = getScaledRayOrigin(rightSource, this.cameraEntity, tmpRayOrigin);
                 const hit = this.intersectMapPlane(rayOrigin, rightSource.getDirection(), w, h);
                 if (hit) {
@@ -1239,18 +1384,42 @@ export class XrLookDownMap {
                     this.cursorX = hit.canvasX;
                     this.cursorY = hit.canvasY;
                     const hitBtn = this.findButtonAt(hit.canvasX, hit.canvasY);
-                    const hitPoi = (hitBtn || this.selectingZone || this.panningMap) ? null : this.findPoiAt(hit.canvasX, hit.canvasY);
+                    const overHeader = this.pinnedOpen && !hitBtn && this.isInsideHeaderBar(hit.canvasX, hit.canvasY);
+                    this.hoveringHeader = overHeader;
+                    const hitPoi = (hitBtn || overHeader || this.selectingZone || this.panningMap) ? null : this.findPoiAt(hit.canvasX, hit.canvasY);
                     this.hoveredButtonId = hitBtn?.id ?? null;
                     this.hoveredPoiId = hitPoi?.poi.id ?? null;
                     parseCssToColor(parseAccent(this.observer.get('theme.primaryColor')), tmpLaserColor);
                     this.app.drawLine(rayOrigin, hit.worldPoint, tmpLaserColor, true, this.layer ?? undefined);
+
+                    // Grab pinned map anywhere with controller Grip button.
+                    if (this.pinnedOpen && gripHeld && !this.wasGripHeld && this.rootEntity) {
+                        this.movingPinned = true;
+                        this.moveGrabViaPoke = false;
+                        this.moveGrabViaGrip = true;
+                        this.moveGrabDist = rayOrigin.distance(hit.worldPoint);
+                        this.moveGrabOffset.sub2(this.rootEntity.getPosition(), hit.worldPoint);
+                        this.pointerDownInPlot = false;
+                        this.panningMap = false;
+                        this.pointerDownPoi = null;
+                        this.forceRedraw = true;
+                    }
                 }
             }
 
-            const triggerBtn = rightSource?.gamepad?.buttons?.[0];
-            const triggerHeld = !!rightSource?.selecting || (!!triggerBtn && (triggerBtn.pressed || triggerBtn.value > 0.5));
-            if (!pokedNow && !poke) {
-                if (this.selectingZone && pointingAtMap && !this.hoveredButtonId && this.isInsidePlot(this.cursorX, this.cursorY)) {
+            if (!this.pinchZoomActive && !this.movingPinned && !pokedNow && !poke) {
+                if (this.pinnedOpen && this.hoveringHeader && triggerHeld && !this.wasTriggerHeld && rightSource && this.rootEntity) {
+                    const rayOrigin = getScaledRayOrigin(rightSource, this.cameraEntity, tmpRayOrigin);
+                    const hit = this.intersectMapPlane(rayOrigin, rightSource.getDirection(), w, h);
+                    if (hit) {
+                        this.movingPinned = true;
+                        this.moveGrabViaPoke = false;
+                        this.moveGrabViaGrip = false;
+                        this.moveGrabDist = rayOrigin.distance(hit.worldPoint);
+                        this.moveGrabOffset.sub2(this.rootEntity.getPosition(), hit.worldPoint);
+                        this.forceRedraw = true;
+                    }
+                } else if (this.selectingZone && pointingAtMap && !this.hoveredButtonId && this.isInsidePlot(this.cursorX, this.cursorY)) {
                     if (triggerHeld && !this.wasTriggerHeld) {
                         const pt = this.mapToWorld(this.cursorX, this.cursorY, viewport);
                         this.draggingZone = true;
@@ -1285,10 +1454,39 @@ export class XrLookDownMap {
                     }
                 }
             }
+
+            // Right thumbstick Y zooms map smoothly in/out while pointing at the map tablet.
+            if (pointingAtMap && !this.movingPinned && !this.pinchZoomActive && Math.abs(aimStickY) >= 0.45) {
+                const nowMs = performance.now();
+                if (nowMs - this.lastStickZoomMs >= 260) {
+                    this.lastStickZoomMs = nowMs;
+                    const nextIdx = aimStickY < 0 ?
+                        Math.min(MAP_ZOOM_LEVELS.length - 1, this.zoomIndex + 1) :
+                        Math.max(0, this.zoomIndex - 1);
+                    if (nextIdx !== this.zoomIndex) {
+                        this.zoomIndex = nextIdx;
+                        if (this.zoomIndex === 0) {
+                            this.followPlayer = false;
+                            this.panU = 0.5;
+                            this.panV = 0.5;
+                        }
+                        this.forceRedraw = true;
+                    }
+                }
+            } else if (Math.abs(aimStickY) < 0.25) {
+                this.lastStickZoomMs = 0;
+            }
+
             this.wasTriggerHeld = triggerHeld;
+            this.wasGripHeld = gripHeld;
         } else {
             this.wasTriggerHeld = false;
+            this.wasGripHeld = false;
             this.wasFingerPoking = false;
+            this.movingPinned = false;
+            this.moveGrabViaPoke = false;
+            this.moveGrabViaGrip = false;
+            this.pinchZoomActive = false;
             this.draggingZone = false;
             this.dragStartWorld = null;
             this.dragCurWorld = null;
@@ -1298,7 +1496,7 @@ export class XrLookDownMap {
         }
 
         const now = performance.now();
-        const hoverChanged = prevHoveredPoiId !== this.hoveredPoiId || prevHoveredButtonId !== this.hoveredButtonId;
+        const hoverChanged = prevHoveredPoiId !== this.hoveredPoiId || prevHoveredButtonId !== this.hoveredButtonId || prevHoveringHeader !== this.hoveringHeader;
         const intervalMs = (this.captureState === 'building' || this.activeZone) ? 50 : ((pointingAtMap || this.followPlayer || this.draggingZone || this.panningMap) ? 33 : 66);
         if ((this.forceRedraw || hoverChanged || now - this.lastDrawTime >= intervalMs) && this.ctx && this.hudTexture) {
             this.forceRedraw = false;
@@ -1686,6 +1884,69 @@ export class XrLookDownMap {
         };
     }
 
+    private isInsideHeaderBar(cx: number, cy: number): boolean {
+        return cy >= 8 && cy <= 58 && cx >= 8 && cx <= MAP_CANVAS_W - 68;
+    }
+
+    private getHandPinchPoint(source: XrInputSource | null, out: Vec3): boolean {
+        if (!source?.hand?.tracking) return false;
+        const btn = source.gamepad?.buttons?.[0];
+        const pinching = !!source.selecting || (!!btn && (btn.pressed || btn.value > 0.5));
+        if (!pinching) return false;
+        const tip = source.hand.getJointById('index-finger-tip')?.getPosition();
+        if (!tip) return false;
+        out.copy(tip);
+        return true;
+    }
+
+    private applyPinnedWorldPosition(worldPos: Vec3, rigScale: number) {
+        tmpHeadPos.copy(this.cameraEntity.getPosition());
+        tmpMapPos.copy(worldPos);
+        const minDist = 0.32 * rigScale;
+        const maxDist = 1.15 * rigScale;
+        const dx = tmpMapPos.x - tmpHeadPos.x;
+        const dy = tmpMapPos.y - tmpHeadPos.y;
+        const dz = tmpMapPos.z - tmpHeadPos.z;
+        const dist = Math.hypot(dx, dy, dz);
+        if (dist > 1e-4) {
+            const clampedDist = Math.max(minDist, Math.min(maxDist, dist));
+            const s = clampedDist / dist;
+            tmpMapPos.set(tmpHeadPos.x + dx * s, tmpHeadPos.y + dy * s, tmpHeadPos.z + dz * s);
+        }
+
+        tmpToHead.sub2(tmpHeadPos, tmpMapPos).normalize();
+        tmpRight.cross(Vec3.UP, tmpToHead);
+        if (tmpRight.lengthSq() < 1e-5) {
+            tmpRight.set(1, 0, 0);
+        } else {
+            tmpRight.normalize();
+        }
+        tmpUp.cross(tmpToHead, tmpRight).normalize();
+
+        tmpMat.set([
+            tmpRight.x, tmpRight.y, tmpRight.z, 0,
+            tmpUp.x, tmpUp.y, tmpUp.z, 0,
+            tmpToHead.x, tmpToHead.y, tmpToHead.z, 0,
+            0, 0, 0, 1
+        ]);
+        tmpRot.setFromMat4(tmpMat);
+
+        const parent = this.cameraEntity.parent;
+        if (parent) {
+            tmpParentInvMat.copy(parent.getWorldTransform()).invert();
+            tmpParentInvMat.transformPoint(tmpMapPos, this.pinnedLocalPos);
+            tmpParentInvRot.copy(parent.getRotation()).invert();
+            this.pinnedLocalRot.copy(tmpParentInvRot).mul(tmpRot);
+            this.pinnedHasParent = true;
+        } else {
+            this.pinnedLocalPos.copy(tmpMapPos);
+            this.pinnedLocalRot.copy(tmpRot);
+            this.pinnedHasParent = false;
+        }
+        this.rootEntity?.setPosition(tmpMapPos);
+        this.rootEntity?.setRotation(tmpRot);
+    }
+
     private isInsidePlot(cx: number, cy: number): boolean {
         return cx >= MAP_PLOT_LEFT && cx <= MAP_PLOT_LEFT + MAP_PLOT_INNER &&
             cy >= MAP_PLOT_TOP && cy <= MAP_PLOT_TOP + MAP_PLOT_INNER;
@@ -1815,9 +2076,14 @@ export class XrLookDownMap {
         ctx.strokeStyle = PCUI_BORDER;
         ctx.stroke();
 
-        // Top header bar.
-        ctx.fillStyle = PCUI_BG_DARK;
+        // Top header bar (draggable in pinned front-open mode).
+        ctx.fillStyle = (this.pinnedOpen && (this.hoveringHeader || this.movingPinned)) ? '#343640' : PCUI_BG_DARK;
         ctx.fillRect(10, 10, MAP_CANVAS_W - 20, 46);
+        if (this.pinnedOpen) {
+            drawRoundedRect(ctx, MAP_CANVAS_W * 0.5 - 32, 13, 64, 5, 3);
+            ctx.fillStyle = (this.hoveringHeader || this.movingPinned) ? '#e2e8f0' : 'rgba(255, 255, 255, 0.28)';
+            ctx.fill();
+        }
         ctx.fillStyle = accent;
         ctx.fillRect(22, 21, 6, 24);
 
@@ -2509,6 +2775,9 @@ export class XrLookDownMap {
             );
         } else {
             const diskMb = Number(this.observer.get('xr.diskCacheMb')) || 0;
+            const diskStr = diskMb >= 1000 ?
+                `${(diskMb / 1024).toFixed(1)} ${xrText(lang, 'ГБ', 'GB', 'GB')}` :
+                `${diskMb} ${xrText(lang, 'МБ', 'MB', 'MB')}`;
             const halfW = (row2W - 10) * 0.5;
             this.drawMapButton(
                 ctx,
@@ -2538,8 +2807,8 @@ export class XrLookDownMap {
                 halfW,
                 row2H,
                 diskMb > 0 ?
-                    xrText(lang, `Выгрузить область (${diskMb} МБ)`, `Unload Zone (${diskMb} MB)`, `卸载区域 (${diskMb} MB)`) :
-                    xrText(lang, 'Выгрузить область', 'Unload Zone', '卸载区域'),
+                    xrText(lang, `Очистить кеш (${diskStr})`, `Clear Cache (${diskStr})`, `清除缓存 (${diskStr})`) :
+                    xrText(lang, 'Кеш пуст', 'Cache Empty', '缓存为空'),
                 false,
                 accent,
                 15,

@@ -1506,13 +1506,16 @@ export class XrSessionController {
         );
 
         // 2d. Interactive VR field map (instant front-open tablet + Indiana Jones look-down).
+        const trackedOffHandSource = isXrSourceTracked(offHandSource) ? offHandSource : null;
         const pointingAtMap = this.lookDownMap.update(
             this.activeMode === 'vr' && !isGalleryWall,
             !pointingAtMenu && !pointingAtHelp && !markupActive,
             trackedDominantSource,
             metersPerSceneUnit,
             rigScale,
-            this.opts.probeWalkSurface
+            this.opts.probeWalkSurface,
+            trackedOffHandSource,
+            aimStick.y
         );
 
         // 2e. 3D VR POI Tour markers (purple = teleport, other colors = Markdown info card).
