@@ -2166,6 +2166,16 @@ class PoiController {
 
         const pulseActive = this.pulseUntil > Date.now();
         const activeIds = new Set<string>();
+        const is2d = Boolean(this.getSurfaceNormal2d?.());
+        const camView = !is2d ? this.getCameraView() : null;
+        const activePoiId = String(this.observer.get('poi.activeId') ?? '');
+        const focusDist = camView ?
+            Math.max(0.5, Math.hypot(
+                camView.position[0] - camView.focus[0],
+                camView.position[1] - camView.focus[1],
+                camView.position[2] - camView.focus[2]
+            )) :
+            0;
 
         pois.forEach((poi) => {
             activeIds.add(poi.id);
@@ -2244,6 +2254,33 @@ class PoiController {
             marker.style.display = visible ? 'flex' : 'none';
             if (visible) {
                 marker.style.transform = `translate(${screen.x}px, ${screen.y}px) translate(-50%, -50%)`;
+                let markerOpacity = 1;
+                const keepFull = this.hoveredPoiId === poi.id ||
+                    this.pinnedPoiId === poi.id ||
+                    activePoiId === poi.id ||
+                    pulseActive;
+                if (camView && focusDist > 0 && !keepFull) {
+                    const dist = Math.hypot(
+                        poi.position[0] - camView.position[0],
+                        poi.position[1] - camView.position[1],
+                        poi.position[2] - camView.position[2]
+                    );
+                    const nearD = focusDist * (isVector ? 0.70 : 0.85);
+                    const midD = focusDist * (isVector ? 1.75 : 2.2);
+                    const farD = focusDist * (isVector ? 3.5 : 4.5);
+                    if (dist > nearD) {
+                        if (dist <= midD) {
+                            const t = (dist - nearD) / Math.max(1e-4, midD - nearD);
+                            const s = t * t * (3 - 2 * t);
+                            markerOpacity = isVector ? (1 - 0.65 * s) : (1 - 0.56 * s);
+                        } else {
+                            const t = Math.min(1, (dist - midD) / Math.max(1e-4, farD - midD));
+                            const s = t * t * (3 - 2 * t);
+                            markerOpacity = isVector ? (0.35 - 0.23 * s) : (0.44 - 0.26 * s);
+                        }
+                    }
+                }
+                marker.style.opacity = markerOpacity >= 0.99 ? '' : markerOpacity.toFixed(2);
             }
         });
 

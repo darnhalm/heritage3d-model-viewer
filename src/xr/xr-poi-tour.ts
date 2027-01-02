@@ -820,20 +820,20 @@ export class XrPoiTour {
             let targetBrightness = 1.0;
             if (!isHovered && !isOpen && !isDragged) {
                 const distM = distToCam / Math.max(1e-4, rigScale);
-                const nearM = isVectorPoint ? 5 : 8;
-                const midM = isVectorPoint ? 22 : 35;
-                const farM = isVectorPoint ? 60 : 120;
+                const nearM = isVectorPoint ? 3 : 4;
+                const midM = isVectorPoint ? 12 : 18;
+                const farM = isVectorPoint ? 45 : 80;
                 if (distM > nearM) {
                     if (distM <= midM) {
                         const t = (distM - nearM) / (midM - nearM);
                         const s = t * t * (3 - 2 * t);
-                        targetOpacity = isVectorPoint ? (0.95 - 0.60 * s) : (0.96 - 0.54 * s);
-                        targetBrightness = isVectorPoint ? (1.0 - 0.40 * s) : (1.0 - 0.35 * s);
+                        targetOpacity = isVectorPoint ? (0.95 - 0.65 * s) : (0.98 - 0.53 * s);
+                        targetBrightness = isVectorPoint ? (1.0 - 0.42 * s) : (1.0 - 0.35 * s);
                     } else {
                         const t = Math.min(1, (distM - midM) / Math.max(1, farM - midM));
                         const s = t * t * (3 - 2 * t);
-                        targetOpacity = isVectorPoint ? (0.35 - 0.27 * s) : (0.42 - 0.28 * s);
-                        targetBrightness = isVectorPoint ? (0.60 - 0.20 * s) : (0.65 - 0.20 * s);
+                        targetOpacity = isVectorPoint ? (0.30 - 0.24 * s) : (0.45 - 0.33 * s);
+                        targetBrightness = isVectorPoint ? (0.58 - 0.20 * s) : (0.65 - 0.20 * s);
                     }
                 }
             }
