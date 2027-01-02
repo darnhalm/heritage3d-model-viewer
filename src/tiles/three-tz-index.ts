@@ -288,7 +288,14 @@ class BlockCacheReader implements RandomAccessReader {
             for (let current = runStart; current <= runEnd; current++) {
                 const relativeStart = (current - runStart) * RANGE_BLOCK_SIZE;
                 const relativeEnd = Math.min(byteEnd - byteStart, relativeStart + RANGE_BLOCK_SIZE);
-                this.blocks.set(current, run.then(bytes => bytes.slice(relativeStart, relativeEnd)));
+                const blockPromise = run.then(bytes => bytes.slice(relativeStart, relativeEnd));
+                // Never poison the block cache with a transient network rejection.
+                blockPromise.catch(() => {
+                    if (this.blocks.get(current) === blockPromise) {
+                        this.blocks.delete(current);
+                    }
+                });
+                this.blocks.set(current, blockPromise);
             }
         }
 
@@ -381,7 +388,13 @@ export class ThreeTzIndexReader {
 
         let promise = this.entryCache.get(path);
         if (!promise) {
-            promise = this.findEntry(path);
+            const pending = this.findEntry(path);
+            pending.catch(() => {
+                if (this.entryCache.get(path) === pending) {
+                    this.entryCache.delete(path);
+                }
+            });
+            promise = pending;
             this.entryCache.set(path, promise);
         }
         const entry = await promise;

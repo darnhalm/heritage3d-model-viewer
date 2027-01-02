@@ -160,7 +160,7 @@ import type { TileReplayTimeline, TimelineState as TileReplayTimelineState } fro
 import type { TimelineUnit } from './ui/timeline-units';
 import { fetchModelResource, safeDecodeURIComponent } from './url-policy';
 import { MeasurementController, PoiController, SelectionController, MicrophoneController, SurfacePivotController, type SceneHelperEntry } from './viewer/controllers';
-import { CachedMeshGeometry, getCachedMeshGeometry, intersectMeshTriangles, intersectMeshTrianglesDetailed } from './viewer/controllers/mesh-raycast';
+import { CachedMeshGeometry, getCachedMeshGeometry, intersectMeshTriangles, intersectMeshTrianglesCoarse, intersectMeshTrianglesDetailed } from './viewer/controllers/mesh-raycast';
 import { WalkPlacementController } from './viewer/controllers/walk-placement-controller';
 import { OrthoCanvas } from './viewer/ortho-canvas';
 import { PoiShapeRenderer } from './viewer/poi-shape-renderer';
@@ -10789,7 +10789,7 @@ class Viewer {
                 }
                 if (!intersects || near > bestDist) continue;
 
-                const dist = intersectMeshTriangles(meshInstance, origin, dir, bestDist, this.meshGeometryCache);
+                const dist = intersectMeshTrianglesCoarse(meshInstance, origin, dir, bestDist, 1200, this.meshGeometryCache);
                 if (dist !== null && dist < bestDist) {
                     bestDist = dist;
                     hitAny = true;
@@ -12752,6 +12752,12 @@ class Viewer {
                     depth: zStatus.depth,
                     ready: zStatus.ready,
                     total: zStatus.total,
+                    ramDepth: zStatus.ramDepth,
+                    ramReady: zStatus.ramReady,
+                    ramTotal: zStatus.ramTotal,
+                    diskDepth: zStatus.diskDepth,
+                    diskReady: zStatus.diskReady,
+                    diskTotal: zStatus.diskTotal,
                     mb: Math.round(zStatus.bytes / 1048576),
                     budgetMb: Math.round(zStatus.budgetBytes / 1048576),
                     diskAvailable: zStatus.diskAvailable,

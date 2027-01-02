@@ -755,6 +755,14 @@ export class TileManager {
 
     private preloadZoneTotal = 0;
 
+    private preloadZoneRamReady = 0;
+
+    private preloadZoneRamTotal = 0;
+
+    private preloadZoneDiskReady = 0;
+
+    private preloadZoneDiskTotal = 0;
+
     private preloadZoneBytes = 0;
 
     private preloadZoneMinY = Number.POSITIVE_INFINITY;
@@ -1659,10 +1667,17 @@ export class TileManager {
         const vrActive = this.xrFrustums.length > 0;
         if (vrActive && !this.imageLayer) {
             this.vrGazeForward.copy(this.camera.forward).normalize();
-            const visCount = this.prevSelection.length;
-            if (visCount > VR_VISIBLE_TILES_HIGH) {
-                this.vrDrawCallScale = Math.min(VR_DRAW_CALL_SCALE_MAX, this.vrDrawCallScale * 1.025);
-            } else if (visCount < VR_VISIBLE_TILES_LOW && this.vrDrawCallScale > 1) {
+            // Weight dense L12+ tiles higher than coarse tiles: 65 L12 tiles (~3.5M tris stereo)
+            // saturate Quest 3 Adreno 740 even when total tile count is ~125. Trimming peripheral
+            // tiles first via vrDrawCallScale keeps central gaze sharp L12 at 35-50+ FPS.
+            let weightedVis = 0;
+            for (let i = 0; i < this.prevSelection.length; i++) {
+                const d = this.prevSelection[i].depth;
+                weightedVis += d >= 12 ? 1.65 : (d === 11 ? 1.15 : 1);
+            }
+            if (weightedVis > VR_VISIBLE_TILES_HIGH) {
+                this.vrDrawCallScale = Math.min(VR_DRAW_CALL_SCALE_MAX, this.vrDrawCallScale * 1.028);
+            } else if (weightedVis < VR_VISIBLE_TILES_LOW && this.vrDrawCallScale > 1) {
                 const next = this.vrDrawCallScale / 1.012;
                 this.vrDrawCallScale = next < 1.005 ? 1 : next;
             }
@@ -3539,6 +3554,10 @@ export class TileManager {
             this.preloadZonePhase = 'ram';
             this.preloadZoneDone = false;
             this.preloadZoneCompletedDepth = 0;
+            this.preloadZoneRamReady = 0;
+            this.preloadZoneRamTotal = 0;
+            this.preloadZoneDiskReady = 0;
+            this.preloadZoneDiskTotal = 0;
             this.preloadZoneMetaDone = false;
             this.preloadZoneRamTargets = [];
             this.preloadZoneDiskTargets = [];
@@ -3614,6 +3633,10 @@ export class TileManager {
             this.preloadZoneDone = false;
             this.preloadZoneReady = 0;
             this.preloadZoneTotal = 0;
+            this.preloadZoneRamReady = 0;
+            this.preloadZoneRamTotal = 0;
+            this.preloadZoneDiskReady = 0;
+            this.preloadZoneDiskTotal = 0;
             this.preloadZoneBytes = 0;
             this.preloadZoneMinY = Number.POSITIVE_INFINITY;
             this.preloadZoneMaxY = Number.NEGATIVE_INFINITY;
@@ -3659,6 +3682,10 @@ export class TileManager {
         this.preloadZoneDone = false;
         this.preloadZoneReady = 0;
         this.preloadZoneTotal = 0;
+        this.preloadZoneRamReady = 0;
+        this.preloadZoneRamTotal = 0;
+        this.preloadZoneDiskReady = 0;
+        this.preloadZoneDiskTotal = 0;
         this.preloadZoneBytes = 0;
         this.preloadZoneMinY = Number.POSITIVE_INFINITY;
         this.preloadZoneMaxY = Number.NEGATIVE_INFINITY;
@@ -3884,6 +3911,12 @@ export class TileManager {
         depth: number;
         ready: number;
         total: number;
+        ramDepth: number;
+        ramReady: number;
+        ramTotal: number;
+        diskDepth: number;
+        diskReady: number;
+        diskTotal: number;
         bytes: number;
         budgetBytes: number;
         diskAvailable: boolean;
@@ -3898,6 +3931,12 @@ export class TileManager {
             depth: this.preloadZoneCompletedDepth,
             ready: this.preloadZoneReady,
             total: this.preloadZoneTotal,
+            ramDepth: this.preloadZoneMetaDone ? this.preloadZoneRamDepth : 0,
+            ramReady: this.preloadZoneRamReady,
+            ramTotal: this.preloadZoneRamTotal,
+            diskDepth: this.preloadZoneMetaDone && this.preloadZoneDiskDepth > this.preloadZoneRamDepth ? this.preloadZoneDiskDepth : 0,
+            diskReady: this.preloadZoneDiskReady,
+            diskTotal: this.preloadZoneDiskTotal,
             bytes: this.preloadZoneBytes,
             budgetBytes: this.cacheByteBudget(),
             diskAvailable: Boolean(disk?.available),
@@ -3930,8 +3969,9 @@ export class TileManager {
                 // Non-cacheable or empty entry: mark failed so Phase B never stalls forever on it.
                 this.preloadZoneDiskFailed.add(uri);
             }
-        }).catch((err) => {
-            if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        }).catch(() => {
+            // Only skip retry/fail tracking when the user explicitly cancelled or cleared the zone.
+            if (!signal.aborted) {
                 const attempt = (this.preloadZoneDiskRetries.get(uri) ?? 0) + 1;
                 this.preloadZoneDiskRetries.set(uri, attempt);
                 if (attempt > MAX_TILE_RETRIES) {
@@ -4102,7 +4142,29 @@ export class TileManager {
             this.preloadZoneRamDepth = ramDepth;
             this.preloadZoneRamTargets = ramTargets;
             this.preloadZoneDiskDepth = ramDepth < maxDepthCap ? ramDepth + 1 : ramDepth;
-            this.preloadZoneDiskTargets = [];
+            this.preloadZoneRamTotal = ramTargets.length;
+            this.preloadZoneRamReady = 0;
+            if (this.preloadZoneDiskDepth > ramDepth) {
+                const MAX_DISK_PHASE_TILES = 2400;
+                const camPosInit = this.view.cameraPos;
+                let diskTargets = collectCover(this.preloadZoneDiskDepth, false);
+                if (diskTargets.length > 1) {
+                    diskTargets.sort((a, b) => {
+                        const da = a.obb ? distanceToObb(a.obb, camPosInit) : 0;
+                        const db = b.obb ? distanceToObb(b.obb, camPosInit) : 0;
+                        return da - db;
+                    });
+                    if (diskTargets.length > MAX_DISK_PHASE_TILES) {
+                        diskTargets = diskTargets.slice(0, MAX_DISK_PHASE_TILES);
+                    }
+                }
+                this.preloadZoneDiskTargets = diskTargets;
+                this.preloadZoneDiskTotal = diskTargets.length;
+            } else {
+                this.preloadZoneDiskTargets = [];
+                this.preloadZoneDiskTotal = 0;
+            }
+            this.preloadZoneDiskReady = 0;
             this.preloadZoneMetaDone = true;
         }
 
@@ -4138,6 +4200,28 @@ export class TileManager {
                     ramToLoad.push(tile);
                 }
             }
+            this.preloadZoneRamReady = ramReady;
+            this.preloadZoneRamTotal = Math.max(ramTargets.length, ramReady);
+
+            // Live count of how many Phase-B disk tiles are already in flash cache so the dual
+            // RAM+Disk bar stays continuous from the first second without jumping on phase switch.
+            if (this.diskCache && this.preloadZoneDiskTargets.length > 0) {
+                let preDiskReady = 0;
+                for (let i = 0; i < this.preloadZoneDiskTargets.length; i++) {
+                    const dt = this.preloadZoneDiskTargets[i];
+                    let missing = false;
+                    for (let u = 0; u < dt.contentUris.length; u++) {
+                        const uri = dt.contentUris[u];
+                        if (this.diskCache.isCacheable(uri) && !this.diskCache.hasCached(uri)) {
+                            missing = true;
+                            break;
+                        }
+                    }
+                    if (!missing) preDiskReady++;
+                }
+                this.preloadZoneDiskReady = preDiskReady;
+                this.preloadZoneDiskTotal = Math.max(this.preloadZoneDiskTargets.length, preDiskReady);
+            }
 
             if (ramUnfinished === 0 || ramFull) {
                 const hasDiskExtraLevel = this.preloadZoneDiskDepth > this.preloadZoneRamDepth;
@@ -4148,21 +4232,8 @@ export class TileManager {
                     this.preloadZonePinned.clear();
                     this.preloadZoneReadyAncestors.clear();
                 }
-                if (diskCanAccept && hasDiskExtraLevel) {
+                if (diskCanAccept && hasDiskExtraLevel && this.preloadZoneDiskTargets.length > 0) {
                     this.preloadZonePhase = 'disk';
-                    const MAX_DISK_PHASE_TILES = 2400;
-                    let diskTargets = collectCover(this.preloadZoneDiskDepth, false);
-                    if (diskTargets.length > 1) {
-                        diskTargets.sort((a, b) => {
-                            const da = a.obb ? distanceToObb(a.obb, camPos) : 0;
-                            const db = b.obb ? distanceToObb(b.obb, camPos) : 0;
-                            return da - db;
-                        });
-                        if (diskTargets.length > MAX_DISK_PHASE_TILES) {
-                            diskTargets = diskTargets.slice(0, MAX_DISK_PHASE_TILES);
-                        }
-                    }
-                    this.preloadZoneDiskTargets = diskTargets;
                 } else {
                     this.preloadZoneCompletedDepth = this.preloadZoneRamDepth;
                     this.preloadZoneReady = ramReady;
@@ -4251,6 +4322,8 @@ export class TileManager {
             this.preloadZoneCompletedDepth = this.preloadZoneDiskDepth;
             this.preloadZoneReady = diskReady;
             this.preloadZoneTotal = Math.max(diskTargets.length, diskReady);
+            this.preloadZoneDiskReady = diskReady;
+            this.preloadZoneDiskTotal = Math.max(diskTargets.length, diskReady);
             if (diskTargets.length > 0 && diskUnfinished === 0) {
                 this.preloadZonePhase = 'done';
                 this.preloadZoneDone = true;
@@ -4306,9 +4379,10 @@ export class TileManager {
      *
      * @param origin - World-space center of the ray probe.
      * @param maxRadius - Maximum distance in scene units.
+     * @param maxDepth - Coarse depth cap to prefer room-shell ancestors over L11/L12 carvings.
      * @returns Nearby loaded mesh instances covering all directions around `origin`.
      */
-    getEnclosureProbeMeshInstances(origin: Vec3, maxRadius: number): MeshInstance[] {
+    getEnclosureProbeMeshInstances(origin: Vec3, maxRadius: number, maxDepth = 9): MeshInstance[] {
         const result: MeshInstance[] = [];
         if (!this.rootTile || this.disposed || !this.root.enabled) return result;
         const walk = (tile: Tile): boolean => {
@@ -4317,6 +4391,12 @@ export class TileManager {
             }
             const children = tile.externalRoot ? [tile.externalRoot] : tile.children;
             const selfMeshes = tile.state === TILE_READY && tile.entity ? this.getTileMeshInstances(tile) : [];
+            // Stop descending once a coarse room-shell ancestor (<= maxDepth) is resident
+            // so enclosure raycasts never chew through millions of L11/L12 carving triangles.
+            if (selfMeshes.length > 0 && tile.refine !== 'ADD' && tile.depth >= maxDepth) {
+                result.push(...selfMeshes);
+                return true;
+            }
             if (tile.refine === 'ADD' && selfMeshes.length > 0) {
                 result.push(...selfMeshes);
             }

@@ -464,9 +464,6 @@ export class DiskCachedTileResourceProvider implements TileResourceProvider {
         const coalesced = Boolean(entry);
         if (!entry) {
             const controller = new AbortController();
-            const timer = setTimeout(() => {
-                controller.abort(new Error(`Tile fetch timeout on ${url}`));
-            }, SHARED_FETCH_TIMEOUT_MS);
             const created: SharedNetworkEntry = {
                 controller,
                 promise: null as unknown as Promise<SharedNetworkResult>,
@@ -474,11 +471,23 @@ export class DiskCachedTileResourceProvider implements TileResourceProvider {
                 persistToDisk,
                 forceDiskWrite
             };
+            const detachInFlight = () => {
+                if (this.inFlightNetwork.get(reqUrl) === created) {
+                    this.inFlightNetwork.delete(reqUrl);
+                }
+            };
+            const timer = setTimeout(() => {
+                detachInFlight();
+                controller.abort(new Error(`Tile fetch timeout on ${url}`));
+            }, SHARED_FETCH_TIMEOUT_MS);
             const promise = (async (): Promise<SharedNetworkResult> => {
                 try {
-                    const upstream = await this.inner.fetch(url, { signal: controller.signal });
+                    const upstream = await awaitWithAbort(
+                        this.inner.fetch(url, { signal: controller.signal }),
+                        controller.signal
+                    );
                     const contentType = upstream.headers.get('content-type');
-                    const buffer = await upstream.arrayBuffer();
+                    const buffer = await awaitWithAbort(upstream.arrayBuffer(), controller.signal);
                     controller.signal.throwIfAborted();
                     if ((created.persistToDisk || this.writeThrough) && upstream.ok &&
                         !this.quotaExhausted && !this.closed &&
@@ -493,9 +502,7 @@ export class DiskCachedTileResourceProvider implements TileResourceProvider {
                     };
                 } finally {
                     clearTimeout(timer);
-                    if (this.inFlightNetwork.get(reqUrl) === created) {
-                        this.inFlightNetwork.delete(reqUrl);
-                    }
+                    detachInFlight();
                 }
             })();
             // Prevent unhandled rejection when all waiters detach after aborting.
@@ -518,6 +525,9 @@ export class DiskCachedTileResourceProvider implements TileResourceProvider {
                 signal?.removeEventListener('abort', onAbort);
                 active.waiters = Math.max(0, active.waiters - 1);
                 if (active.waiters === 0) {
+                    if (this.inFlightNetwork.get(reqUrl) === active) {
+                        this.inFlightNetwork.delete(reqUrl);
+                    }
                     active.controller.abort(signal?.reason);
                 }
                 reject(createAbortError());
@@ -634,12 +644,14 @@ export class DiskCachedTileResourceProvider implements TileResourceProvider {
         }
 
         const timeoutController = new AbortController();
+        let timedOut = false;
         const onAbort = () => timeoutController.abort(signal?.reason);
         if (signal) {
             if (signal.aborted) return 0;
             signal.addEventListener('abort', onAbort, { once: true });
         }
         const timer = setTimeout(() => {
+            timedOut = true;
             timeoutController.abort(new Error(`Disk prefetch timeout on ${url}`));
         }, PREFETCH_TIMEOUT_MS);
         let result: SharedNetworkResult;
@@ -651,6 +663,11 @@ export class DiskCachedTileResourceProvider implements TileResourceProvider {
             if (result.status < 200 || result.status >= 300) {
                 throw new Error(`HTTP ${result.status} on ${url}`);
             }
+        } catch (err) {
+            if (timedOut && !signal?.aborted) {
+                throw new Error(`Disk prefetch timeout on ${url}`);
+            }
+            throw err;
         } finally {
             clearTimeout(timer);
             signal?.removeEventListener('abort', onAbort);
