@@ -283,6 +283,8 @@ export class XrLookDownMap {
 
     private sliceMode: 'auto' | 'on' | 'off' = 'auto';
 
+    private lastAutoIndoors = false;
+
     private lastSliceActive = false;
 
     private currentSliceCutY: number | null = null;
@@ -850,6 +852,7 @@ export class XrLookDownMap {
         this.zoomIndex = 0;
         this.followPlayer = false;
         this.sliceMode = 'auto';
+        this.lastAutoIndoors = false;
         this.lastSliceActive = false;
         this.currentSliceCutY = null;
         this.panU = 0.5;
@@ -1739,7 +1742,16 @@ export class XrLookDownMap {
 
     private computeFloorSliceCutY(headPos: Vec3, metersPerSceneUnit: number): number | null {
         this.lastMetersPerSceneUnit = Math.max(1e-6, metersPerSceneUnit);
-        const autoIndoors = this.observer.get('xr.autoInteriorActive') === true;
+        const autoIndoors = this.observer.get('xr.insideBuilding') === true ||
+            this.observer.get('xr.autoInteriorActive') === true;
+        // Crossing a building threshold (entering or exiting) hands control back to automatic
+        // slice detection so leaving a building always restores the normal roof/site map.
+        if (autoIndoors !== this.lastAutoIndoors) {
+            this.lastAutoIndoors = autoIndoors;
+            if ((autoIndoors && this.sliceMode === 'on') || (!autoIndoors && this.sliceMode !== 'auto')) {
+                this.sliceMode = 'auto';
+            }
+        }
         const active = this.sliceMode === 'on' || (this.sliceMode === 'auto' && autoIndoors);
         if (active !== this.lastSliceActive) {
             this.lastSliceActive = active;
