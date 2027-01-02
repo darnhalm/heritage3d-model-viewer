@@ -84,6 +84,8 @@ type PinVisual = {
     material: StandardMaterial;
     canvas: HTMLCanvasElement;
     lastKey: string;
+    lastOpacity: number;
+    lastBrightness: number;
 };
 
 type MdBlock =
@@ -812,6 +814,40 @@ export class XrPoiTour {
             const finalSize = basePinSize * (isHovered || isOpen ? 1.24 : 1.0);
             pin.quad.setLocalScale(finalSize, 1, finalSize);
 
+            // Smooth distance-based opacity & brightness falloff so distant POIs and layer points
+            // gently recede instead of glaring from every direction; hovered/open pins stay 100% crisp.
+            let targetOpacity = 0.98;
+            let targetBrightness = 1.0;
+            if (!isHovered && !isOpen && !isDragged) {
+                const distM = distToCam / Math.max(1e-4, rigScale);
+                const nearM = isVectorPoint ? 5 : 8;
+                const midM = isVectorPoint ? 22 : 35;
+                const farM = isVectorPoint ? 60 : 120;
+                if (distM > nearM) {
+                    if (distM <= midM) {
+                        const t = (distM - nearM) / (midM - nearM);
+                        const s = t * t * (3 - 2 * t);
+                        targetOpacity = isVectorPoint ? (0.95 - 0.60 * s) : (0.96 - 0.54 * s);
+                        targetBrightness = isVectorPoint ? (1.0 - 0.40 * s) : (1.0 - 0.35 * s);
+                    } else {
+                        const t = Math.min(1, (distM - midM) / Math.max(1, farM - midM));
+                        const s = t * t * (3 - 2 * t);
+                        targetOpacity = isVectorPoint ? (0.35 - 0.27 * s) : (0.42 - 0.28 * s);
+                        targetBrightness = isVectorPoint ? (0.60 - 0.20 * s) : (0.65 - 0.20 * s);
+                    }
+                }
+            }
+            if (Math.abs(targetOpacity - pin.lastOpacity) >= 0.015) {
+                pin.lastOpacity = targetOpacity;
+                pin.material.opacity = targetOpacity;
+                pin.material.setParameter('material_opacity', targetOpacity);
+            }
+            if (Math.abs(targetBrightness - pin.lastBrightness) >= 0.015) {
+                pin.lastBrightness = targetBrightness;
+                pin.material.emissive.set(targetBrightness, targetBrightness, targetBrightness);
+                pin.material.setParameter('material_emissive', [targetBrightness, targetBrightness, targetBrightness]);
+            }
+
             const pinKey = `${pin.poi.color}|${pin.poi.number}|${pin.poi.isTeleport ? 1 : 0}|${isVectorPoint ? 1 : 0}|${isHovered ? 1 : 0}|${isOpen ? 1 : 0}`;
             if (pinKey !== pin.lastKey) {
                 pin.lastKey = pinKey;
@@ -982,7 +1018,7 @@ export class XrPoiTour {
         mat.opacityMap = texture;
         mat.opacityMapChannel = 'a';
         mat.opacity = 0.98;
-        if (depthTest) mat.alphaTest = 0.05;
+        if (depthTest) mat.alphaTest = 0.02;
         mat.blendType = BLEND_NORMAL;
         mat.depthTest = depthTest;
         mat.depthWrite = false;
@@ -1086,7 +1122,9 @@ export class XrPoiTour {
                     texture,
                     material,
                     canvas,
-                    lastKey: ''
+                    lastKey: '',
+                    lastOpacity: 0.98,
+                    lastBrightness: 1.0
                 };
                 this.pins.push(visual);
             }
